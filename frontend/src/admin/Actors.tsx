@@ -33,6 +33,7 @@ import {
 } from './roster';
 import {
   accountsOf,
+  activityFacts,
   byValue,
   count,
   hedgeFacts,
@@ -42,6 +43,7 @@ import {
   FAMILIES,
   liquidationFacts,
   timeLeft,
+  whyIdle,
   xyz,
   type Account,
   type Family,
@@ -124,8 +126,14 @@ type Open =
       readonly of: Entry;
       readonly from: string | null;
     }
-  | { readonly kind: 'remove'; readonly ids: readonly string[] }
-  | { readonly kind: 'turn'; readonly on: boolean; readonly ids: readonly string[] }
+  // With the name of what was chosen: another administrator may remove it meanwhile.
+  | { readonly kind: 'remove'; readonly ids: readonly string[]; readonly name: string }
+  | {
+      readonly kind: 'turn';
+      readonly on: boolean;
+      readonly ids: readonly string[];
+      readonly name: string;
+    }
   | { readonly kind: 'close'; readonly id: string; readonly name: string }
   | { readonly kind: 'factory' };
 
@@ -195,6 +203,12 @@ function Body({
     latest.current = drafts;
   }, [drafts]);
   const { runId } = venue;
+  // What was done is of the run it was done in; what failed is still to do.
+  const [toldIn, setToldIn] = useState(runId);
+  if (toldIn !== runId) {
+    setToldIn(runId);
+    if (notice?.error === false) setNotice(null);
+  }
   // Another run: the roster is read again, and the last one is used meanwhile.
   const stale = kept?.runId !== runId;
 
@@ -234,6 +248,7 @@ function Body({
   const roster = kept?.of ?? null;
   /** Whether this run takes changes: what an older roster says of it is not so. */
   const takes = takesChanges(roster) && !stale && !over;
+  const columns = family === 'marketMaker' ? MAKES : TAKES;
   const accounts = accountsOf(venue);
   // What an older roster says of this run's changes is not so.
   const lines = linesOf(venue.actors, roster).map((a) => (stale ? { ...a, change: null } : a));
@@ -407,20 +422,50 @@ function Body({
   };
   const named = (list: readonly Entry[]) =>
     list.length === 1 ? (list[0]?.name ?? '') : `${String(list.length)} actors`;
-  const turn = (ids: readonly string[], on: boolean, now: boolean) => {
-    const all = roster?.actors ?? [];
-    const of = all.filter((e) => ids.includes(e.id) && e.enabled !== on);
+  /** Another administrator did it first: nothing is saved. */
+  const already = (name: string, count: number, what: string) => {
+    close();
+    setPicked(new Set());
+    setNotice({ text: `${name} ${count === 1 ? 'was' : 'were'} already ${what}.`, error: false });
+  };
+  const turn = (ids: readonly string[], name: string, on: boolean, now: boolean) => {
+    if (roster === null) return;
+    const all = roster.actors;
+    const here = all.filter((e) => ids.includes(e.id));
+    const of = here.filter((e) => e.enabled !== on || (now && isOn(roster, e.id) !== on));
+    if (of.length === 0) {
+      already(name, ids.length, here.length === 0 ? 'removed' : on ? 'on' : 'off');
+      return;
+    }
     void change(
       all.map((e) => (of.includes(e) ? { ...e, enabled: on } : e)),
       `${named(of)} ${on ? 'on' : 'off'} from the next run.`,
       now ? of.map((e) => e.id) : [],
     );
   };
+  const remove = (ids: readonly string[], name: string, now: boolean) => {
+    if (roster === null) return;
+    const of = roster.actors.filter((e) => ids.includes(e.id));
+    // One removed from the next run on may still be in this one.
+    const here = now ? ids.filter((id) => of.some((e) => e.id === id) || isOn(roster, id)) : [];
+    if (of.length === 0 && here.length === 0) {
+      already(name, ids.length, 'removed');
+      return;
+    }
+    void change(
+      of.length === 0 && roster.source === 'factory'
+        ? null
+        : roster.actors.filter((e) => !of.includes(e)),
+      `${named(of)} removed from the next run on.`,
+      here,
+    );
+  };
   /** Turned at once where only the next run can take it; else it asks when. */
   const onTurn = (on: boolean) => {
-    const ids = entries.filter((e) => e.enabled !== on).map((e) => e.id);
-    if (takes) setOpen({ kind: 'turn', on, ids });
-    else turn(ids, on, false);
+    const of = entries.filter((e) => e.enabled !== on);
+    const ids = of.map((e) => e.id);
+    if (takes) setOpen({ kind: 'turn', on, ids, name: named(of) });
+    else turn(ids, named(of), on, false);
   };
   const pick = (ids: readonly string[], on: boolean) => {
     setPicked((was) => {
@@ -456,6 +501,15 @@ function Body({
     setBook('All');
     setOpen({ kind: 'line', key: line.key, entry: id });
   };
+  /** Of those to remove, how many run in this run, and whether it takes their removal. */
+  const running =
+    open?.kind === 'remove' && roster !== null
+      ? open.ids.filter((id) => isOn(roster, id)).length
+      : 0;
+  const nowToo = takes && running > 0;
+  /** What is left of the one to close at once, while this run can close it. */
+  const closing = open?.kind === 'close' && takes ? standingOf(roster, open.id) : null;
+  const rest = closing?.state === 'closing' ? closing : null;
   const pickable = [...new Set(shown.flatMap((a) => (a.entry === null ? [] : [a.entry.id])))];
   const allPicked = pickable.length > 0 && pickable.every((id) => picked.has(id));
 
@@ -577,7 +631,8 @@ function Body({
             )}
             {takes && (roster?.live?.changes ?? 0) > 0 && (
               <p className={`${ui.caption} ${ui.secondary} ${styles.note}`}>
-                This run was changed while live, so the registry will not accept it.
+                This run was changed while live: it cannot be repeated from its settings or kept as
+                a reference run.
               </p>
             )}
             {shown.length === 0 ? (
@@ -610,7 +665,9 @@ function Body({
                     <th className={ui.text}>Type</th>
                     <th className={ui.text}>Book</th>
                     <th className={ui.text}>Status</th>
-                    <th>Live orders</th>
+                    {columns.map((c) => (
+                      <th key={c.label}>{c.label}</th>
+                    ))}
                     <th>Net delta, XYZ</th>
                     <th>Trading PnL, run</th>
                     <th>Volume, XYZ</th>
@@ -621,6 +678,7 @@ function Body({
                     <Row
                       key={a.key}
                       of={a}
+                      columns={columns}
                       account={a.actor === null ? undefined : accounts.get(a.actor.id)}
                       standing={stale ? null : standingOf(roster, entryOf(a))}
                       several={lines.filter((l) => entryOf(l) === entryOf(a)).length > 1}
@@ -717,7 +775,11 @@ function Body({
                   type="button"
                   className={`${ui.button} ${ui.dangerOutline} ${ui.small}`}
                   onClick={() => {
-                    setOpen({ kind: 'remove', ids: entries.map((e) => e.id) });
+                    setOpen({
+                      kind: 'remove',
+                      ids: entries.map((e) => e.id),
+                      name: named(entries),
+                    });
                   }}
                 >
                   Remove…
@@ -744,6 +806,7 @@ function Body({
             draft={drafts.get(chosen.entry?.id ?? '') ?? null}
             roster={roster}
             standing={stale ? null : standingOf(roster, entryOf(chosen))}
+            over={over}
             takes={takes}
             busy={busy}
             onStop={(id) => {
@@ -785,57 +848,48 @@ function Body({
         )}
       </div>
       {open?.kind === 'remove' && roster !== null && (
-        <Dialog
-          title={`Remove ${named(roster.actors.filter((e) => open.ids.includes(e.id)))}?`}
-          onClose={close}
-        >
-          <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
-            {removalText(
-              open.ids.filter((id) =>
-                roster.running.actors.some(
-                  (e) => e.id === id && e.enabled && venue.actors.some((a) => a.entry === id),
-                ),
-              ).length,
-              open.ids.length,
-            )}
-          </p>
-          {takes && open.ids.some((id) => isOn(roster, id)) && (
+        <Dialog title={`Remove ${open.name}?`} onClose={close}>
+          {nowToo ? (
+            <>
+              <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
+                {`From next run: ${keepsText(running, open.ids.length)}`}
+              </p>
+              <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
+                {`Now: ${stopText(running)}`}
+              </p>
+            </>
+          ) : (
             <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
-              {`Removed now, ${stopText(open.ids.length)}`}
+              {removalText(
+                open.ids.filter(
+                  (id) => isOn(roster, id) && venue.actors.some((a) => a.entry === id),
+                ).length,
+                open.ids.length,
+              )}
             </p>
           )}
           <Confirm
-            label={takes && open.ids.some((id) => isOn(roster, id)) ? 'From next run' : 'Remove'}
+            label={nowToo ? 'From next run' : 'Remove'}
             busy={busy}
             now={
-              takes && open.ids.some((id) => isOn(roster, id))
+              nowToo
                 ? {
                     label: 'Remove now',
-                    onConfirm: () =>
-                      void change(
-                        roster.actors.filter((e) => !open.ids.includes(e.id)),
-                        '',
-                        open.ids,
-                      ),
+                    onConfirm: () => {
+                      remove(open.ids, open.name, true);
+                    },
                   }
                 : null
             }
             onCancel={close}
             onConfirm={() => {
-              const gone = roster.actors.filter((e) => open.ids.includes(e.id));
-              void change(
-                roster.actors.filter((e) => !open.ids.includes(e.id)),
-                `${named(gone)} removed from the next run on.`,
-              );
+              remove(open.ids, open.name, false);
             }}
           />
         </Dialog>
       )}
       {open?.kind === 'turn' && roster !== null && (
-        <Dialog
-          title={`${open.on ? 'Activate' : 'Deactivate'} ${named(roster.actors.filter((e) => open.ids.includes(e.id)))}?`}
-          onClose={close}
-        >
+        <Dialog title={`${open.on ? 'Activate' : 'Deactivate'} ${open.name}?`} onClose={close}>
           <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
             {open.on
               ? `Now, ${open.ids.length === 1 ? 'it starts' : 'they start'} in this run within seconds, or ${open.ids.length === 1 ? 'waits' : 'wait'} for the next one if this one has no room. Later runs have ${open.ids.length === 1 ? 'it' : 'them'} too.`
@@ -845,15 +899,19 @@ function Body({
             label="From next run"
             busy={busy}
             danger={false}
-            now={{
-              label: `${open.on ? 'Activate' : 'Deactivate'} now`,
-              onConfirm: () => {
-                turn(open.ids, open.on, true);
-              },
-            }}
+            now={
+              takes
+                ? {
+                    label: `${open.on ? 'Activate' : 'Deactivate'} now`,
+                    onConfirm: () => {
+                      turn(open.ids, open.name, open.on, true);
+                    },
+                  }
+                : null
+            }
             onCancel={close}
             onConfirm={() => {
-              turn(open.ids, open.on, false);
+              turn(open.ids, open.name, open.on, false);
             }}
           />
         </Dialog>
@@ -861,14 +919,29 @@ function Body({
       {open?.kind === 'close' && (
         <Dialog title={`Close the rest of ${open.name} now?`} onClose={close}>
           <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
-            {`${leftText(standingOf(roster, open.id))} It is closed with market orders, at whatever price the books have, and the price can move. This cannot be undone.`}
+            {rest === null
+              ? `${takes ? '' : 'The run ended. '}Nothing is left to close.`
+              : `${leftText(rest)} It is closed with market orders, at whatever price the books have, and the price can move. This cannot be undone.`}
           </p>
-          <Confirm
-            label="Close now"
-            busy={busy}
-            onCancel={close}
-            onConfirm={() => void closeRest(open.id, open.name)}
-          />
+          {rest === null ? (
+            <div className={`${ui.dialogActions} ${styles.actions}`}>
+              <button
+                type="button"
+                data-first
+                className={`${ui.button} ${ui.secondaryButton}`}
+                onClick={close}
+              >
+                Close
+              </button>
+            </div>
+          ) : (
+            <Confirm
+              label="Close now"
+              busy={busy}
+              onCancel={close}
+              onConfirm={() => void closeRest(open.id, open.name)}
+            />
+          )}
         </Dialog>
       )}
       {open?.kind === 'factory' && roster !== null && (
@@ -940,6 +1013,13 @@ const leftText = (of: Standing | null) =>
     ? 'Nothing is left to close.'
     : `${xyz(of.left)} of ${xyz(of.of)} XYZ are left to close.`;
 
+/** What removing `all` actors from the next run on leaves of them in this one, which has `started`. */
+function keepsText(started: number, all: number): string {
+  const rest = all - started;
+  if (rest === 0) return `this run keeps ${all === 1 ? 'it' : 'them'} until it ends.`;
+  return `this run keeps ${String(started)} of them until it ends. No run will have the other ${rest === 1 ? 'one' : String(rest)}.`;
+}
+
 /** What a removal does to `all` actors, of which this run started `started`. */
 function removalText(started: number, all: number): string {
   const it = (n: number) => (n === 1 ? 'it' : 'them');
@@ -1002,12 +1082,31 @@ function Confirm({
   );
 }
 
+interface Column {
+  readonly label: string;
+  readonly of: (a: Account) => string | undefined;
+}
+const TRADES = 'Trades, run';
+const TRADED: Column = { label: TRADES, of: (a) => a.trades };
+/** What each family does: a maker keeps its orders and moves them; the others
+    send orders that end at once. */
+const MAKES: readonly Column[] = [
+  { label: 'Live orders', of: (a) => a.openOrders },
+  { label: 'Requotes, run', of: (a) => a.requotes },
+  TRADED,
+];
+const TAKES: readonly Column[] = [{ label: 'Orders, run', of: (a) => a.orders }, TRADED];
+
+/** Whether no change of this run stopped it. */
+const isActive = (s: Standing | null) => s === null || s.state === 'running';
+
 function Status({
   of,
   account,
   standing,
   several,
   unsaved,
+  onKeep,
 }: {
   of: Line;
   account: Account | undefined;
@@ -1017,9 +1116,11 @@ function Status({
   several: boolean;
   /** What is typed and not saved of it, in words. */
   unsaved: string | null;
+  /** Takes back that it was removed. */
+  onKeep: (() => void) | null;
 }) {
   return (
-    <span className={styles.status}>
+    <span className={styles.stack}>
       {of.actor === null ? (
         <span className={ui.badge}>{of.entry?.enabled === true ? 'Pending' : 'Off'}</span>
       ) : standing?.state === 'closing' ? (
@@ -1038,7 +1139,21 @@ function Status({
       ) : (
         <StateBadge of={account} />
       )}
-      {of.change !== null && <span className={`${ui.caption} ${ui.secondary}`}>{of.change}</span>}
+      {of.change !== null && (
+        <span className={styles.then}>
+          <span className={`${ui.caption} ${ui.secondary}`}>{of.change}</span>
+          {onKeep !== null && (
+            <button
+              type="button"
+              aria-label={`Keep it: ${of.name}`}
+              className={`${ui.button} ${ui.ghostButton} ${ui.small}`}
+              onClick={onKeep}
+            >
+              Keep it
+            </button>
+          )}
+        </span>
+      )}
       {unsaved !== null && <span className={`${ui.caption} ${ui.secondary}`}>{unsaved}</span>}
     </span>
   );
@@ -1046,6 +1161,7 @@ function Status({
 
 function Row({
   of,
+  columns,
   account,
   standing,
   several,
@@ -1057,6 +1173,7 @@ function Row({
   onOpen,
 }: {
   of: Line;
+  columns: readonly Column[];
   account: Account | undefined;
   standing: Standing | null;
   several: boolean;
@@ -1094,19 +1211,28 @@ function Row({
         {of.book}
       </td>
       <td className={ui.text}>
-        <Status of={of} account={account} standing={standing} several={several} unsaved={unsaved} />
-        {onKeep !== null && (
-          <button
-            type="button"
-            aria-label={`Keep it: ${of.name}`}
-            className={`${ui.button} ${ui.ghostButton} ${ui.small}`}
-            onClick={onKeep}
-          >
-            Keep it
-          </button>
-        )}
+        <Status
+          of={of}
+          account={account}
+          standing={standing}
+          several={several}
+          unsaved={unsaved}
+          onKeep={onKeep}
+        />
       </td>
-      <td data-label="Live orders">{account === undefined ? '—' : count(account.openOrders)}</td>
+      {columns.map(({ label, of: read }) => {
+        const n = account === undefined ? undefined : read(account);
+        // A 0 alone reads as broken: it is on, and waits.
+        return label === TRADES && n === '0' && isActive(standing) ? (
+          <td key={label} className={`${ui.caption} ${ui.secondary} ${styles.quiet}`}>
+            No trades yet
+          </td>
+        ) : (
+          <td key={label} data-label={label.replace(', run', '')}>
+            {n === undefined ? '—' : count(n)}
+          </td>
+        );
+      })}
       <td data-label="Net delta">{account === undefined ? '—' : <Net of={account.net} />}</td>
       <td data-label="PnL">{account === undefined ? '—' : <Pnl of={account.trading} />}</td>
       <td data-label="Volume">{account === undefined ? '—' : xyz(account.volume)}</td>
@@ -1120,6 +1246,7 @@ function LineDrawer({
   draft,
   roster,
   standing,
+  over,
   takes,
   busy,
   onStop,
@@ -1134,6 +1261,8 @@ function LineDrawer({
   draft: Draft | null;
   roster: Roster | null;
   standing: Standing | null;
+  /** No run is live: what is shown is of the last one. */
+  over: boolean;
   /** Whether this run takes changes. */
   takes: boolean;
   busy: boolean;
@@ -1147,6 +1276,10 @@ function LineDrawer({
 }) {
   const { actor, entry } = of;
   const hedges = hedgesIn(actor);
+  const idle =
+    actor === null || account === undefined || over || !isActive(standing)
+      ? null
+      : whyIdle(actor, account);
   const everyFuture = entry?.actor.type === 'maker' && entry.actor.book === 'future';
   const id = entryOf(of);
   const waits = of.change === null ? null : waitsOf(roster, id);
@@ -1169,9 +1302,7 @@ function LineDrawer({
             account === undefined
               ? [['Account', 'No data yet']]
               : [
-                  ['Live orders', count(account.openOrders)],
-                  ['Orders, run', count(account.orders)],
-                  ['Rejected, run', count(account.rejected)],
+                  ...activityFacts(actor, account),
                   ['Open positions', grouped(account.positions)],
                   ['Net delta, XYZ', <Net key="net" of={account.net} />],
                   ...hedgeFacts(actor, account),
@@ -1181,6 +1312,7 @@ function LineDrawer({
           }
         />
       )}
+      {idle !== null && <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>{idle}</p>}
       {standing?.state === 'closing' && id !== null && (
         <div className={styles.form}>
           <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>

@@ -87,9 +87,14 @@ const live: Live = {
   retry: () => undefined,
 };
 
-function Kept({ at }: { at: number }) {
+function Kept({ at, runId }: { at: number; runId: string }) {
   const [drafts, setDrafts] = useState<Drafts>(new Map());
-  const reading = live.reading === null ? null : { ...live.reading, at };
+  const now = {
+    run: { runId, phase: 'live' as const },
+    venue: { runId, actors: [actor] },
+    users: [],
+  };
+  const reading = live.reading === null ? null : { ...live.reading, now, at };
   return (
     <Actors
       live={{ ...live, reading }}
@@ -114,12 +119,12 @@ function page(first: Roster, after: Roster = first) {
       return Promise.resolve(new Response(JSON.stringify(service.at)));
     }),
   );
-  const shown = render(<Kept at={0} />);
+  const shown = render(<Kept at={0} runId="r-1" />);
   return {
     sent,
     service,
-    read: (at: number) => {
-      shown.rerender(<Kept at={at} />);
+    read: (at: number, runId = 'r-1') => {
+      shown.rerender(<Kept at={at} runId={runId} />);
     },
   };
 }
@@ -156,7 +161,9 @@ describe('the run under way', () => {
       { path: '/auth/admin/roster', body: { revision: '3', actors: now, now: ['mm-spot-2'] } },
     ]);
     screen.getByText('Changing');
-    screen.getByText(/the registry will not accept it/);
+    screen.getByText(
+      'This run was changed while live: it cannot be repeated from its settings or kept as a reference run.',
+    );
     expect(screen.queryByText('Changed next run')).toBeNull();
   });
 
@@ -194,7 +201,12 @@ describe('the run under way', () => {
     await screen.findByRole('button', { name: 'Add actor' });
     await userEvent.click(screen.getByRole('checkbox', { name: 'Select mm-spot-2' }));
     await click('Remove…');
-    within(screen.getByRole('dialog')).getByRole('button', { name: 'From next run' });
+    const asks = within(screen.getByRole('dialog', { name: 'Remove mm-spot-2?' }));
+    asks.getByRole('button', { name: 'From next run' });
+    asks.getByText('From next run: this run keeps it until it ends.');
+    asks.getByText(
+      'Now: its orders are cancelled and its position closes in the market, in about two minutes.',
+    );
     await inDialog('Remove now');
     await screen.findByText('Closing');
     screen.getByText('1.50 XYZ left');
@@ -244,6 +256,106 @@ describe('the run under way', () => {
     expect(screen.queryByRole('button', { name: 'Apply now' })).toBeNull();
     await click('Stop now');
     expect(it.sent[0]?.body).toEqual({ revision: '3', actors: off, now: ['mm-spot-2'] });
+  });
+
+  it.each([
+    ['Deactivate…', 'Deactivate now'],
+    ['Deactivate…', 'From next run'],
+    ['Remove…', 'Remove'],
+  ])('%s, then %s: sends nothing when another administrator removed it', async (ask, button) => {
+    const moving = changes({ actors: [{ ...closing, state: 'changing' }] });
+    const it = page(roster({ live: moving }));
+    await screen.findByRole('button', { name: 'Add actor' });
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Select mm-spot-2' }));
+    await click(ask);
+    it.service.at = roster({
+      revision: '4',
+      actors: [],
+      running: { revision: '3', source: 'stored', actors: [] },
+      live: changes({ actors: [closing] }),
+    });
+    it.read(2000);
+    await screen.findByText('Closing');
+    // The name stays, though the roster has it no more.
+    screen.getByRole('dialog', { name: `${ask.replace('…', '')} mm-spot-2?` });
+    await inDialog(button);
+    await screen.findByText('mm-spot-2 was already removed.');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(it.sent).toEqual([]);
+  });
+
+  it('sends nothing for one that was turned off already', async () => {
+    const off = [entry('mm-spot-2', maker(), false)];
+    const moving = changes({ actors: [{ ...closing, state: 'changing' }] });
+    const it = page(roster({ live: moving }));
+    await screen.findByRole('button', { name: 'Add actor' });
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Select mm-spot-2' }));
+    await click('Deactivate…');
+    it.service.at = roster({ revision: '4', actors: off, live: moving });
+    it.read(2000);
+    await screen.findByText('Off next run');
+    await inDialog('From next run');
+    await screen.findByText('mm-spot-2 was already off.');
+    expect(it.sent).toEqual([]);
+  });
+
+  it('stops now one that another administrator turned off from the next run', async () => {
+    const off = [entry('mm-spot-2', maker(), false)];
+    const moving = changes({ actors: [{ ...closing, state: 'changing' }] });
+    const it = page(roster({ live: moving }));
+    await screen.findByRole('button', { name: 'Add actor' });
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Select mm-spot-2' }));
+    await click('Deactivate…');
+    it.service.at = roster({ revision: '4', actors: off, live: moving });
+    it.read(2000);
+    await screen.findByText('Off next run');
+    await inDialog('Deactivate now');
+    expect(it.sent[0]?.body).toEqual({ revision: '4', actors: off, now: ['mm-spot-2'] });
+  });
+
+  it('closes nothing at once when nothing is left, or the run ended', async () => {
+    const gone = { actors: [], running: { revision: '3', source: 'stored', actors: [] } as const };
+    const at = (more: Partial<Changes>) =>
+      roster({ revision: '4', ...gone, live: changes({ actors: [closing], ...more }) });
+    const it = page(at({}));
+    await screen.findByText('Closing');
+    await click('mm-spot-2');
+    await click('Close now…');
+    within(screen.getByRole('dialog')).getByText(/^1\.50 of 3\.00 XYZ are left to close\./);
+    it.service.at = at({ actors: [{ ...closing, state: 'off', left: '0' }] });
+    it.read(2000);
+    await within(screen.getByRole('dialog')).findByText('Nothing is left to close.');
+    const buttons = () =>
+      within(screen.getByRole('dialog'))
+        .getAllByRole('button')
+        .map((b) => b.textContent);
+    expect(buttons()).toEqual(['Close']);
+    cleanup();
+
+    const other = page(at({}));
+    await screen.findByText('Closing');
+    await click('mm-spot-2');
+    await click('Close now…');
+    other.service.at = at({ over: true });
+    other.read(2000);
+    await within(screen.getByRole('dialog')).findByText('The run ended. Nothing is left to close.');
+    expect(buttons()).toEqual(['Close']);
+    await inDialog('Close');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect([...it.sent, ...other.sent]).toEqual([]);
+  });
+
+  it('says what was done in the run it was done in only', async () => {
+    const it = page(roster());
+    await screen.findByRole('button', { name: 'Add actor' });
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Select mm-spot-2' }));
+    await click('Deactivate…');
+    await inDialog('From next run');
+    await screen.findByText('mm-spot-2 off from the next run.');
+    it.read(2000);
+    screen.getByText('mm-spot-2 off from the next run.');
+    it.read(4000, 'r-2');
+    expect(screen.queryByText('mm-spot-2 off from the next run.')).toBeNull();
   });
 
   it('takes no change once it ended', async () => {

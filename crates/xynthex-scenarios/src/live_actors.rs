@@ -9,7 +9,7 @@
 //! account adjustments, so the run verifies by its replay. A run without a
 //! gateway has no such channel.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -76,6 +76,8 @@ pub struct Change {
     pub agent: u32,
     /// Its entry in the roster.
     pub entry: String,
+    /// Which ask of the run it is part of: a refusal names it.
+    pub number: u64,
     /// What is asked.
     pub ask: Ask,
 }
@@ -135,6 +137,11 @@ pub struct Taken {
 struct Inner {
     asked: Vec<Change>,
     standing: BTreeMap<u32, Standing>,
+    /// The arbitrageurs that would lose track of something if they started
+    /// again.
+    holding: BTreeSet<u32>,
+    /// The asks the run did not take, until the roster reads them.
+    refused: BTreeSet<u64>,
     taken: Vec<Taken>,
     over: bool,
 }
@@ -174,10 +181,17 @@ impl LiveActors {
         true
     }
 
-    /// The run takes what was asked, oldest first.
-    pub(crate) fn take(&self, t: SimTime) -> Vec<Change> {
+    /// The run takes what was asked, oldest first, but what `fits` refuses:
+    /// that changes nothing, and the roster hears of it.
+    pub(crate) fn take(&self, t: SimTime, fits: impl Fn(&Change) -> bool) -> Vec<Change> {
         let mut inner = self.lock();
-        let asked = std::mem::take(&mut inner.asked);
+        let (asked, refused): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut inner.asked).into_iter().partition(fits);
+        for c in refused {
+            // How it stood is published again with the rest.
+            inner.standing.remove(&c.agent);
+            inner.refused.insert(c.number);
+        }
         for c in &asked {
             let taken = Taken {
                 t,
@@ -196,9 +210,26 @@ impl LiveActors {
         asked
     }
 
-    /// How the agents of the changes taken so far stand.
-    pub(crate) fn publish(&self, standing: impl IntoIterator<Item = (u32, Standing)>) {
+    /// The asks the run did not take since the last call.
+    pub(crate) fn refused(&self) -> BTreeSet<u64> {
+        std::mem::take(&mut self.lock().refused)
+    }
+
+    /// Whether `agent` is an arbitrageur that would lose track of something
+    /// if it started again, as of the last simulated second.
+    pub(crate) fn is_holding(&self, agent: u32) -> bool {
+        self.lock().holding.contains(&agent)
+    }
+
+    /// How the agents of the changes taken so far stand, and the
+    /// arbitrageurs that hold something.
+    pub(crate) fn publish(
+        &self,
+        standing: impl IntoIterator<Item = (u32, Standing)>,
+        holding: BTreeSet<u32>,
+    ) {
         let mut inner = self.lock();
+        inner.holding = holding;
         for (agent, s) in standing {
             // One asked for meanwhile is not taken yet: its own word stands.
             if !inner.asked.iter().any(|c| c.agent == agent) {

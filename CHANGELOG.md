@@ -19,11 +19,25 @@ the project uses [Semantic Versioning](https://semver.org/).
   theirs in the panel's service, and the audit log has both, with the values and what waits.
 - A run that took a change has `changes.json` in its folder. It is verified by replay as any other, and the registry
   refuses it.
+- Admin panel: an actor that is on and has not traded in the run says "No trades yet" in the table, and why in its
+  detail: how far its nearest quote is from the mid price beside the best one, what the best package leaves an
+  arbitrageur after fees and what it trades above, or what it waits for to send an order.
+- `GET /api/v1/admin/state` has the `requotes` and the `trades` of each account, `quote` and `edge` of one that has not
+  traded, and `off`, the accounts of the actors stopped in the run.
 
 ### Changed
 
+- Admin panel: the columns of Actors go by family. Market makers have Live orders, Requotes and Trades: a market maker
+  moves the orders it has, so its new orders alone said little. Retail, Arbitrageurs and Other takers have Orders and
+  Trades, without Live orders, which was 0 for every one whose orders end at once. The details and Accounts say the same.
+- The overview counts apart the actors that were stopped in the run.
 - A run of the hosted market declares 71 reserve accounts, empty, for the actors added to it, and writes version 23 of
   the manifest. They add about 12 MB to the folder of a run of 20 minutes. Earlier runs replay as they ran.
+
+### Fixed
+
+- Admin panel: with an actor's detail open at 1440 px, the table of Actors went under it when an actor was removed from
+  the next run on: its Volume was hidden. The status has its label and "Keep it" on a second line (N242).
 
 ## [1.2.115] - 2027-01-01
 

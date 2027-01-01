@@ -9,11 +9,14 @@ import { Admin } from '../src/admin/Admin';
 import { alertsOf, liquidationsOf } from '../src/admin/Overview';
 import {
   EVERY_MS,
+  activityFacts,
   paramText,
   perSecond,
   phaseText,
   waitingText,
+  whyIdle,
   type Account,
+  type Actor,
   type History,
   type Liquidated,
   type Position,
@@ -85,7 +88,7 @@ const venue: Venue = {
       book: 'XYZ-PERP',
       params: [],
     },
-    { id: 1001, name: 'retail-1', family: 'retail', kind: 'Random', book: 'Spot', params: [] },
+    { id: 1001, name: 'retail-1', family: 'retail', kind: 'Retail', book: 'Spot', params: [] },
   ],
   books: [
     {
@@ -207,6 +210,22 @@ describe('the overview', () => {
   });
 });
 
+describe('the overview after a change of the run', () => {
+  it('counts apart the actors that are off (N244)', async () => {
+    service('', { ...state, venue: { ...venue, off: [17] } });
+    render(<Admin />);
+    await screen.findByText('2 running, 1 off');
+    const makers = screen.getByText('Market makers').parentElement;
+    expect(makers?.children[1]?.textContent).toBe('1');
+    expect(makers?.children[2]?.textContent).toMatch(/ live · 1 off$/);
+    expect(screen.getByText('Retail').parentElement?.textContent).not.toMatch(/off/);
+    cleanup();
+    service('');
+    render(<Admin />);
+    await screen.findByText('3 in this run');
+  });
+});
+
 describe('the actors', () => {
   it('are listed by family and book, and open with their parameters', async () => {
     service('#actors');
@@ -225,6 +244,130 @@ describe('the actors', () => {
     await u.click(screen.getByRole('tab', { name: 'Retail1' }));
     // Without an account in the state there is no figure.
     row('retail-1').getByText('No data');
+  });
+});
+
+describe('what an actor does', () => {
+  const actor = (more: Partial<Actor>): Actor => ({
+    id: 11,
+    name: 'one',
+    family: 'taker',
+    kind: 'Momentum',
+    book: 'XYZ spot',
+    params: [],
+    ...more,
+  });
+  const idle = (more: Partial<Account> = {}) =>
+    account(11, { trades: '0', requotes: '0', orders: '0', openOrders: '0', ...more });
+
+  it('has the columns of its family, and a 0 that says what it is', async () => {
+    const accounts = [
+      account(11, { openOrders: '60', orders: '60', requotes: '13000', trades: '512' }),
+      account(17, { openOrders: '60', orders: '60', requotes: '7', trades: '0' }),
+      account(1001, { openOrders: '0', orders: '77', requotes: '0', trades: '75' }),
+    ];
+    service('#actors', { ...state, venue: { ...venue, accounts } });
+    const u = userEvent.setup();
+    render(<Admin />);
+    await screen.findByRole('button', { name: 'mm-spot-1' });
+    const heads = () => screen.getAllByRole('columnheader').map((h) => h.textContent);
+    expect(heads().slice(5, 8)).toEqual(['Live orders', 'Requotes, run', 'Trades, run']);
+    row('mm-spot-1').getByText('13,000');
+    row('mm-spot-1').getByText('512');
+    row('mm-perp-1').getByText('No trades yet');
+    const fact = (name: string) =>
+      within(screen.getByRole('complementary')).queryByText(name)?.parentElement?.textContent;
+    await u.click(screen.getByRole('button', { name: 'mm-spot-1' }));
+    expect(fact('Requotes, run')).toBe('Requotes, run13,000');
+    expect(fact('Trades, run')).toBe('Trades, run512');
+    await u.click(screen.getByRole('tab', { name: 'Retail1' }));
+    expect(heads().slice(5, 7)).toEqual(['Orders, run', 'Trades, run']);
+    expect(heads()).not.toContain('Live orders');
+    row('retail-1').getByText('77');
+    await u.click(screen.getByRole('button', { name: 'retail-1' }));
+    // Its orders never rest: that is no 0 to look at.
+    expect(fact('Live orders')).toBeUndefined();
+    expect(fact('Orders, run')).toBe('Orders, run77');
+  });
+
+  it('of one whose orders may rest has those in the books', () => {
+    const facts = (a: Actor) => activityFacts(a, account(11)).map(([name]) => name);
+    expect(facts(actor({ kind: 'Limit orders' }))).toContain('Live orders');
+    expect(facts(actor({}))).not.toContain('Live orders');
+    // A release that does not count them says nothing of them.
+    expect(facts(actor({}))).not.toContain('Trades, run');
+  });
+
+  it.each<[string, Partial<Actor>, Partial<Account>, string | null]>([
+    ['that trades', {}, { trades: '3' }, null],
+    [
+      'that quotes behind the best',
+      { family: 'marketMaker' },
+      { openOrders: '60', quote: { symbol: 'XYZ-PERP', own: '3', best: '0.5' } },
+      'Quotes, no trades yet: its nearest quote is 3 bps from the mid price of XYZ-PERP, and the best one is at 0.5 bps.',
+    ],
+    [
+      'that quotes the best',
+      { family: 'marketMaker' },
+      { openOrders: '60', quote: { symbol: 'XYZ', own: '0.5', best: '0.5' } },
+      'Quotes, no trades yet: its quote in XYZ is the best one, 0.5 bps from the mid price.',
+    ],
+    [
+      'that has no quotes',
+      { family: 'marketMaker' },
+      {},
+      'No trades yet: it has no quotes in the books.',
+    ],
+    [
+      'that watches',
+      { family: 'arbitrageur' },
+      { edge: { best: '-0.006000', above: '0.005' } },
+      'Watching: the best package leaves -0.006 USDC after fees; it trades above 0.005.',
+    ],
+    [
+      'that has no price to watch',
+      { family: 'arbitrageur' },
+      { edge: { best: null, above: '0.005' } },
+      'Watching: the books have no price for a whole package. It trades above 0.005 USDC after fees.',
+    ],
+    [
+      'whose orders missed',
+      { family: 'arbitrageur' },
+      { orders: '12', edge: { best: '0.1', above: '0.005' } },
+      'No trades yet: none of its 12 orders was filled.',
+    ],
+    [
+      'that sends now and then',
+      { family: 'retail', params: [{ name: 'One order every', value: '40', unit: 's' }] },
+      {},
+      'No orders yet: it sends one every 40 s on average.',
+    ],
+    [
+      'that waits for a move',
+      { params: [{ name: 'Threshold', value: '5', unit: 'bps' }] },
+      {},
+      'No orders yet: it waits for the price to move 5 bps.',
+    ],
+  ])('one %s says why it has no trades', (_, of, its, text) => {
+    expect(whyIdle(actor(of), idle(its))).toBe(text);
+  });
+
+  it('of an older release, which does not count them, says nothing', () => {
+    expect(whyIdle(actor({}), account(11))).toBeNull();
+  });
+
+  it('is in the detail while it is on, and not once it is off', async () => {
+    const accounts = [idle({ openOrders: '60' })];
+    const at = { ...state, venue: { ...venue, accounts } };
+    const why = 'Quotes, no trades yet: its books lack a price on the other side.';
+    service('#accounts/11', at);
+    render(<Admin />);
+    await screen.findByText(why);
+    cleanup();
+    service('#accounts/11', { ...at, venue: { ...at.venue, off: [11] } });
+    render(<Admin />);
+    await screen.findByRole('complementary');
+    expect(screen.queryByText(why)).toBeNull();
   });
 });
 

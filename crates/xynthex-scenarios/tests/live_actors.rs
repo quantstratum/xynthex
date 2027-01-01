@@ -1,6 +1,7 @@
 //! The changes of the actors while a run goes on (ADR 0033 sections 4 and
 //! 5), and the reserve accounts they use.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -27,7 +28,7 @@ use xynthex_scenarios::run_files::{
 };
 use xynthex_types::{AccountId, Decimal, Seq, SimTime};
 use xynthex_ws::RosterRefused;
-use xynthex_ws::venue_state::VenueState;
+use xynthex_ws::venue_state::{AccountLine, VenueState};
 
 #[path = "support/mod.rs"]
 mod support;
@@ -286,6 +287,12 @@ fn changed(name: &str, seconds: u64, script: Script<'_>) -> (Ran, Arc<VenueState
     replay_any(&dir, &fingerprint_input(), false).expect("replays");
     live.mark(&dir, &m.run.run_id).expect("marked");
     let shown = venue.now().expect("written");
+    // What an arbitrageur waits for, while it has not traded.
+    let waits = |a: &&AccountLine| a.edge.as_ref().is_some_and(|e| e.best.is_some());
+    assert!(shown.accounts.iter().any(|a| waits(&a)));
+    for a in shown.accounts.iter().filter(waits) {
+        assert_eq!(a.trades.0, 0, "{}", a.id);
+    }
     let shown = shown.accounts.iter().map(|a| a.id).collect();
     let ran = Ran {
         end,
@@ -498,6 +505,81 @@ fn actors_take_new_parameters() {
     assert_eq!(spot.params[0].value, "7", "{spot:?}");
     assert_eq!(row("retail-2").expect("its row").name, "slow");
     assert_eq!(ran.live("retail-2"), Value::Null, "nothing to change");
+}
+
+/// An arbitrageur that holds packages is not started again, which would
+/// forget them: it waits for the next run. It can be stopped.
+#[test]
+fn an_arbitrageur_keeps_its_packages() {
+    let ids = ["arb-relation-1", "arb-relation-4"];
+    let held = RefCell::new(Vec::new());
+    let tau = |s: &RosterStore, tau: &str| {
+        now(s, &ids, |a| {
+            for id in &ids {
+                let arb = &mut at(a, id)["actor"];
+                // The funding of a thousand intervals pays any fee.
+                arb["relations"] = json!(["perpBasis"]);
+                arb["basisIntervals"] = json!(1_000);
+                arb["tau"] = json!(tau);
+            }
+        })
+    };
+    let script: Script<'_> = vec![
+        (
+            5,
+            Box::new(|s| {
+                assert_eq!(tau(s, "0.001")["live"]["waiting"], json!([]));
+            }),
+        ),
+        (
+            120,
+            Box::new(|s| {
+                let doc = tau(s, "0.002");
+                for w in doc["live"]["waiting"].as_array().expect("a list") {
+                    let id = w["id"].as_str().expect("its id").to_owned();
+                    let why = w["reason"].as_str().expect("why");
+                    assert!(why.contains("lose track"), "{why}");
+                    let runs = at(&mut doc["running"]["actors"].clone(), &id).clone();
+                    assert_eq!(runs["actor"]["tau"], "0.001", "{id} runs as it did");
+                    held.borrow_mut().push(id);
+                }
+                assert!(!held.borrow().is_empty(), "one holds packages by now");
+            }),
+        ),
+        (
+            125,
+            Box::new(|s| {
+                let held = held.borrow();
+                let one = held[0].as_str();
+                let doc = now(s, &[one], |a| at(a, one)["enabled"] = json!(false));
+                assert_eq!(
+                    doc["live"]["waiting"].as_array().map(Vec::len),
+                    Some(held.len() - 1)
+                );
+            }),
+        ),
+        (
+            130,
+            Box::new(|s| {
+                // It closes what it held: not yet a new start either.
+                let held = held.borrow();
+                let one = held[0].as_str();
+                let doc = now(s, &[one], |a| at(a, one)["enabled"] = json!(true));
+                assert_eq!(
+                    doc["live"]["waiting"].as_array().map(Vec::len),
+                    Some(held.len())
+                );
+            }),
+        ),
+    ];
+    let (ran, venue) = changed("hold", 290, script);
+    let held = held.into_inner();
+    assert_eq!(ran.live(&held[0])["state"], "off");
+    let agents = ran.agents(&venue, &held[0]);
+    assert_eq!(ran.store.off(), agents);
+    for a in agents {
+        assert_eq!(ran.end.get(&a), Some(&(0, 0)), "it left something");
+    }
 }
 
 /// A change that the venue has no room for now waits, whatever the roster

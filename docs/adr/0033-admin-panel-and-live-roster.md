@@ -117,6 +117,8 @@ As built:
   second counts what runs now, not what is saved), or a run that ended.
 - `running` in the answer is what runs now. `live` has how each actor that
   changed stands: `running`, `off`, `changing` or `closing`, with the XYZ left.
+- `off` in `GET /api/v1/admin/state` has the accounts of the actors that were
+  stopped and have nothing left, so the overview does not count them as running.
 - The mark is a file of the run's folder, `changes.json`, with each change and
   the simulated time it was taken at. The manifest is written as the run starts
   and stays as it was. A run whose mark cannot be written fails.
@@ -134,7 +136,9 @@ As built:
 - **Remove:** its orders are cancelled. If it has no position it is gone. If it
   has one it is *closing*: every 12 simulated seconds the host sends an
   immediate or cancel order for a tenth of the position it had, or less when
-  the best prices show little, so a close takes about two minutes. An
+  the best price shows less; what was not filled is shared by the orders left.
+  After ten of them the price is the only limit, so a close takes about two
+  minutes. A contract about to settle is left to its settlement. An
   administrator can close the rest at once with a market order. A position
   still open at the end of the run ends with it, as every agent's does.
   The order has a price: the best one and 0.2 % more, 2 % for an option, since
@@ -146,10 +150,16 @@ As built:
 What a change does not do:
 
 - An account is not given to another actor in the same run: one that is added and
-  removed uses up a reserve.
-- An arbitrageur that is configured first finishes the packages under way, for 10
-  seconds at most, and starts again without them. What they left stays on its
-  account until it expires, or until the actor is removed.
+  removed uses up a reserve, flat or not. The orders, volume, profit and
+  liquidations of the run are counted by account, so the next actor would start
+  with the history of the one before it, and with the XYZ and the cash that one
+  left.
+- An arbitrageur does not start again while it holds packages or is closing them:
+  which positions belong together is in its memory only. The change waits for the
+  next run and says so. The roster asks with what the run said a
+  second ago; the host of the agents decides, and when a package began in between
+  the roster takes the change back. Removing and deactivating it stay possible: it
+  finishes the package under way, for 10 seconds at most, and closes the rest.
 
 ### 6. The state of the venue
 
@@ -158,6 +168,17 @@ its verification and the previous one, the books, the protocols' sessions, the
 actors (state, parameters, open orders, cash, position, profit) and the
 external accounts. The host of the agents writes it aside, as it writes the
 package counts today. No output of the venue depends on it.
+
+Each account has its orders, its requotes (the times it moved an order it had),
+its trades and its rejections. An actor that has not traded says what it waits
+for:
+
+- `quote`: of its orders in the books, the one nearest to the best price of its
+  book, and the best one, both in basis points from the middle.
+- `edge`: what the best package left an arbitrageur after fees at its last look,
+  and what one has to leave more than. The host asks for the look once a second;
+  the agent works it out at its next market data and decides as it would without
+  it. A test compares the orders with and without the look.
 
 ## Delivery
 

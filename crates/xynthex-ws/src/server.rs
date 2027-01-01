@@ -163,6 +163,12 @@ pub trait RunControl: Send + Sync + 'static {
         None
     }
 
+    /// The actors, by account, that were stopped in this run and have neither
+    /// orders nor positions left. Asked with every reading too.
+    fn off_actors(&self) -> Vec<u32> {
+        Vec::new()
+    }
+
     /// Keeps `actors` for the next runs, or the roster of the build for
     /// `None`, when `revision` is still the one kept. Returns the roster as
     /// [`RunControl::roster`] does. It needs no live run.
@@ -3293,6 +3299,10 @@ async fn rest_admin_state(State(s): State<Arc<Shared>>, headers: HeaderMap) -> R
     // With the state, so the panel reads the whole roster in its page only.
     if let Some(why) = s.control.as_ref().and_then(|c| c.roster_problem()) {
         m.insert("rosterProblem".into(), why);
+    }
+    let off = s.control.as_ref().map_or_else(Vec::new, |c| c.off_actors());
+    if !off.is_empty() {
+        m.insert("off".into(), json!(off));
     }
     if let Some(now) = venue.now() {
         m.insert("t".into(), json!(Digits(now.t.0)));

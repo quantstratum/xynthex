@@ -67,8 +67,8 @@ enum State {
     Starting(Box<ActorSpec>),
     Closing {
         of: Decimal,
-        /// The lots an order closes of each instrument.
-        parts: BTreeMap<InstrumentId, u64>,
+        /// The orders of each instrument it still has to close in time.
+        parts: u64,
         next: SimTime,
     },
 }
@@ -144,7 +144,10 @@ impl RFullHooks {
             return;
         };
         let now = cx.now();
-        for change in ch.shared.take(now) {
+        let changes = ch.shared.take(now, |c| {
+            !matches!(c.ask, Ask::Run(_)) || !self.is_holding(&ch, c.agent)
+        });
+        for change in changes {
             self.take_change(cx, &mut ch, change);
         }
         let ids: Vec<u32> = ch.touched.keys().copied().collect();
@@ -156,8 +159,34 @@ impl RFullHooks {
                 ch.touched.insert(id, t);
             }
         }
-        ch.shared.publish(standing);
+        let arbitrageurs = self.takers.iter().flat_map(|t| t.arbitrageurs());
+        let holding = arbitrageurs
+            .map(|a| a.0)
+            .filter(|a| self.is_holding(&ch, *a))
+            .collect();
+        ch.shared.publish(standing, holding);
         self.changes = Some(ch);
+    }
+
+    /// Whether `id` is an arbitrageur that would lose track of something if
+    /// it started again: its packages are in its memory and nowhere else.
+    fn is_holding(&self, ch: &Changes, id: u32) -> bool {
+        let Some(takers) = &self.takers else {
+            return false;
+        };
+        if !takers.arbitrageurs().any(|a| a.0 == id) {
+            return false;
+        }
+        let leaves = match ch.touched.get(&id).map(|t| &t.state) {
+            None | Some(State::Running) => takers.has_packages(AgentId(id)),
+            // What it had is closed.
+            Some(State::Off) => false,
+            // It had nothing when it was asked to start again.
+            Some(State::Winding { then, .. } | State::Clearing { then, .. }) => then.is_none(),
+            Some(State::Starting(_)) => false,
+            Some(State::Closing { .. }) => true,
+        };
+        leaves || !self.held(id).is_empty()
     }
 
     fn standing(&self, id: u32, t: &Touched) -> Standing {
@@ -325,10 +354,9 @@ impl RFullHooks {
                     return;
                 }
                 let held = self.held(id);
-                let part = |q: i64| (q.unsigned_abs().div_ceil(CLOSE_PARTS)).max(1);
                 t.state = State::Closing {
                     of: xyz(&held),
-                    parts: held.iter().map(|(i, q, _)| (*i, part(*q))).collect(),
+                    parts: CLOSE_PARTS,
                     next: now,
                 };
                 self.close(cx, id, t);
@@ -367,6 +395,11 @@ impl RFullHooks {
         }
         let every = if t.at_once { RETRY } else { CLOSE_EVERY };
         *next = SimTime(now.0.saturating_add(every.0));
+        // What an order did not fill is shared by those to come. Past the
+        // last one the best quote is no limit any more, only the price is:
+        // thin books would take many minutes.
+        let (to_go, late) = ((*parts).max(1), *parts == 0);
+        *parts = parts.saturating_sub(1);
         for (instrument, q, _) in held {
             // One about to settle closes by itself.
             let Some(most) = self.quoted(now).find(|s| s.spec().id == instrument) else {
@@ -384,7 +417,7 @@ impl RFullHooks {
                 let Some((price, shown)) = best else {
                     continue;
                 };
-                let part = parts.get(&instrument).copied().unwrap_or(1);
+                let part = q.unsigned_abs().div_ceil(to_go);
                 // The quotes move while the order is on its way.
                 let slack = (price.0 / if option { 50 } else { 500 }).max(1);
                 let price = Ticks(if q > 0 {
@@ -393,7 +426,8 @@ impl RFullHooks {
                     price.0.saturating_add(slack)
                 });
                 let tif = Tif::Ioc;
-                (lots.min(part).min(shown.0), OrderKind::Limit { price, tif })
+                let shown = if late { lots } else { shown.0 };
+                (lots.min(part).min(shown), OrderKind::Limit { price, tif })
             };
             if qty == 0 {
                 continue;

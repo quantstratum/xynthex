@@ -86,6 +86,16 @@ export interface Account {
   /** Those it sent in the run; `null` for one that is of no market maker
       that hedges. An exchange of an older release says nothing. */
   readonly hedges?: string | null;
+  /** The times it moved an order of its own. This and the three after it are
+      of the run, and an exchange of an older release says none. */
+  readonly requotes?: string;
+  readonly trades?: string;
+  /** While it quotes and has not traded: its quote nearest to the best one,
+      each in basis points from the middle price. */
+  readonly quote?: { readonly symbol: string; readonly own: string; readonly best: string };
+  /** While it looks for packages and has not traded: USDC the best one left
+      after fees, `null` when none had a price, and what one has to pass. */
+  readonly edge?: { readonly best: string | null; readonly above: string };
 }
 
 /** An open position, or one leg of it for an account in hedge mode. */
@@ -151,6 +161,8 @@ export const alsoNamed = (of: { readonly name: string; readonly running: string 
 export interface Venue {
   readonly runId: string;
   readonly actors: readonly Actor[];
+  /** Those of `actors` that were stopped in this run and have nothing left. */
+  readonly off?: readonly number[];
   /** While no run uses the saved actors. */
   readonly rosterProblem?: RosterProblem;
   readonly t?: string;
@@ -430,6 +442,63 @@ export function hedgeFacts(
     ...row('Hedges past a delta of', 'Hedges past'),
     ['Hedges, run', count(hedges)],
   ];
+}
+
+/** Whether orders of `actor` rest in the books: the others send market
+    orders, or orders that end at once, and never have one there. Those of an
+    account of nobody's list may. */
+export const rests = (actor: Actor | undefined) =>
+  actor === undefined || actor.family === 'marketMaker' || actor.kind === 'Limit orders';
+
+/** What an account did in the run. */
+export const activityFacts = (
+  actor: Actor | undefined,
+  a: Account,
+): readonly (readonly [string, string])[] => [
+  ...(rests(actor) ? [['Live orders', count(a.openOrders)] as const] : []),
+  ['Orders, run', count(a.orders)],
+  ...(rests(actor) && a.requotes !== undefined
+    ? [['Requotes, run', count(a.requotes)] as const]
+    : []),
+  ...(a.trades === undefined ? [] : [['Trades, run', count(a.trades)] as const]),
+  ['Rejected, run', count(a.rejected)],
+];
+
+/** Why an actor that is on has not traded in the run, in a sentence. */
+export function whyIdle(actor: Actor, a: Account): string | null {
+  if (a.trades !== '0') return null;
+  const says = (name: string) => {
+    const p = paramOf(actor, name);
+    return p === undefined ? null : paramText(p);
+  };
+  if (actor.family === 'marketMaker') {
+    if (a.openOrders === '0') return 'No trades yet: it has no quotes in the books.';
+    if (a.quote === undefined)
+      return 'Quotes, no trades yet: its books lack a price on the other side.';
+    const { symbol, own, best } = a.quote;
+    return own === best
+      ? `Quotes, no trades yet: its quote in ${symbol} is the best one, ${own} bps from the mid price.`
+      : `Quotes, no trades yet: its nearest quote is ${own} bps from the mid price of ${symbol}, and the best one is at ${best} bps.`;
+  }
+  const sent = count(a.orders);
+  if (a.orders !== '0')
+    return a.orders === '1'
+      ? 'No trades yet: its one order was not filled.'
+      : `No trades yet: none of its ${sent} orders was filled.`;
+  if (a.edge !== undefined) {
+    const above = showExact(value(a.edge.above), 3);
+    return a.edge.best === null
+      ? `Watching: the books have no price for a whole package. It trades above ${above} USDC after fees.`
+      : `Watching: the best package leaves ${showExact(value(a.edge.best), 3)} USDC after fees; it trades above ${above}.`;
+  }
+  const every = says('One order every');
+  if (every !== null) return `No orders yet: it sends one every ${every} on average.`;
+  const past = says('Threshold');
+  if (past !== null)
+    return actor.kind === 'Value'
+      ? `No orders yet: it waits for a price ${past} from the value it sees.`
+      : `No orders yet: it waits for the price to move ${past}.`;
+  return 'No orders yet.';
 }
 
 /** What the net delta of an account counts. */
