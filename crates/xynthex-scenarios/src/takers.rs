@@ -104,7 +104,7 @@
 
 use crate::live::Arrival;
 use crate::live_actors::ActorSpec;
-use crate::replica::{Place, Replica};
+use crate::replica::{Place, Replica, Shared};
 use crate::rfull::Delivery;
 use crate::rm2::Control;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1152,6 +1152,8 @@ struct ParityArb {
     feed: Replica,
     /// The agent, its chain's expiry and the instruments it reads.
     arb: Option<(Arbitrageur, SimTime, Vec<InstrumentId>)>,
+    /// Those with the same one have the same strikes, package and threshold.
+    alike: u64,
     last: Option<SimTime>,
     rolls: u64,
     scans: u64,
@@ -1262,8 +1264,24 @@ pub(crate) struct TakerHost {
     linear: BTreeSet<InstrumentId>,
     /// The place of the delivery being handled.
     now: Place,
+    /// The books the arbitrageurs of a fixed latency share.
+    shared: Vec<Shared>,
+    /// The messages of the dated books so far, and of the linear ones.
+    sent: [u64; 2],
+    /// The last `ParityArb::alike` given.
+    alikes: u64,
     /// What the last parity arbitrageur to look worked out.
-    known: Option<Known>,
+    known: Option<LastLook>,
+    /// The last discount read: its instant, its expiry and its value.
+    discount: Option<(SimTime, SimTime, Decimal)>,
+}
+
+/// What a parity arbitrageur worked out at its look.
+struct LastLook {
+    alike: u64,
+    /// The books it read ([`Replica::version`]).
+    books: Option<(usize, u64)>,
+    known: Known,
 }
 
 /// What a taker that starts while the run goes on needs of it (ADR 0033).
@@ -1299,10 +1317,22 @@ impl TakerHost {
         let slot = |a: AgentId, d: xynthex_driver::agent::AgentDescriptor, l: SimDuration| {
             AgentSlot::new(a, AccountId(a.0), d, l)
         };
-        let feed = |a: AgentId, l: LatencyModel| {
-            Feed::new(a.0, [], Conflation::EveryDelta, l, seed)
-                .map(Replica::new)
-                .expect("an every delta feed has no interval")
+        let mut shared = Vec::new();
+        let mut groups: Vec<(bool, SimDuration)> = Vec::new();
+        let mut feed = |a: AgentId, l: LatencyModel, dated: bool| {
+            let new = || {
+                Feed::new(a.0, [], Conflation::EveryDelta, l, seed)
+                    .expect("an every delta feed has no interval")
+            };
+            let LatencyModel::Fixed(d) = l else {
+                return Replica::new(new());
+            };
+            let of = groups.iter().position(|g| *g == (dated, d));
+            Replica::new(new()).sharing(of.unwrap_or_else(|| {
+                groups.push((dated, d));
+                shared.push(Shared::new(new()));
+                shared.len() - 1
+            }))
         };
         let signal = profile
             .signal
@@ -1348,8 +1378,9 @@ impl TakerHost {
                     agent: a,
                     spec: *p,
                     slot: slot(a, d, p.latency.orders),
-                    feed: feed(a, p.latency.market_data),
+                    feed: feed(a, p.latency.market_data, true),
                     arb: None,
+                    alike: 0,
                     last: None,
                     rolls: 0,
                     scans: 0,
@@ -1375,7 +1406,7 @@ impl TakerHost {
                     agent: a,
                     arb,
                     slot: slot(a, d, r.latency.orders),
-                    feed: feed(a, r.latency.market_data),
+                    feed: feed(a, r.latency.market_data, false),
                     scan: r.scan,
                     last: None,
                     scans: 0,
@@ -1415,7 +1446,11 @@ impl TakerHost {
             dated: BTreeSet::new(),
             linear: BTreeSet::new(),
             now: (SimTime(0), 0),
+            shared,
+            sent: [0; 2],
+            alikes: 0,
             known: None,
+            discount: None,
         }
     }
 
@@ -1447,7 +1482,7 @@ impl TakerHost {
         if self.off.contains(&agent) {
             return Ok(());
         }
-        feed.take_to(self.now);
+        feed.take_to(&mut self.shared, self.now);
         if let Some(place) = next_look(feed, working, last, scan)
             && feed.needs_event(place)
         {
@@ -1626,7 +1661,9 @@ impl TakerHost {
                     }
                     (old.spec, old.last) = (*p, None);
                     old.slot.inbound = p.latency.orders;
-                    old.feed.set_latency(agent.0, p.latency.market_data, seed);
+                    let latency = p.latency.market_data;
+                    old.feed.take_to(&mut self.shared, self.now);
+                    old.feed.set_latency(&self.shared, agent.0, latency, seed);
                 } else {
                     let d = Arbitrageur::new(ArbParams {
                         tau: p.tau,
@@ -1643,6 +1680,7 @@ impl TakerHost {
                         spec: *p,
                         slot: slot(d, p.latency.orders),
                         feed: Replica::new(feed),
+                        alike: 0,
                         arb: None,
                         last: None,
                         rolls: 0,
@@ -1684,7 +1722,9 @@ impl TakerHost {
             self.past.relation(&gone);
             (old.scan, old.last) = (r.scan, None);
             old.slot.inbound = r.latency.orders;
-            old.feed.set_latency(agent.0, r.latency.market_data, seed);
+            old.feed.take_to(&mut self.shared, self.now);
+            old.feed
+                .set_latency(&self.shared, agent.0, r.latency.market_data, seed);
             n
         } else {
             let ids = self.linear.iter().copied();
@@ -1797,8 +1837,10 @@ impl TakerHost {
         if !self.parity.is_empty()
             && let Some(m) = message(&self.dated)
         {
+            self.sent[0] += 1;
+            let m = (self.sent[0], &m);
             for p in &mut self.parity {
-                let place = p.feed.send(t, cx.reserve_ins()?, &m);
+                let place = p.feed.send(&mut self.shared, t, cx.reserve_ins()?, m);
                 let place = place.map_err(|_| overflow())?;
                 if !self.off.contains(&p.agent)
                     && (p.is_working() || due(p.last, p.spec.scan, place.0))
@@ -1811,8 +1853,10 @@ impl TakerHost {
         if !self.relation.is_empty()
             && let Some(m) = message(&self.linear)
         {
+            self.sent[1] += 1;
+            let m = (self.sent[1], &m);
             for r in &mut self.relation {
-                let place = r.feed.send(t, cx.reserve_ins()?, &m);
+                let place = r.feed.send(&mut self.shared, t, cx.reserve_ins()?, m);
                 let place = place.map_err(|_| overflow())?;
                 if !self.off.contains(&r.agent)
                     && (r.arb.is_working() || due(r.last, r.scan, place.0))
@@ -1911,7 +1955,11 @@ impl TakerHost {
             .filter(|s| s.spec().kind == InstrumentKind::Future)
             .collect();
         futures.sort_by_key(|s| s.spec().dated.map(|d| d.expiry));
-        for p in &mut self.parity {
+        for n in 0..self.parity.len() {
+            let (before, rest) = self.parity.split_at_mut(n);
+            let Some((p, after)) = rest.split_first_mut() else {
+                continue;
+            };
             if self.off.contains(&p.agent) {
                 continue;
             }
@@ -1952,6 +2000,18 @@ impl TakerHost {
                     p.arb = Some((a, expiry, ids));
                 }
             }
+            let mut others = before.iter().chain(after.iter());
+            let like = others.find(|o| match (&o.arb, &p.arb) {
+                (Some((a, e, _)), Some((b, f, _))) => e == f && a.is_like(b),
+                _ => false,
+            });
+            p.alike = like.map_or_else(
+                || {
+                    self.alikes += 1;
+                    self.alikes
+                },
+                |o| o.alike,
+            );
         }
     }
 
@@ -2054,7 +2114,7 @@ impl TakerHost {
                             .all(|t| !due(p.last, p.spec.scan, t)),
                     "a look was missed"
                 );
-                p.feed.arrived(self.now);
+                p.feed.arrived(&mut self.shared, self.now);
                 if self.off.contains(&agent) {
                     return;
                 }
@@ -2066,23 +2126,49 @@ impl TakerHost {
                 }
                 p.last = Some(now);
                 p.scans += 1;
-                let tops = ids.iter().map(|i| (*i, top(p.feed.books(), *i))).collect();
+                let discount = match self.discount {
+                    Some((t, e, d)) if (t, e) == (now, *expiry) => d,
+                    _ => crate::rfull::discount(now, *expiry),
+                };
+                self.discount = Some((now, *expiry, discount));
                 // Most of them have the same strikes and terms, and look at
-                // the same instant.
-                let alike = self.known.as_ref().is_some_and(|k| a.learn(k));
+                // the same books at the same instant.
+                let version = p.feed.version(&self.shared);
+                let alike = self.known.as_mut().filter(|k| k.alike == p.alike);
+                if let Some(k) = &alike {
+                    if version.is_some()
+                        && k.books == version
+                        && a.has_nothing_as(&k.known, now, discount, index)
+                    {
+                        debug_assert!(
+                            {
+                                let books = p.feed.books(&self.shared);
+                                let tops = ids.iter().map(|i| (*i, top(books, *i))).collect();
+                                !a.pays(now, &tops, discount, index)
+                            },
+                            "a look skipped had a package"
+                        );
+                        return;
+                    }
+                    a.learn(&k.known);
+                }
+                let books = p.feed.books(&self.shared);
                 let event = ArbEvent::Market {
                     t: now,
-                    tops,
-                    discount: crate::rfull::discount(now, *expiry),
+                    tops: ids.iter().map(|i| (*i, top(books, *i))).collect(),
+                    discount,
                     index,
                 };
                 a.on_event(&mut AgentApi::new(&mut p.slot, cx), &event);
-                if alike {
-                    if let Some(k) = &mut self.known {
-                        a.teach(k);
-                    }
+                if let Some(k) = alike {
+                    k.books = version;
+                    a.teach(&mut k.known);
                 } else {
-                    self.known = Some(a.known());
+                    self.known = Some(LastLook {
+                        alike: p.alike,
+                        books: version,
+                        known: a.known(),
+                    });
                 }
             }
             Some(Who::Relation(n)) => {
@@ -2094,7 +2180,7 @@ impl TakerHost {
                         || r.feed.passed(self.now).all(|t| !due(r.last, r.scan, t)),
                     "a look was missed"
                 );
-                r.feed.arrived(self.now);
+                r.feed.arrived(&mut self.shared, self.now);
                 if self.off.contains(&agent) {
                     return;
                 }
@@ -2115,9 +2201,13 @@ impl TakerHost {
                     .into_iter()
                     .map(|i| {
                         let book = if self.sweep {
-                            sweep(r.feed.books(), i, r.arb.package_lots(i).unwrap_or(1))
+                            sweep(
+                                r.feed.books(&self.shared),
+                                i,
+                                r.arb.package_lots(i).unwrap_or(1),
+                            )
                         } else {
-                            top(r.feed.books(), i)
+                            top(r.feed.books(&self.shared), i)
                         };
                         (i, book)
                     })

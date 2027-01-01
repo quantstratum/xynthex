@@ -166,10 +166,13 @@ const MAX_LADDER_LEVELS: u32 = 64;
 /// The most ticks between two levels.
 const MAX_LADDER_STEP: u64 = 10_000;
 /// The most resting levels a side of an extra linear maker
-/// ([`MakerLayout`]): the deep makers of [`MarketProfile::LAYERED`] rest
-/// 100. Apart from [`MAX_LADDER_LEVELS`], which bounds the run's ladder
-/// and the base makers' as before.
-const MAX_MAKER_LEVELS: u32 = 128;
+/// ([`MakerLayout`]) and of a market maker of several books
+/// ([`crate::desks`]): the deep makers of [`MarketProfile::LAYERED`] rest
+/// 100. What a run can take is bounded by the orders of all its actors
+/// ([`crate::roster::MAX_ORDERS`]), not by this. Apart from
+/// [`MAX_LADDER_LEVELS`], which bounds the run's ladder and the base
+/// makers' as before.
+pub(crate) const MAX_MAKER_LEVELS: u32 = 250;
 /// The largest inventory limit of an extra linear maker, in lots.
 const MAX_MAKER_LIMIT: u64 = 1_000_000;
 /// The most lots a level of an extra maker adds to the one before.
@@ -694,7 +697,7 @@ pub struct MarketProfile {
 /// makers of a book rest at different distances from the mark.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MakerLayout {
-    /// Resting levels a side, `1..=128`.
+    /// Resting levels a side, `1..=250`.
     pub levels: u32,
     /// Ticks between two levels.
     pub step: u64,
@@ -762,33 +765,73 @@ impl MakerLayout {
 
     /// Its own rules (see [`MarketProfile::validate`]).
     pub(crate) fn valid(&self) -> bool {
+        self.check(|lots| lots.to_string()).is_ok()
+    }
+
+    /// Its own rules, with what breaks them and what to change in words.
+    /// `amount` says lots as their owner sets them.
+    pub(crate) fn check(&self, amount: impl Fn(u64) -> String) -> Result<(), String> {
+        let no = |why: &str| Err(format!("the ladder: {why}"));
         let unit = |d: Decimal| d > Decimal::ZERO && d < Decimal::ONE;
         let ms = 1_000_000;
         // The fractions first: the sums below then stay far from an
         // overflow, whatever a manifest holds.
         if !unit(self.half_spread) || self.skew < Decimal::ZERO || self.skew >= Decimal::ONE {
-            return false;
+            return no("the half spread is above 0 and below 100%, the skew from 0 to below 100%");
+        }
+        if !(1..=MAX_MAKER_LEVELS).contains(&self.levels) {
+            return no(&format!("from 1 to {MAX_MAKER_LEVELS} levels a side"));
+        }
+        if !(1..=MAX_LADDER_STEP).contains(&self.step) {
+            return no("the step is from 1 to 10,000 ticks");
+        }
+        if self.size.0 == 0 || self.size_step > MAX_MAKER_SIZE_STEP {
+            return no("the size is above 0 and grows by at most 1,000 lots a level");
+        }
+        if self.limit > MAX_MAKER_LIMIT {
+            return no("the inventory limit is at most 1,000,000 lots");
+        }
+        let side = self.side_lots();
+        if side.is_none_or(|lots| lots > self.limit) {
+            let side = side.map_or_else(|| "too much".to_owned(), &amount);
+            return no(&format!(
+                "one whole side is {side} and the inventory limit {}: lower the levels or the \
+                 size, or raise the limit",
+                amount(self.limit)
+            ));
+        }
+        if self.requote_move < Decimal::ZERO || self.requote_move >= self.half_spread {
+            return no("the requote move is from 0 to below the half spread");
+        }
+        if self.refill > MAX_REFILL || !self.refill.0.is_multiple_of(ms) {
+            return no("the refill is whole milliseconds up to 1 s");
+        }
+        if self.fair_weight < Decimal::ZERO || self.fair_weight > Decimal::ONE {
+            return no("the weight of the fair price is from 0 to 1");
         }
         // The farthest level at the nominal price stays inside the venue's
         // price band (ADR 0027) with the maker at its inventory limit:
         // depth beyond the band is depth no order can take.
-        let reach = self.half_spread
-            + self.skew
-            + Decimal::from(self.span_ticks()) / Decimal::from(NOMINAL_PRICE_TICKS);
-        (1..=MAX_MAKER_LEVELS).contains(&self.levels)
-            && (1..=MAX_LADDER_STEP).contains(&self.step)
-            && self.size.0 > 0
-            && self.size_step <= MAX_MAKER_SIZE_STEP
-            && self.limit <= MAX_MAKER_LIMIT
-            && self.side_lots().is_some_and(|lots| lots <= self.limit)
-            && self.half_spread + self.skew < Decimal::ONE
-            && self.requote_move >= Decimal::ZERO
-            && self.requote_move < self.half_spread
-            && self.refill <= MAX_REFILL
-            && self.refill.0.is_multiple_of(ms)
-            && self.fair_weight >= Decimal::ZERO
-            && self.fair_weight <= Decimal::ONE
-            && reach <= xynthex_core::exchange::PRICE_BAND
+        let band = xynthex_core::exchange::PRICE_BAND;
+        let nominal = Decimal::from(NOMINAL_PRICE_TICKS);
+        let quotes = self.half_spread + self.skew;
+        let reach = quotes + Decimal::from(self.span_ticks()) / nominal;
+        if reach <= band {
+            return Ok(());
+        }
+        let most = (band * Decimal::ONE_HUNDRED).normalize();
+        if quotes > band {
+            return no(&format!(
+                "the half spread and the skew together are at most {most}% of the price: lower them"
+            ));
+        }
+        // Rounded up: what is over the band never reads as the band.
+        let far = ((reach * Decimal::from(10_000)).ceil() / Decimal::ONE_HUNDRED).normalize();
+        let fit = ((band - quotes) * nominal / Decimal::from(self.step)).floor() + Decimal::ONE;
+        no(&format!(
+            "its farthest level, with the half spread and the skew, is {far}% from the price and \
+             the most is {most}%: lower the levels to {fit}, or the step"
+        ))
     }
 }
 
@@ -1409,7 +1452,7 @@ impl MarketProfile {
     /// `|a|, |c| <= 10`, `|beta| <= 1`, a positive `tau_ref` and
     /// `0 < f_min <= f_max <= 100`.
     ///
-    /// Each extra maker ([`MakerLayout`]): `1..=128` levels, a step in the
+    /// Each extra maker ([`MakerLayout`]): `1..=250` levels, a step in the
     /// ladder's bounds, a positive size growing by at most 1,000 lots a
     /// level, a limit of at most 1,000,000 lots that holds one whole side
     /// of its ladder, a half spread in `(0, 1)` with its skew below 1, a
@@ -4846,16 +4889,8 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                         _ => discount(now, *expiry),
                     };
                     self.arb_discount = Some((now, *expiry, d));
-                    let event = ArbEvent::Market {
-                        t: now,
-                        tops: self.arb_tops.take(),
-                        discount: d,
-                        index,
-                    };
-                    arb.on_event(&mut AgentApi::new(slot, cx), &event);
-                    if let ArbEvent::Market { tops, .. } = event {
-                        self.arb_tops.put(tops);
-                    }
+                    let mut api = AgentApi::new(slot, cx);
+                    self.arb_tops.offer(arb, &mut api, d, index);
                 }
             }
             Delivery::Report(agent, _) if self.muted(agent) => {}

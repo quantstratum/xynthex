@@ -7542,6 +7542,14 @@ mod tests {
                 "{field}: {got:?}"
             );
         }
+        // As deep as a ladder goes, in the same block: 128 levels were the
+        // most when the version was made, and they read as before.
+        for levels in [128, 250] {
+            let read = rewrite(&|b| b.makers.perpetual[0].levels = levels).unwrap();
+            let makers = read.market.unwrap().linear_makers;
+            assert_eq!(makers.perpetual.as_slice()[0].levels, levels);
+        }
+        assert!(rewrite(&|b| b.makers.perpetual[0].levels = 251).is_err());
         // No roster at version 15: the writer's version is 14.
         assert!(matches!(
             rewrite(&|b| {
@@ -7820,6 +7828,18 @@ mod tests {
             };
             assert!(rewrite(&|_| {}).is_ok());
             type Alter<'a> = &'a dyn Fn(&mut Vec<DeskRecord>);
+            let deep = |levels| {
+                rewrite(&|d: &mut Vec<DeskRecord>| {
+                    let l = d[0].linear.as_mut().unwrap();
+                    l.levels = levels;
+                    l.limit = Decimal::from(100);
+                })
+            };
+            for levels in [20, 250] {
+                let read = deep(levels).unwrap().desks[0];
+                assert_eq!(read.linear.unwrap().levels, levels);
+            }
+            assert!(deep(251).is_err());
             let refused: [Alter; 8] = [
                 &|d| d.clear(),
                 &|d| d[0].books |= 16,

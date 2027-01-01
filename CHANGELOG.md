@@ -13,6 +13,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 - Market makers have a "Weight of the fair price": how far from the mark of their book and toward the index with its
   carry they quote. 0, the mark, is what every saved maker has. A run with one above 0 writes version 24 of the
   manifest (ADR 0035).
+- The order book scrolls through every level of the feed, not 20 a side: the spread row stays in place, and "Best ask"
+  and "Best bid" go back to the top of the book.
 
 ### Changed
 
@@ -29,12 +31,17 @@ the project uses [Semantic Versioning](https://semver.org/).
   `short` presets (ADR 0035 section 6). The makers of those books now move them by several basis points after a large
   order, and with the minute the mark was outside the best bid and ask for up to 84 % of a run; it is now there for 7 to
   19 %. So that an account that empties a book does not take the mark with it, the mark goes no further than 0.5 % of the
-  index from the index with its carry, where it was 5 %, and no faster than one basis point a second. The perpetual, its funding and every other preset keep 60 s, and so does a deployment whose saved actors
-  have no market maker of the futures with a weight of the fair price. Recorded in version 24 of the manifest; earlier
-  runs replay as they ran.
+  index from the index with its carry, where it was 5 %, and no faster than one basis point a second. The perpetual, its
+  funding and every other preset keep 60 s, and so does a deployment whose saved actors have no market maker of the
+  futures with a weight of the fair price. Recorded in version 24 of the manifest; earlier runs replay as they ran.
 - A deployment with saved actors keeps them and every value of them until "Factory settings". The fee of its
   arbitrageurs, the size from which an order on spot excites the volume (5,000 lots, from 450) and the end of the parity
   arbitrageur that no roster shows, which never traded, apply to it too.
+- A market maker takes up to 250 levels a side: one of one book had 128 and one of several books 20. The total of 7,300
+  orders a second, the 5 % price band and the inventory limit stay, and a ladder that breaks one of them is refused with
+  the cause and what to lower (ADR 0034, section 9).
+- The arbitrageurs of one fixed latency share one copy of the books, and one that would find what another just found at
+  the same instant does not look again. No result of a run changes.
 
 ### Fixed
 

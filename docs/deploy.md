@@ -291,9 +291,12 @@ and the volume keeps 20 runs. A run of 20 minutes with the actors of the build
 (2,718 by that estimate) measured 690 and 820 MB of folder and a verifier of 654
 and 766 MB, with two seeds. So 20 kept runs take about 16 GB. The limit is not a
 bound on the folder: with many retail traders of an order every 50 ms, a run
-under it wrote 5.6 and 7.6 GB (ADR 0035), so watch the volume after adding them. A stored roster over the limit is not used: the run has the
-actors of the build and the panel says why. The runs after it have them too, until
-an administrator deactivates enough actors in one change or goes back to
+under it wrote 5.6 and 7.6 GB (ADR 0035), so watch the volume after adding them.
+At the limit a run can go at about six times the clock on a shared host, with
+ladders of 100 levels or of 250 (ADR 0034, section 9). A stored roster over the
+limit is not used: the run has the actors of the build and the panel says why.
+The runs after it have them too, until an administrator deactivates enough
+actors in one change or goes back to
 "Factory settings".
 
 A change can also be applied to the run under way ("Apply now", "Remove now").

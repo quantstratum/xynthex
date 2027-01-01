@@ -12,6 +12,7 @@ import { OrdersClient } from '../src/client/orders';
 import type { Instrument, MarketStore } from '../src/store/market';
 import { publishedFromWire } from '../src/units';
 import { resetAdvancedOpen } from '../src/ui/AdvancedOptions';
+import { OVERSCAN_AT_BEST } from '../src/ui/Ladder';
 import { OrderBook } from '../src/ui/OrderBook';
 import { AccountTabs, TicketPanel } from '../src/ui/Trading';
 import { definition, FakeNet, FakeTimers, released } from './fake';
@@ -240,11 +241,18 @@ describe('57: the book shows whole levels only, at every size', () => {
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(pane);
     const client = book();
     render(<OrderBook store={client.store} id={42} />);
-    for (const name of ['Asks (sell orders)', 'Bids (buy orders)']) {
+    for (const [side, name] of [
+      ['asks', 'Asks (sell orders)'],
+      ['bids', 'Bids (buy orders)'],
+    ] as const) {
+      // Every row in view is whole: the side is as tall as its whole rows, none cut at the pane's edge.
+      expect(screen.getByRole('group', { name: side }).style.maxHeight, name).toBe(
+        `${levels * 20}px`,
+      );
+      expect(levels * 20, name).toBeLessThanOrEqual(pane);
+      // The next ones are drawn past the edge, for the scroll.
       const rows = within(screen.getByRole('table', { name })).getAllByRole('row').length - 1;
-      expect(rows, name).toBe(levels);
-      // Every row drawn is whole: none cut at the pane's edge.
-      expect(rows * 20, name).toBeLessThanOrEqual(pane);
+      expect(rows, name).toBe(levels + OVERSCAN_AT_BEST);
     }
   });
 });

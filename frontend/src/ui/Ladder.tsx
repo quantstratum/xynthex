@@ -19,7 +19,10 @@ import { StreamBadge } from './StreamBadge';
 import styles from './Book.module.css';
 import ui from './ui.module.css';
 
-/** Levels shown per side (the book is held at full depth, gateway.md 13.2). */
+/**
+ * Levels shown per side where the ladder does not scroll (the book is held
+ * at full depth, gateway.md 13.2). The fitted ladder scrolls through all.
+ */
 export const LADDER_DEPTH = 20;
 
 /**
@@ -29,23 +32,45 @@ export const LADDER_DEPTH = 20;
  */
 export const BAR_MAX_PERCENT = 70n;
 
-/**
- * The fewest and most levels a side the fitted ladder shows (QA 37, 57):
- * one, so a pane never shows a cut row, and the most a side holds.
- */
+/** The fewest levels a side the fitted ladder shows (QA 37, 57): one, so a pane never shows a cut row. */
 export const FIT_MIN_LEVELS = 1;
-export const FIT_MAX_LEVELS = LADDER_DEPTH;
+
+/**
+ * The levels drawn past each end of what a pane shows, so a scroll meets
+ * rows and not a blank: fewer at the best levels, where it starts and the
+ * book is read most; and how many levels it scrolls between two renders.
+ */
+export const OVERSCAN = 8;
+export const OVERSCAN_AT_BEST = 4;
+export const SCROLL_STEP = 4;
 
 /**
  * The whole levels a side that fit a pane `pane` px tall, rows `row` px
- * tall, between `FIT_MIN_LEVELS` and `FIT_MAX_LEVELS`. With the tabs (36),
+ * tall, at least `FIT_MIN_LEVELS`. With the tabs (36),
  * the heads (24), the spread row (40) and the imbalance row (26) around
  * the two panes, a book panel `h` px tall gives (h - 126) / 40 a side.
  * The layout keeps the panel 290 px tall at least (four levels a side).
  */
 export function fitLevels(pane: number, row: number): number {
   const n = row > 0 ? Math.floor(pane / row) : FIT_MIN_LEVELS;
-  return Math.min(FIT_MAX_LEVELS, Math.max(FIT_MIN_LEVELS, n));
+  return Math.max(FIT_MIN_LEVELS, n);
+}
+
+/**
+ * The levels to draw of a side of `count`, by rank from the best, `from`
+ * the first one shown: those its pane shows and a few at each end.
+ * However deep the book is, a pane draws no more.
+ */
+export function windowOf(
+  count: number,
+  from: number,
+  shown: number,
+): { readonly start: number; readonly end: number } {
+  const first = Math.max(0, Math.min(from, count - shown));
+  return {
+    start: Math.max(0, first - OVERSCAN),
+    end: Math.min(count, first + shown + (first === 0 ? OVERSCAN_AT_BEST : OVERSCAN)),
+  };
 }
 
 /** How long the bars' scale holds a larger level that left the view, before it steps down. */
@@ -122,9 +147,10 @@ interface RowProps {
  * One price level. The book replaces a level's object only when that level
  * changes (`Book.set`), and a memoised row re-renders only when one of its
  * props does: its level, its running total, or the bar scale. So a level
- * change re-renders its row and the visible rows behind it on its side (at
- * most `LADDER_DEPTH`, 20, or 40 when one side is shown), and a change of
- * the largest visible level re-renders every visible row (at most 40).
+ * change re-renders its row and the drawn rows behind it on its side, and a
+ * change of the largest visible level re-renders every drawn row: at most 40
+ * where the ladder does not scroll, and in the fitted one the rows its panes
+ * show with `OVERSCAN` at each end (`windowOf`), whatever the book holds.
  * ADR 0015 states this bound; test/render-count.test.tsx holds it.
  */
 export const LadderRow = memo(function LadderRow({
@@ -197,25 +223,30 @@ export interface LadderProps {
   readonly onBars?: (bars: BarMode) => void;
   /**
    * Fitted (the Trade screen's book, at every size; QA 37, 57): each side
-   * shows the whole levels its pane fits (`fitLevels`, measured), never a
-   * cut row, and the bar mode switch is the Size and Total heads
-   * themselves, with no row of its own.
+   * shows the whole levels its pane fits (`fitLevels`, measured) and scrolls
+   * through the rest of the book away from the middle row, which stays; the
+   * bar mode switch is the Size and Total heads themselves, with no row of
+   * its own.
    */
   readonly fit?: boolean;
   /** The bars' clock, in ms (tests give their own). */
   readonly now?: () => number;
 }
 
+/** What scrolls in a side's box: in the fitted ladder only. */
+const scrollerOf = (pane: HTMLElement | null): HTMLElement | null =>
+  pane?.querySelector<HTMLElement>('[data-scrolls]') ?? null;
+
 /**
  * The levels a pane shows whole, in order: a pane clips the levels past its
  * height (`overflow: hidden`), and a hidden level must not be reached and
- * picked from the keyboard. A pane that scrolls shows them all (focus
- * scrolls a level into view).
+ * picked from the keyboard. A pane that scrolls shows all it draws (focus
+ * scrolls a level into view, and the next ones are drawn).
  */
 function shownPicks(pane: HTMLElement | null): HTMLButtonElement[] {
   if (pane === null) return [];
   const all = [...pane.querySelectorAll<HTMLButtonElement>('button[data-level]')];
-  if (getComputedStyle(pane).overflowY !== 'hidden') return all;
+  if (scrollerOf(pane) !== null || getComputedStyle(pane).overflowY !== 'hidden') return all;
   const box = pane.getBoundingClientRect();
   return all.filter((b) => {
     const r = b.getBoundingClientRect();
@@ -280,12 +311,32 @@ interface Shown {
   readonly total: Lots;
 }
 
-function withTotals(levels: readonly BookLevel[]): readonly Shown[] {
+/** The levels from rank `start` to before `end`, each with the total from the best one. */
+function withTotals(levels: readonly BookLevel[], start: number, end: number): readonly Shown[] {
   let total = 0n;
-  return levels.map((level) => {
+  const out: Shown[] = [];
+  for (const [rank, level] of levels.slice(0, end).entries()) {
     total += level.qty;
-    return { level, total: total as Lots };
-  });
+    if (rank >= start) out.push({ level, total: total as Lots });
+  }
+  return out;
+}
+
+/** What the panes of the fitted ladder measure. */
+interface Fitted {
+  /** Whole levels a side. */
+  readonly levels: number;
+  /** A row's height, in px. */
+  readonly row: number;
+  /** The width a scrollbar takes from the rows, in px: 0 where it floats. */
+  readonly gutter: number;
+}
+
+/** How far each side is scrolled, in levels from its best, in the view `key` names. */
+interface Scrolled {
+  readonly key: string;
+  readonly ask: number;
+  readonly bid: number;
 }
 
 /** The depth ladder of any instrument: asks above, bids below, best in the middle. */
@@ -307,6 +358,8 @@ export function Ladder({
   useStoreKey(store, `book:${id}`);
   useStoreKey(store, `instrument:${id}`);
   const ready = store.instrument(id) !== undefined && store.heldBook(id) !== undefined;
+  // The box of each side, whose height is the layout's: in the fitted ladder
+  // with the scroller of its rows inside (`scrollerOf`).
   const asksPaneRef = useRef<HTMLDivElement>(null);
   const bidsPaneRef = useRef<HTMLDivElement>(null);
   // The level the keyboard is on (its side and price), for the roving tabindex.
@@ -337,47 +390,73 @@ export function Ladder({
   useLayoutEffect(follow);
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return;
-    const panes = [asksPaneRef.current, bidsPaneRef.current];
     const ro = new ResizeObserver(follow);
-    for (const p of panes) if (p !== null) ro.observe(p);
+    for (const p of [asksPaneRef.current, bidsPaneRef.current]) if (p !== null) ro.observe(p);
     return () => {
       ro.disconnect();
     };
   }, [show, ready]);
-  // The fitted levels a side: measured from the panes, which share
+  // The fitted levels a side: measured from the boxes, which share
   // the ladder's height whatever they hold (flex 1 1 0), so no loop.
-  const [fitted, setFitted] = useState<number | null>(null);
+  const [fitted, setFitted] = useState<Fitted | null>(null);
   useEffect(() => {
-    if (!fit || show !== 'both' || typeof ResizeObserver === 'undefined') return;
-    const asks = asksPaneRef.current;
-    const bids = bidsPaneRef.current;
-    if (asks === null || bids === null) return;
+    if (!fit || typeof ResizeObserver === 'undefined') return;
+    const boxes = [asksPaneRef.current, bidsPaneRef.current].filter((b) => b !== null);
     const measure = () => {
       // A level's height as drawn (the dense row, 20 px), or that before any row is in.
-      const tr = asks.querySelector('tbody tr') ?? bids.querySelector('tbody tr');
-      const drawn = tr === null ? 0 : tr.getBoundingClientRect().height;
+      const tr = boxes.map((b) => b.querySelector('tbody tr')).find((r) => r !== null);
+      const drawn = tr?.getBoundingClientRect().height ?? 0;
       const row = drawn > 0 ? drawn : 20;
-      setFitted(fitLevels(Math.min(asks.clientHeight, bids.clientHeight), row));
+      const levels = fitLevels(Math.min(...boxes.map((b) => b.clientHeight)), row);
+      const pane = scrollerOf(boxes[0] ?? null);
+      const gutter = pane === null ? 0 : pane.offsetWidth - pane.clientWidth;
+      setFitted((was) =>
+        was?.levels === levels && was.row === row && was.gutter === gutter
+          ? was
+          : { levels, row, gutter },
+      );
     };
-    // The observer reports each pane once as it starts, then on every resize.
+    // The observer reports each box once as it starts, then on every resize.
     const ro = new ResizeObserver(measure);
-    ro.observe(asks);
-    ro.observe(bids);
+    for (const b of boxes) ro.observe(b);
     return () => {
       ro.disconnect();
     };
   }, [fit, show, ready]);
+  // Another instrument, grouping or choice of sides starts at the best
+  // levels, and so does a book that went away and is back (a new run).
+  const view = `${id.toString()} ${group.toString()} ${show} ${ready ? 'held' : 'none'}`;
+  const [scrolled, setScrolled] = useState<Scrolled>({ key: view, ask: 0, bid: 0 });
+  // Its panes are new ones, at their start: also those of a view left scrolled before.
+  if (scrolled.key !== view) setScrolled({ key: view, ask: 0, bid: 0 });
+  const from = (side: Side) => (scrolled.key === view ? scrolled[side] : 0);
+  const scrolledTo = (side: Side, pane: HTMLElement) => {
+    if (fitted === null) return;
+    // The asks scroll up from their foot, where the scroll is 0: below zero.
+    const level = Math.floor(Math.abs(pane.scrollTop) / fitted.row);
+    // Off the best level it is never 0, so the way back shows at once.
+    const at = level === 0 ? 0 : Math.max(1, level - (level % SCROLL_STEP));
+    setScrolled((was) => {
+      const now = was.key === view ? was : { key: view, ask: 0, bid: 0 };
+      return now[side] === at ? was : { ...now, [side]: at };
+    });
+  };
+  const toBest = (side: Side) => {
+    const pane = scrollerOf((side === 'ask' ? asksPaneRef : bidsPaneRef).current);
+    if (pane !== null) pane.scrollTop = 0;
+    setScrolled((was) => ({
+      ...(was.key === view ? was : { key: view, ask: 0, bid: 0 }),
+      [side]: 0,
+    }));
+  };
   useStoreKey(store, 'connection');
   const instrument = store.instrument(id);
   // The last book, live or stale: kept through a disconnect or the seal.
   const book = store.heldBook(id);
   const depth =
     rows ??
-    (fit && show === 'both' && fitted !== null
-      ? fitted
-      : show === 'both'
-        ? LADDER_DEPTH
-        : LADDER_DEPTH * 2);
+    (fit ? fitted?.levels : undefined) ??
+    (show === 'both' ? LADDER_DEPTH : LADDER_DEPTH * 2);
   if (instrument === undefined || book === undefined) {
     return (
       <section className={styles.ladder} aria-label="depth ladder">
@@ -387,21 +466,59 @@ export function Ladder({
       </section>
     );
   }
-  const asks =
-    show === 'bids' ? [] : withTotals(groupLevels(book.asks, 'ask', group, depth).slice(0, depth));
-  const bids =
-    show === 'asks' ? [] : withTotals(groupLevels(book.bids, 'bid', group, depth).slice(0, depth));
+  // The fitted ladder scrolls through the whole book and draws what its
+  // panes show, with a few more at each end.
+  const sideOf = (side: Side) => {
+    const hidden = show === (side === 'ask' ? 'bids' : 'asks');
+    const held = side === 'ask' ? book.asks : book.bids;
+    const all = hidden ? [] : groupLevels(held, side, group, fit ? Infinity : depth);
+    const at = fit ? Math.max(0, Math.min(from(side), all.length - depth)) : 0;
+    const drawn =
+      fit && fitted !== null
+        ? windowOf(all.length, at, depth)
+        : { start: 0, end: Math.min(all.length, depth) };
+    const levels = withTotals(all, drawn.start, drawn.end);
+    return {
+      levels,
+      /** Those in view, at most: what the bars are measured against. */
+      seen: levels.slice(at - drawn.start, at - drawn.start + depth + (at === 0 ? 0 : SCROLL_STEP)),
+      at,
+      /** The levels not drawn, nearer the best and farther from it. */
+      nearer: drawn.start,
+      farther: fit && fitted !== null ? all.length - drawn.end : 0,
+    };
+  };
+  const ask = sideOf('ask');
+  const bid = sideOf('bid');
   // Bars against the largest value shown on both sides (held, see
   // `holdScale`), so a thin book still shows them (the instrument's maxQty
   // is far above any level). Cumulative: the running totals, so the bars
   // step out from the best level.
   const measure = (r: Shown): Lots => (bars === 'cumulative' ? r.total : r.level.qty);
   let largest = 0n;
-  for (const r of [...asks, ...bids]) if (measure(r) > largest) largest = measure(r);
+  for (const r of [...ask.seen, ...bid.seen]) if (measure(r) > largest) largest = measure(r);
   const reference = scale.reference(
-    `${id.toString()} ${group.toString()} ${show} ${bars} ${depth.toString()}`,
+    `${view} ${bars} ${depth.toString()} ${ask.at.toString()} ${bid.at.toString()}`,
     largest as Lots,
   );
+  /** The top of the ladder (the farthest ask, or the best bid alone) or its foot. */
+  const toEnd = (key: 'Home' | 'End') => {
+    const side: Side =
+      show === 'both' ? (key === 'Home' ? 'ask' : 'bid') : show === 'asks' ? 'ask' : 'bid';
+    const pane = scrollerOf((side === 'ask' ? asksPaneRef : bidsPaneRef).current);
+    const all = groupLevels(side === 'ask' ? book.asks : book.bids, side, group);
+    const far = (side === 'ask') === (key === 'Home');
+    const level = far ? all.at(-1) : all[0];
+    if (pane === null || level === undefined) return;
+    pane.scrollTop = far ? (side === 'ask' ? -pane.scrollHeight : pane.scrollHeight) : 0;
+    currentRef.current = `${side} ${level.price.toString()}`;
+    focusedRef.current = currentRef.current;
+    const at = far ? Math.max(0, all.length - depth) : 0;
+    setScrolled((was) => ({
+      ...(was.key === view ? was : { key: view, ask: 0, bid: 0 }),
+      [side]: at,
+    }));
+  };
   const ownAt = (side: Side) => new Set((own?.[side] ?? []).map((p) => bucket(p, side, group)));
   const ownAsk = ownAt('ask');
   const ownBid = ownAt('bid');
@@ -476,6 +593,73 @@ export function Ladder({
       </thead>
     );
   };
+  const pane = (side: Side) => {
+    const isAsk = side === 'ask';
+    const { levels, at, nearer, farther } = isAsk ? ask : bid;
+    const drawn = levels.map((r) => row(r, side));
+    const table = (
+      <table className={styles.table}>
+        <caption className={styles.srOnly}>
+          {isAsk ? 'Asks (sell orders)' : 'Bids (buy orders)'}
+        </caption>
+        {heads(styles.srOnly)}
+        <tbody>{isAsk ? drawn.reverse() : drawn}</tbody>
+      </table>
+    );
+    const box = isAsk ? asksPaneRef : bidsPaneRef;
+    const boxClass = isAsk ? styles.asksPane : styles.bidsPane;
+    if (!fit)
+      return (
+        <div className={boxClass} ref={box}>
+          {table}
+        </div>
+      );
+    // The room of the levels not drawn, so the scroll is the whole book's.
+    const px = (n: number) => `${(n * (fitted?.row ?? 20)).toString()}px`;
+    const [above, below] = isAsk ? [farther, nearer] : [nearer, farther];
+    return (
+      <div className={boxClass} ref={box}>
+        <div
+          key={view}
+          className={styles.sideScroll}
+          data-side={side}
+          data-scrolls="true"
+          role="group"
+          aria-label={isAsk ? 'asks' : 'bids'}
+          // With no level to focus, the scroller itself takes the keyboard.
+          tabIndex={onPick === undefined ? 0 : undefined}
+          style={fitted === null ? undefined : { maxHeight: px(fitted.levels) }}
+          onScroll={(e) => {
+            scrolledTo(side, e.currentTarget);
+          }}
+          // It comes to rest on whole rows: no level stays cut.
+          onScrollEnd={(e) => {
+            const { scrollTop } = e.currentTarget;
+            const whole = Math.round(scrollTop / (fitted?.row ?? 20)) * (fitted?.row ?? 20);
+            if (Math.abs(whole - scrollTop) > 0.5) e.currentTarget.scrollTop = whole;
+          }}
+        >
+          <div
+            className={styles.sideRows}
+            style={{ paddingTop: px(above), paddingBottom: px(below) }}
+          >
+            {table}
+          </div>
+        </div>
+        {at > 0 && (
+          <button
+            type="button"
+            className={`${ui.button} ${ui.secondaryButton} ${ui.small} ${styles.toBest}`}
+            onClick={() => {
+              toBest(side);
+            }}
+          >
+            {isAsk ? 'Best ask' : 'Best bid'}
+          </button>
+        )}
+      </div>
+    );
+  };
   return (
     // Both sides: equal halves around the middle row, the best levels
     // nearest it, so a deep ask side never pushes the bids out of view.
@@ -484,6 +668,8 @@ export function Ladder({
       className={styles.ladder}
       aria-label="depth ladder"
       data-show={show}
+      data-fit={fit}
+      style={{ ['--gutter' as string]: `${(fitted?.gutter ?? 0).toString()}px` }}
       onFocus={(e) => {
         const level = e.target.dataset.level;
         if (level === undefined) return;
@@ -509,9 +695,9 @@ export function Ladder({
         if (at === undefined) return;
         const picks = rove(asksPaneRef.current, bidsPaneRef.current, at);
         // From a level no longer shown (clipped): the nearest shown one.
-        const from = picks.findIndex((b) => b.dataset.level === at);
+        const index = picks.findIndex((b) => b.dataset.level === at);
         const near = nearestShown(picks, at);
-        const n = from >= 0 ? from : near === null ? 0 : picks.indexOf(near);
+        const n = index >= 0 ? index : near === null ? 0 : picks.indexOf(near);
         const to =
           e.key === 'ArrowUp'
             ? n - 1
@@ -524,6 +710,12 @@ export function Ladder({
                   : null;
         if (to === null) return;
         e.preventDefault();
+        // The fitted ladder's first and last levels may not be drawn yet:
+        // it scrolls there, and the focus follows when they are.
+        if (fit && (e.key === 'Home' || e.key === 'End')) {
+          toEnd(e.key);
+          return;
+        }
         const next = picks[Math.max(0, Math.min(picks.length - 1, to))];
         next?.focus();
       }}
@@ -567,25 +759,9 @@ export function Ladder({
           {heads()}
         </table>
       )}
-      {show !== 'bids' && (
-        <div className={styles.asksPane} ref={asksPaneRef}>
-          <table className={styles.table}>
-            <caption className={styles.srOnly}>Asks (sell orders)</caption>
-            {heads(styles.srOnly)}
-            <tbody>{[...asks].reverse().map((r) => row(r, 'ask'))}</tbody>
-          </table>
-        </div>
-      )}
+      {show !== 'bids' && pane('ask')}
       {middle}
-      {show !== 'asks' && (
-        <div className={styles.bidsPane} ref={bidsPaneRef}>
-          <table className={styles.table}>
-            <caption className={styles.srOnly}>Bids (buy orders)</caption>
-            {heads(styles.srOnly)}
-            <tbody>{bids.map((r) => row(r, 'bid'))}</tbody>
-          </table>
-        </div>
-      )}
+      {show !== 'asks' && pane('bid')}
     </section>
   );
 }

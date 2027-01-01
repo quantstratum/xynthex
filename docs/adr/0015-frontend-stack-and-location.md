@@ -55,9 +55,12 @@ gate item 7 runs in this pipeline.
   the ladder shows a running total and bars against the largest visible
   level, so the bound, per market data update, is: a level change
   re-renders its row plus the rows
-  behind it on its side (at most 20, or 40 when one side is shown); a
-  change of the largest visible level re-renders every visible row (at
-  most 40). Nothing else re-renders. A render count test holds both
+  behind it on its side; a change of the largest visible level re-renders
+  every row drawn. Those are at most 40 where the ladder does not scroll.
+  In the order book of the Trade screen each side scrolls through the whole
+  book and draws only the rows its pane shows and a few more (4 past the
+  edge at the best levels; 8 at each end once scrolled), so the bound does
+  not grow with the depth of the book. Nothing else re-renders. A render count test holds both
   bounds. Sides are sorted arrays patched in place (FE-OCOB "Avoid":
   full re-sort per delta). **New:** the store applies every message on
   arrival; only the notification of views may be coalesced per frame.
@@ -75,7 +78,9 @@ A list whose length grows with the instrument set is windowed: the
 navigator (about 650 rows), an all-expiry chain, open orders (FE-OCS
 sections 4 and 8: no virtualisation). **New:** the library is
 `@tanstack/react-virtual`, with fixed row heights. A chain of one expiry
-(about 40 strikes) and a ladder need no window. Tape and fill lists are
+(about 40 strikes) needs no window. A side of the order book has one of its
+own, by rank from the best level (`windowOf` in `Ladder.tsx`): the asks
+scroll from their foot up, which the library does not do. Tape and fill lists are
 bounded (FE-OCOB, "Performance notes").
 
 ### 4. Charting
