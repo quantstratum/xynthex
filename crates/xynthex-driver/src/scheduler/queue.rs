@@ -311,28 +311,29 @@ enum Payload<C, A, D> {
     Delivery(D),
 }
 
-/// A queue entry. Its order is the order of its key alone; the payload
-/// never takes part in a comparison (CORE 2.1).
-struct Entry<C, A, D> {
+/// A queue entry: the key, and where its payload waits. Its order is the
+/// order of its key alone; the payload never takes part in a comparison
+/// (CORE 2.1), and stays in its place while the heap moves the entry.
+struct Entry {
     key: OrderKey,
-    payload: Payload<C, A, D>,
+    at: usize,
 }
 
-impl<C, A, D> PartialEq for Entry<C, A, D> {
+impl PartialEq for Entry {
     fn eq(&self, other: &Self) -> bool {
         self.key == other.key
     }
 }
 
-impl<C, A, D> Eq for Entry<C, A, D> {}
+impl Eq for Entry {}
 
-impl<C, A, D> PartialOrd for Entry<C, A, D> {
+impl PartialOrd for Entry {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl<C, A, D> Ord for Entry<C, A, D> {
+impl Ord for Entry {
     fn cmp(&self, other: &Self) -> Ordering {
         self.key.cmp(&other.key)
     }
@@ -350,7 +351,10 @@ impl<C, A, D> Ord for Entry<C, A, D> {
 ///   pending `(t, slot)` joins it, and a request for the dispatched one is
 ///   rejected.
 pub struct EventQueue<C, A, D> {
-    heap: BinaryHeap<Reverse<Entry<C, A, D>>>,
+    heap: BinaryHeap<Reverse<Entry>>,
+    /// The payload of every pending entry, and the places left empty.
+    payloads: Vec<Option<Payload<C, A, D>>>,
+    free: Vec<usize>,
     next_ins: u64,
     watermark: Option<Position>,
     reserved: BTreeMap<Position, OrderKey>,
@@ -368,6 +372,8 @@ impl<C, A, D> EventQueue<C, A, D> {
     pub fn new() -> Self {
         Self {
             heap: BinaryHeap::new(),
+            payloads: Vec::new(),
+            free: Vec::new(),
             next_ins: 0,
             watermark: None,
             reserved: BTreeMap::new(),
@@ -407,10 +413,12 @@ impl<C, A, D> EventQueue<C, A, D> {
     /// Pops the next event and moves the watermark to its position.
     pub fn pop(&mut self) -> Option<Dispatch<C, A, D>> {
         let Reverse(entry) = self.heap.pop()?;
+        let payload = self.payloads.get_mut(entry.at)?.take()?;
+        self.free.push(entry.at);
         let position = entry.key.position();
         self.watermark = Some(position);
         self.reserved.remove(&position);
-        Some(match entry.payload {
+        Some(match payload {
             Payload::Core(event) => Dispatch::Core {
                 key: entry.key,
                 event,
@@ -516,10 +524,39 @@ impl<C, A, D> EventQueue<C, A, D> {
             sub: position.sub,
             ins,
         };
-        self.heap.push(Reverse(Entry {
-            key,
-            payload: Payload::Core(CoreEvent::Arrival(arrival)),
-        }));
+        self.put(key, Payload::Core(CoreEvent::Arrival(arrival)));
+        Ok(key)
+    }
+
+    /// Schedules a class 4 delivery at `t` with an `ins` reserved earlier by
+    /// [`Self::reserve_ins`], so it runs where it would had it been pushed
+    /// then. The caller gives each reserved value at most once, and none
+    /// whose turn at `t` has passed.
+    ///
+    /// # Errors
+    ///
+    /// [`ScheduleError::Backwards`].
+    pub(crate) fn push_delivery_reserved(
+        &mut self,
+        t: SimTime,
+        delivery: D,
+        ins: u64,
+    ) -> Result<OrderKey, ScheduleError> {
+        debug_assert!(ins < self.next_ins, "an ins that was not reserved");
+        let slot = Slot::Delivery;
+        let position = Position::of(t, slot);
+        if let Some(watermark) = self.watermark
+            && position < watermark
+        {
+            return Err(ScheduleError::Backwards { t, slot, watermark });
+        }
+        let key = OrderKey {
+            t,
+            class: position.class,
+            sub: position.sub,
+            ins,
+        };
+        self.put(key, Payload::Delivery(delivery));
         Ok(key)
     }
 
@@ -560,9 +597,23 @@ impl<C, A, D> EventQueue<C, A, D> {
             sub: position.sub,
             ins,
         };
-        self.heap.push(Reverse(Entry { key, payload }));
+        self.put(key, payload);
         self.next_ins = next_ins;
         Ok(key)
+    }
+
+    fn put(&mut self, key: OrderKey, payload: Payload<C, A, D>) {
+        let at = match self.free.pop() {
+            Some(at) => at,
+            None => {
+                self.payloads.push(None);
+                self.payloads.len() - 1
+            }
+        };
+        if let Some(place) = self.payloads.get_mut(at) {
+            *place = Some(payload);
+        }
+        self.heap.push(Reverse(Entry { key, at }));
     }
 
     /// A queue whose next `ins` is `next_ins`, to test exhaustion.
@@ -723,6 +774,31 @@ mod tests {
             q.reserve_fundamental(t(1)),
             Ok(Reservation::Joined(r.key()))
         );
+    }
+
+    /// Pushes between pops reuse the places of the payloads: each key still
+    /// gets its own, and the places are never more than the most pending.
+    #[test]
+    fn every_key_keeps_its_payload_while_places_are_reused() {
+        let mut q = Queue::new();
+        let (mut x, mut now, mut most) = (7_u64, 0, 0);
+        let mut pending = BTreeMap::new();
+        for n in 0..5_000_u32 {
+            x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            if x >> 62 == 0 || pending.len() > 60 {
+                let Some(Dispatch::Agent { key, delivery }) = q.pop() else {
+                    continue;
+                };
+                assert_eq!(pending.pop_first(), Some((key, delivery)));
+                now = key.t.0;
+            } else {
+                let key = q.push_delivery(t(now + (x >> 40) % 50), n).unwrap();
+                pending.insert(key, n);
+            }
+            most = most.max(pending.len());
+            assert_eq!(q.len(), pending.len());
+        }
+        assert_eq!(q.payloads.len(), most);
     }
 
     #[test]

@@ -1124,6 +1124,76 @@ fn the_m2_aggregates_answer_an_ordinary_flow() {
     assert!(stats.answered >= 120, "{stats:?}");
 }
 
+/// Ladders of up to 200 orders a side on spot, the perpetual, the option and
+/// the future, moved one order at a time as a maker moves them, filled by
+/// the other account, cancelled and marked, in several writes between two
+/// checks: the sums the record keeps are those of a walk over every order,
+/// and every verdict that of the venue without the record.
+#[test]
+fn the_sums_of_deep_ladders_equal_a_walk_over_every_order() {
+    for (rule, seed) in [(MarginRule::M2V2, 7_u64), (MarginRule::M2V4, 11)] {
+        let mut x = 0x9e37_79b9_7f4a_7c15_u64 ^ seed;
+        let mut next = move |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let price = |i: u8, off: u64, buy: bool| {
+            let mid = if i == 2 { 500 } else { 10_000 };
+            let off = u128::from(off);
+            if buy { mid - off } else { mid + off }
+        };
+        let mut steps = Vec::new();
+        for k in 0..1_600_u64 {
+            let i = u8::try_from(k % 4).unwrap();
+            let buy = k % 8 < 4;
+            let off = 1 + k / 8;
+            steps.push(Step::New(
+                true,
+                i,
+                buy,
+                price(i, off, buy),
+                1 + next(3),
+                false,
+            ));
+        }
+        steps.push(Step::Sums(true));
+        for _ in 0..6_000 {
+            let i = u8::try_from(next(4)).unwrap();
+            let n = usize::try_from(next(4_000)).unwrap();
+            steps.push(match next(40) {
+                0..=23 => {
+                    let (off, buy) = (1 + next(200), next(2) == 0);
+                    Step::Replace(n, price(i, off, buy), 1 + next(4))
+                }
+                24..=27 => Step::Cancel(n),
+                // The other account takes some of the ladder.
+                28..=32 => {
+                    let buy = next(2) == 0;
+                    Step::New(false, i, buy, price(i, 30, !buy), 1 + next(12), true)
+                }
+                33..=36 => {
+                    let buy = next(2) == 0;
+                    Step::New(
+                        true,
+                        i,
+                        buy,
+                        price(i, 1 + next(200), buy),
+                        1 + next(3),
+                        false,
+                    )
+                }
+                37 => Step::Mark(i, Some(price(i, next(60), next(2) == 0))),
+                38 => Step::Index(9_900 + u128::from(next(200))),
+                _ => Step::Sums(next(4) > 0),
+            });
+        }
+        let stats = drive_with(rule, 60_000 * USDC, 3_000, &steps);
+        assert!(stats.answered > 3_000, "{stats:?}");
+    }
+}
+
 /// A line without a mark does not answer: `A` rests a future bid and the
 /// future's mark is removed (its collateral view, over positions only,
 /// still answers), so its checks take the full path until the mark is

@@ -242,6 +242,49 @@ fn a_look_shows_the_best_edge_and_changes_nothing() {
     assert_eq!(looked.arb.started(), 1);
 }
 
+/// What one worked out serves one alike: it decides and shows the same as
+/// alone, with the same books and with others at the same instant. One with
+/// another threshold or package takes nothing.
+#[test]
+fn one_alike_decides_the_same_with_what_another_worked_out() {
+    let event = |put: BookTop| ArbEvent::Market {
+        t: SimTime::from_millis(5_000).unwrap(),
+        tops: BTreeMap::from([
+            (CALL, top(590, 610)),
+            (PUT, put),
+            (FUT, top(10_150, 10_160)),
+        ]),
+        discount: d("1"),
+        index: d("101"),
+    };
+    let puts = [top(490, 510), top(430, 450), top(500, 520)];
+    let mut sent = 0;
+    for tau in ["0.01", "0.2", "5"] {
+        for first in puts {
+            for second in puts {
+                let (mut one, mut alone, mut told) = (run("5"), run(tau), run(tau));
+                // One that never sends, so what it knows is of its strikes.
+                one.arb.look();
+                one.send(event(first));
+                let other = one.arb.known();
+                assert_eq!(told.arb.learn(&other), tau == "5");
+
+                let mut same = run(tau);
+                same.arb.look();
+                same.send(event(first));
+                assert!(told.arb.learn(&same.arb.known()));
+                alone.arb.look();
+                told.arb.look();
+                let orders = alone.send(event(second));
+                assert_eq!(told.send(event(second)), orders);
+                assert_eq!(told.arb.look(), alone.arb.look());
+                sent += orders.len();
+            }
+        }
+    }
+    assert!(sent > 0);
+}
+
 #[test]
 fn a_rejected_leg_unwinds_the_others_at_market() {
     let mut r = run("0.1");

@@ -83,15 +83,15 @@ impl From<u128> for Factor {
 
 impl Factor {
     /// `(magnitude, scale, negative)`.
-    fn parts(self) -> (U768, u32, bool) {
+    fn parts(self) -> (u128, u32, bool) {
         match self {
             Self::Dec(d) => (
-                U768::from_u128(d.mantissa().unsigned_abs()),
+                d.mantissa().unsigned_abs(),
                 d.scale(),
                 d.is_sign_negative() && !d.is_zero(),
             ),
-            Self::Int(x) => (U768::from_u128(x.unsigned_abs()), 0, x < 0),
-            Self::UInt(x) => (U768::from_u128(x), 0, false),
+            Self::Int(x) => (x.unsigned_abs(), 0, x < 0),
+            Self::UInt(x) => (x, 0, false),
         }
     }
 }
@@ -134,15 +134,18 @@ impl U768 {
 
     /// `self * other`, or `None` if the product needs more than 768 bits.
     pub(crate) fn checked_mul(&self, other: &Self) -> Option<Self> {
+        // Most factors fill one or two limbs: the zero limbs above them add
+        // nothing to the product.
+        let (x, y) = (&self.0[..self.limbs()], &other.0[..other.limbs()]);
         let mut out = [0u64; LIMBS * 2];
-        for (i, a) in self.0.iter().enumerate() {
+        for (i, a) in x.iter().enumerate() {
             let mut carry = 0u128;
-            for (j, b) in other.0.iter().enumerate() {
+            for (j, b) in y.iter().enumerate() {
                 let cur = u128::from(out[i + j]) + u128::from(*a) * u128::from(*b) + carry;
                 out[i + j] = low_limb(cur);
                 carry = cur >> 64;
             }
-            out[i + LIMBS] = low_limb(carry);
+            out[i + y.len()] = low_limb(carry);
         }
         if out[LIMBS..].iter().any(|l| *l != 0) {
             return None;
@@ -154,12 +157,21 @@ impl U768 {
 
     /// `self * 10^k`, or `None` on overflow.
     pub(crate) fn checked_mul_pow10(&self, k: u32) -> Option<Self> {
-        let ten = Self::from_u128(10);
+        // The largest power of ten in a `u128` is the 38th.
+        const STEP: u32 = 38;
         let mut r = *self;
-        for _ in 0..k {
-            r = r.checked_mul(&ten)?;
+        let mut left = k;
+        while left > 0 {
+            let step = left.min(STEP);
+            r = r.checked_mul(&Self::from_u128(10u128.pow(step)))?;
+            left -= step;
         }
         Some(r)
+    }
+
+    /// The limbs up to the highest one that is not zero.
+    fn limbs(&self) -> usize {
+        self.0.iter().rposition(|l| *l != 0).map_or(0, |i| i + 1)
     }
 
     /// `self - other`, for `self >= other`.
@@ -208,9 +220,13 @@ impl U768 {
 
     /// `(self / d, self % d)` by binary long division, for `0 < d < 2^767`.
     fn div_rem(&self, d: &Self) -> (Self, Self) {
+        if let (Some(x), Some(y)) = (self.to_u128(), d.to_u128()) {
+            return (Self::from_u128(x / y), Self::from_u128(x % y));
+        }
         let mut q = Self::ZERO;
         let mut r = Self::ZERO;
-        for i in (0..LIMBS * 64).rev() {
+        // Above the highest limb in use the quotient and the remainder are zero.
+        for i in (0..self.limbs() * 64).rev() {
             // r < d < 2^767, so doubling r cannot overflow.
             let mut next = [0u64; LIMBS];
             let mut carry = u64::from(self.bit(i));
@@ -294,17 +310,27 @@ impl Exact {
     ///
     /// [`TypesError::Overflow`] if the magnitude needs more than 768 bits.
     pub fn product(factors: &[Factor], op: &'static str) -> Result<Self> {
-        let mut magnitude = U768::from_u128(1);
+        // In a `u128` while the product fits one, as most do.
+        let mut short = 1u128;
+        let mut long: Option<U768> = None;
         let mut scale = 0u32;
         let mut negative = false;
         for f in factors {
             let (m, s, n) = f.parts();
-            magnitude = magnitude
-                .checked_mul(&m)
-                .ok_or(TypesError::Overflow { op })?;
+            match (long, short.checked_mul(m)) {
+                (None, Some(product)) => short = product,
+                (so_far, _) => {
+                    let product = so_far
+                        .unwrap_or_else(|| U768::from_u128(short))
+                        .checked_mul(&U768::from_u128(m))
+                        .ok_or(TypesError::Overflow { op })?;
+                    long = Some(product);
+                }
+            }
             scale += s;
             negative ^= n;
         }
+        let magnitude = long.unwrap_or_else(|| U768::from_u128(short));
         if magnitude.is_zero() {
             negative = false;
         }
@@ -592,6 +618,26 @@ pub(crate) fn whole_quotient(
     q.to_u128().map(Some).ok_or_else(overflow)
 }
 
+/// `m` without its last `n` digits, `n` above zero, the most significant
+/// digit dropped, and whether any digit below that one was not zero.
+fn drop_digits(m: U768, n: u32) -> (U768, u64, bool) {
+    if let (Some(v), Some(unit)) = (m.to_u128(), 10u128.checked_pow(n)) {
+        let rest = v % unit;
+        let digit = unit / 10;
+        return (
+            U768::from_u128(v / unit),
+            low_limb(rest / digit),
+            rest % digit != 0,
+        );
+    }
+    let (mut q, mut top, mut below) = (m, 0, false);
+    for _ in 0..n {
+        below |= top != 0;
+        (q, top) = q.div_rem_10();
+    }
+    (q, top, below)
+}
+
 /// Rounds `±m / 10^scale` once to `dp` decimal places with `mode`, returning
 /// the rounded magnitude at scale `min(scale, dp)`.
 pub(crate) fn round_to_dp(
@@ -605,17 +651,7 @@ pub(crate) fn round_to_dp(
     if scale <= dp {
         return Ok((m, scale));
     }
-    // Drop scale - dp digits, remembering the most significant dropped digit
-    // and whether any digit below it was non-zero.
-    let mut q = m;
-    let mut top = 0u64;
-    let mut below = false;
-    for _ in 0..(scale - dp) {
-        below |= top != 0;
-        let (next, digit) = q.div_rem_10();
-        top = digit;
-        q = next;
-    }
+    let (mut q, top, below) = drop_digits(m, scale - dp);
     let inexact = top != 0 || below;
     let away = match mode {
         Rounding::Up => inexact && !negative,
@@ -724,6 +760,91 @@ mod tests {
         let big = U768::from_u128(1 << 127).checked_mul_pow10(78).unwrap();
         assert!(big.checked_mul(&big).is_none());
         assert_eq!(U768::ZERO.checked_mul(&a).unwrap(), U768::ZERO);
+    }
+
+    /// The product over every limb, zero or not.
+    fn full_mul(a: &U768, b: &U768) -> Option<U768> {
+        let mut out = [0u64; LIMBS * 2];
+        for i in 0..LIMBS {
+            let mut carry = 0u128;
+            for j in 0..LIMBS {
+                let cur = u128::from(out[i + j]) + u128::from(a.0[i]) * u128::from(b.0[j]) + carry;
+                out[i + j] = low_limb(cur);
+                carry = cur >> 64;
+            }
+            out[i + LIMBS] = low_limb(carry);
+        }
+        let high = out[LIMBS..].iter().any(|l| *l != 0);
+        (!high).then(|| U768(std::array::from_fn(|i| out[i])))
+    }
+
+    /// Numbers of every width, with zero and full limbs inside: products,
+    /// powers of ten and quotients equal those that walk every limb and
+    /// every power, overflow included.
+    #[test]
+    fn short_numbers_multiply_and_divide_as_the_full_width() {
+        let mut x = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let mut number = |widest: usize| {
+            let used = usize::try_from(next()).unwrap() % (widest + 1);
+            let mut limbs = [0u64; LIMBS];
+            for l in &mut limbs[..used] {
+                *l = match next() % 4 {
+                    0 => 0,
+                    1 => u64::MAX,
+                    _ => next(),
+                };
+            }
+            U768(limbs)
+        };
+        let (mut fits, mut over) = (0, 0);
+        for k in 0..4_000_u32 {
+            let (a, b) = (number(LIMBS), number(LIMBS));
+            let product = a.checked_mul(&b);
+            assert_eq!(product, full_mul(&a, &b), "{a:?} {b:?}");
+            if product.is_some() {
+                fits += 1;
+            } else {
+                over += 1;
+            }
+            let ten = U768::from_u128(10);
+            let places = k % 90;
+            let slow = (0..places).try_fold(a, |r, _| full_mul(&r, &ten));
+            assert_eq!(a.checked_mul_pow10(places), slow, "{a:?} {places}");
+            // A divisor below 2^767.
+            let d = number(LIMBS - 1);
+            if !d.is_zero() {
+                let (q, r) = a.div_rem(&d);
+                assert!(r < d);
+                let back = full_mul(&q, &d).unwrap().checked_add(&r).unwrap();
+                assert_eq!(back, a);
+            }
+        }
+        assert!(fits > 1_000 && over > 1_000, "{fits} {over}");
+        // Digits dropped at once or one by one, and products that leave a
+        // `u128` half way.
+        for k in 0..4_000_u32 {
+            let m = number(3);
+            let n = 1 + k % 45;
+            let (mut q, mut top, mut below) = (m, 0, false);
+            for _ in 0..n {
+                below |= top != 0;
+                (q, top) = q.div_rem_10();
+            }
+            assert_eq!(drop_digits(m, n), (q, top, below), "{m:?} {n}");
+            let factors =
+                [number(1), number(2), number(1), number(2)].map(|f| f.to_u128().unwrap());
+            let whole = factors.iter().fold(U768::from_u128(1), |p, f| {
+                full_mul(&p, &U768::from_u128(*f)).unwrap()
+            });
+            let product = Exact::product(&factors.map(Factor::UInt), "t").unwrap();
+            assert_eq!(product.magnitude, whole);
+        }
     }
 
     fn round(x: Decimal, dp: u32, mode: Rounding) -> Decimal {

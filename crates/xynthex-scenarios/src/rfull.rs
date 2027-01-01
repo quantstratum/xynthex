@@ -2894,9 +2894,10 @@ pub enum Delivery {
     /// A noise trader's wakeup at its `next_arrival()`, or a limit
     /// taker's at its `next_wake()` (feat/takers).
     Wake(AgentId),
-    /// A delivery of a taker profile arbitrageur's own feed, by agent
-    /// (feat/takers).
-    TakerFeed(AgentId, FeedMessage),
+    /// A delivery of a taker profile arbitrageur's own feed at which it may
+    /// look at its books, by agent (feat/takers). The message waits in its
+    /// replica, and the books take it when it looks.
+    TakerFeed(AgentId),
     /// An options maker's requote timer, by index (XM3-16b).
     Requote(usize),
     /// A linear maker's refill timer, by index: its refill delay after the
@@ -4098,9 +4099,7 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
             }
         }
         if let Some(takers) = &mut self.takers {
-            for (at, d) in takers.on_outputs(t, &orders, &listed, &expired)? {
-                cx.push_delivery(at, d)?;
-            }
+            takers.on_outputs(cx, &orders, &listed, &expired)?;
         }
         for (agent, at, report) in self
             .reports
@@ -4252,9 +4251,12 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
     fn on_delivery(
         &mut self,
         cx: &mut AgentCx<'_, Control, Arrival, Delivery>,
-        _key: OrderKey,
+        key: OrderKey,
         delivery: Delivery,
     ) -> Result<(), ScheduleError> {
+        if let Some(t) = &mut self.takers {
+            t.at(key);
+        }
         match delivery {
             Delivery::FeedRelease { feed, at } => {
                 if let Some(f) = self.external.iter_mut().find(|f| f.id() == feed) {
@@ -4386,7 +4388,7 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                         }
                     }
                     if let Some(t) = &mut self.takers {
-                        t.expired(cx, &ids);
+                        t.expired(cx, &ids)?;
                     }
                     for id in ids {
                         for (m, slot) in &mut self.linear {
@@ -4414,7 +4416,7 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     }
                 }
                 if let Some(t) = &mut self.takers {
-                    t.expired(cx, &ids);
+                    t.expired(cx, &ids)?;
                 }
                 for id in ids {
                     for (m, slot) in &mut self.linear {
@@ -4624,9 +4626,9 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     }
                 }
             },
-            Delivery::TakerFeed(agent, msg) => {
+            Delivery::TakerFeed(agent) => {
                 if let Some(t) = &mut self.takers {
-                    t.feed(cx, agent, &msg, self.index);
+                    t.feed(cx, agent, self.index)?;
                 }
             }
             // Lockstep deliveries: the lockstep hooks take them; a
@@ -4641,7 +4643,7 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     );
                 }
                 if let Some(t) = &mut self.takers {
-                    t.funding(cx, rate, mark);
+                    t.funding(cx, rate, mark)?;
                 }
             }
             Delivery::Requote(n) => {

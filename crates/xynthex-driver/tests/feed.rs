@@ -81,6 +81,32 @@ fn a_feed_does_not_change_an_agents_report_latency() {
     assert_eq!(run(true), run(false));
 }
 
+/// A feed without its source delivers the same messages at the same
+/// instants, whatever its conflation, and keeps the same replica.
+#[test]
+fn a_feed_without_its_source_delivers_the_same() {
+    let tops = Conflation::TopOfBook {
+        interval: SimDuration(3_000),
+    };
+    for conflation in [Conflation::EveryDelta, tops] {
+        let mut whole = Feed::new(1, [I], conflation, exp(20_000), 9).unwrap();
+        let mut lean = whole.clone().without_source();
+        for n in 0..400_u64 {
+            let side = if n % 3 == 0 { Side::Buy } else { Side::Sell };
+            let out = [level(side, 100 + u128::from(n * 7 % 11), n % 4)];
+            let t = SimTime(n * 1_000);
+            let sent = whole.on_outputs(t, &out).unwrap();
+            assert_eq!(lean.on_outputs(t, &out).unwrap(), sent);
+            if let Some((_, message)) = sent {
+                whole.deliver(&message);
+                lean.deliver(&message);
+            }
+            assert_eq!(lean.top(I), whole.top(I));
+            assert_eq!(lean.levels(I, side), whole.levels(I, side));
+        }
+    }
+}
+
 #[test]
 fn every_delta_keeps_the_replica_and_delivers_after_its_latency() {
     let mut feed = Feed::new(
