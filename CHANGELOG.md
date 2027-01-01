@@ -11,7 +11,9 @@ the project uses [Semantic Versioning](https://semver.org/).
 ### Added
 
 - The order book scrolls through every level of the feed, not 20 a side: the spread row stays in place, and "Best ask"
-  and "Best bid" go back to the top of the book.
+  and "Best bid" go back to the top of the book. A scrolled side is held by price: the first level shown keeps its place
+  as levels come and go nearer the best, where the rows moved under the pointer. The level with the keyboard focus stays
+  in view as the price moves, also after Home and End.
 
 ### Changed
 

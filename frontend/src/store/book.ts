@@ -27,7 +27,7 @@ export class Book {
   }
 
   /** Index of `price`, or the insertion point as `-(i + 1)`. */
-  private static search(levels: readonly BookLevel[], price: Ticks, side: Side): number {
+  static search(levels: readonly BookLevel[], price: Ticks, side: Side): number {
     let lo = 0;
     let hi = levels.length - 1;
     while (lo <= hi) {

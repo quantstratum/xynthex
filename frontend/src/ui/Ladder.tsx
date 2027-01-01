@@ -1,5 +1,13 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { groupLevels, type BookLevel } from '../store/book';
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import { Book, groupLevels, type BookLevel } from '../store/book';
 import { contractHint, underlyingStep } from './contract';
 import type { MarketStore } from '../store/market';
 import {
@@ -43,6 +51,9 @@ export const FIT_MIN_LEVELS = 1;
 export const OVERSCAN = 8;
 export const OVERSCAN_AT_BEST = 4;
 export const SCROLL_STEP = 4;
+
+/** How long after its last move a side is taken to be still scrolling, in ms, where no `scrollend` says so. */
+export const SCROLL_REST_MS = 150;
 
 /**
  * The whole levels a side that fit a pane `pane` px tall, rows `row` px
@@ -332,11 +343,251 @@ interface Fitted {
   readonly gutter: number;
 }
 
-/** How far each side is scrolled, in levels from its best, in the view `key` names. */
-interface Scrolled {
-  readonly key: string;
-  readonly ask: number;
-  readonly bid: number;
+/** The level the keyboard is on: its side and price, and whether its pane shows it. */
+interface Watched {
+  readonly side: Side;
+  readonly price: Ticks;
+  seen: boolean;
+}
+
+/**
+ * Where a side of the fitted ladder is scrolled. Off the best level it is
+ * held by price: the first level shown (the nearest the best) keeps its
+ * place while others come and go, so no row moves under the pointer because
+ * the best price did. At the best level it follows the best. All distances
+ * are from the best level, in px.
+ *
+ * It writes the scroll only when a level changed rank, and not while the
+ * user scrolls: then the rows go with the scroll, and the level it comes to
+ * rest on is the one held.
+ */
+class Place {
+  /** The price held and how far past its row's edge the scroll is; null: at the best level. */
+  private held: { readonly price: Ticks; readonly past: number } | null = null;
+  /** Where the scroller is, as last written or told by it, and where it has to be. */
+  private top = 0;
+  private want = 0;
+  private movedAt = -Infinity;
+  private finger = false;
+  private dragged = false;
+  /** The user began to scroll and no move of it came yet. */
+  private begun = false;
+  /** It rests on a level not drawn yet: the next drawing takes the place from the scroll. */
+  private loose = false;
+  /** What is drawn: the rank of the first level shown, and the rows. */
+  private at = 0;
+  private rows: readonly Shown[] = [];
+  private start = 0;
+  private count = 0;
+  private shown = 1;
+  private row = 20;
+
+  constructor(private readonly side: Side) {}
+
+  private moving(now: number): boolean {
+    return (this.finger && this.dragged) || now - this.movedAt < SCROLL_REST_MS;
+  }
+
+  /** The distance from the best level: the asks scroll up from their foot, below zero. */
+  private read(pane: HTMLElement): number {
+    return Math.max(0, this.side === 'ask' ? -pane.scrollTop : pane.scrollTop);
+  }
+
+  private write(pane: HTMLElement, top: number): void {
+    pane.scrollTop = this.side === 'ask' ? -top : top;
+  }
+
+  /** The rank of the first level shown at `top`. */
+  private rankAt(top: number): number {
+    return Math.min(Math.floor((top + 1) / this.row), Math.max(0, this.count - this.shown));
+  }
+
+  /** The rank of the level of `all` nearest `price`, as `nearestShown` picks it. */
+  private nearest(all: readonly BookLevel[], price: Ticks): number {
+    const i = Book.search(all, price, this.side);
+    if (i >= 0) return i;
+    const next = all[-i - 1];
+    const before = all[-i - 2];
+    if (next === undefined || before === undefined) return next === undefined ? -i - 2 : 0;
+    const [far, near] =
+      this.side === 'bid'
+        ? [price - next.price, before.price - price]
+        : [next.price - price, price - before.price];
+    return near < far || (near === far && this.side === 'bid') ? -i - 2 : -i - 1;
+  }
+
+  /**
+   * The rank of the first level to show of `all`. A level held that went
+   * leaves its place to the one before it, so those after it stay; and the
+   * level `watched`, if its pane showed it, is still shown.
+   */
+  put(
+    all: readonly BookLevel[],
+    { levels: shown, row }: Fitted,
+    watched: Watched | null,
+    now: number,
+  ): number {
+    [this.count, this.shown, this.row] = [all.length, shown, row];
+    if (all.length === 0) return (this.at = 0);
+    const last = Math.max(0, all.length - shown);
+    const hold = (rank: number, past: number) => {
+      const level = all[rank];
+      this.held = rank === 0 || level === undefined ? null : { price: level.price, past };
+    };
+    let at = 0;
+    if (this.loose || this.moving(now)) {
+      this.loose = false;
+      at = this.rankAt(this.top);
+      hold(at, this.top - at * row);
+      this.want = this.top;
+      return (this.at = at);
+    }
+    if (this.held !== null) {
+      const i = Book.search(all, this.held.price, this.side);
+      at = Math.max(0, Math.min(i >= 0 ? i : -i - 2, last));
+      if (at === 0) this.held = null;
+    }
+    if (watched?.side === this.side && watched.seen) {
+      const rank = this.nearest(all, watched.price);
+      const to = Math.max(0, Math.min(rank, Math.max(at, rank - shown + 1)));
+      if (to !== at) hold((at = to), 0);
+    }
+    if (this.held !== null) this.want = Math.min(at * row + this.held.past, last * row);
+    else this.want = this.top < row - 1 ? this.top : 0;
+    return (this.at = at);
+  }
+
+  /** The rows drawn, the first one of rank `start`. */
+  drew(rows: readonly Shown[], start: number): void {
+    [this.rows, this.start] = [rows, start];
+  }
+
+  /** What the view is held to, for the bars' scale. */
+  get key(): string {
+    return this.held === null ? 'best' : this.held.price.toString();
+  }
+
+  /** Scrolls the drawn pane to its place. True if it has to be drawn again. */
+  commit(pane: HTMLElement, watched: Watched | null, now: number): boolean {
+    if (Math.abs(this.want - this.top) < 0.5) return false;
+    // The user scrolled and its event is still to come: that is the place.
+    const is = this.read(pane);
+    const end = Math.max(0, this.count - this.shown) * this.row;
+    if (Math.abs(is - this.top) > 1 && Math.abs(is - Math.min(this.top, end)) > 1)
+      return this.told(is, watched, now);
+    this.write(pane, this.want);
+    this.top = this.want;
+    return false;
+  }
+
+  private told(top: number, watched: Watched | null, now: number): boolean {
+    // Its own write, or the browser's stop at the end of a shorter book.
+    if (Math.abs(top - this.top) <= 1) return false;
+    this.top = top;
+    this.begun = false;
+    this.movedAt = now;
+    this.dragged = this.finger;
+    const rank = this.rankAt(top);
+    const level = this.rows[rank - this.start]?.level;
+    this.loose = rank > 0 && level === undefined;
+    if (rank === 0) this.held = null;
+    else if (level !== undefined) this.held = { price: level.price, past: top - rank * this.row };
+    if (watched?.side === this.side) {
+      const i = this.rows.findIndex((r) => r.level.price === watched.price);
+      const y = (this.start + i) * this.row;
+      watched.seen = i >= 0 && y >= top - 1 && y + this.row <= top + this.shown * this.row + 1;
+    }
+    return Math.abs(rank - this.at) >= SCROLL_STEP || (rank === 0) !== (this.at === 0);
+  }
+
+  /** The pane scrolled. True if it has to be drawn again. */
+  scrolled(pane: HTMLElement, watched: Watched | null, now: number): boolean {
+    return this.told(this.read(pane), watched, now);
+  }
+
+  /** The scroll ended: it comes to rest on whole rows, no level stays cut. */
+  ended(pane: HTMLElement, watched: Watched | null, now: number): boolean {
+    const is = this.read(pane);
+    const whole = Math.round(is / this.row) * this.row;
+    if (Math.abs(whole - is) > 0.5) this.write(pane, whole);
+    const again = this.told(whole, watched, now);
+    // The end of its own write, as the user begins: theirs goes on.
+    if (this.begun) return again;
+    this.movedAt = -Infinity;
+    this.dragged = false;
+    return again;
+  }
+
+  touch(down: boolean): void {
+    this.finger = down;
+    this.dragged = false;
+  }
+
+  /** The user's scroll begins: a write before its first event would end it (Firefox, the wheel). */
+  begins(now: number): void {
+    this.movedAt = now;
+    this.dragged = this.finger;
+    this.begun = true;
+  }
+
+  /** Back to the best level. */
+  best(): void {
+    this.held = null;
+    this.movedAt = -Infinity;
+    this.dragged = false;
+    this.want = 0;
+  }
+}
+
+/**
+ * The places of both sides in one view, new ones in another view: its panes
+ * are new too. Kept for the component's life, as `BarScale`.
+ */
+class Places {
+  private key = '';
+  ask = new Place('ask');
+  bid = new Place('bid');
+  watched: Watched | null = null;
+  private next: string | null = null;
+  /** The last input in the ladder was the keyboard's, not a pointer's. */
+  private keys = true;
+
+  of(key: string): this {
+    if (key !== this.key) {
+      this.key = key;
+      this.ask = new Place('ask');
+      this.bid = new Place('bid');
+      this.watched = null;
+    }
+    return this;
+  }
+
+  input(keys: boolean): void {
+    this.keys = keys;
+    if (!keys) this.watched = null;
+  }
+
+  /** The focus goes to `level`, drawn by the next render. */
+  go(level: string): void {
+    this.next = level;
+    this.watch(level);
+  }
+
+  going(): string | null {
+    const to = this.next;
+    this.next = null;
+    return to;
+  }
+
+  /** The focus is on `level` (`"<side> <ticks>"`), or on none. Only the keyboard's is kept in view. */
+  watch(level: string | null, seen = true): void {
+    const [side = '', text = ''] = (level ?? '').split(' ');
+    const price = ticksFromText(text);
+    this.watched =
+      this.keys && price !== null && (side === 'ask' || side === 'bid')
+        ? { side, price, seen }
+        : null;
+  }
 }
 
 /** The depth ladder of any instrument: asks above, bids below, best in the middle. */
@@ -369,7 +620,11 @@ export function Ladder({
   // the nearest shown level on its side instead of falling to the page.
   const focusedRef = useRef<string | null>(null);
   const sectionRef = useRef<HTMLElement>(null);
+  const [places] = useState(() => new Places());
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
   const follow = () => {
+    const to = places.going();
+    if (to !== null) currentRef.current = focusedRef.current = to;
     const picks = rove(asksPaneRef.current, bidsPaneRef.current, currentRef.current);
     const had = focusedRef.current;
     if (had === null) return;
@@ -384,13 +639,29 @@ export function Ladder({
     currentRef.current = next.dataset.level ?? null;
     focusedRef.current = currentRef.current;
     rove(asksPaneRef.current, bidsPaneRef.current, currentRef.current);
+    // One the user scrolled away from stays so.
+    const seen = places.watched?.seen ?? true;
     next.focus({ preventScroll: true });
+    places.watch(currentRef.current, seen);
   };
   // After every render (a level came or went) and when a pane resizes.
-  useLayoutEffect(follow);
+  useLayoutEffect(() => {
+    if (fit) {
+      let again = false;
+      for (const [place, box] of [
+        [places.ask, asksPaneRef.current],
+        [places.bid, bidsPaneRef.current],
+      ] as const) {
+        const pane = scrollerOf(box);
+        if (pane !== null && place.commit(pane, places.watched, now())) again = true;
+      }
+      if (again) redraw();
+    }
+    follow();
+  });
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(follow);
+    const ro = new ResizeObserver(redraw);
     for (const p of [asksPaneRef.current, bidsPaneRef.current]) if (p !== null) ro.observe(p);
     return () => {
       ro.disconnect();
@@ -426,28 +697,12 @@ export function Ladder({
   // Another instrument, grouping or choice of sides starts at the best
   // levels, and so does a book that went away and is back (a new run).
   const view = `${id.toString()} ${group.toString()} ${show} ${ready ? 'held' : 'none'}`;
-  const [scrolled, setScrolled] = useState<Scrolled>({ key: view, ask: 0, bid: 0 });
-  // Its panes are new ones, at their start: also those of a view left scrolled before.
-  if (scrolled.key !== view) setScrolled({ key: view, ask: 0, bid: 0 });
-  const from = (side: Side) => (scrolled.key === view ? scrolled[side] : 0);
-  const scrolledTo = (side: Side, pane: HTMLElement) => {
-    if (fitted === null) return;
-    // The asks scroll up from their foot, where the scroll is 0: below zero.
-    const level = Math.floor(Math.abs(pane.scrollTop) / fitted.row);
-    // Off the best level it is never 0, so the way back shows at once.
-    const at = level === 0 ? 0 : Math.max(1, level - (level % SCROLL_STEP));
-    setScrolled((was) => {
-      const now = was.key === view ? was : { key: view, ask: 0, bid: 0 };
-      return now[side] === at ? was : { ...now, [side]: at };
-    });
-  };
-  const toBest = (side: Side) => {
-    const pane = scrollerOf((side === 'ask' ? asksPaneRef : bidsPaneRef).current);
-    if (pane !== null) pane.scrollTop = 0;
-    setScrolled((was) => ({
-      ...(was.key === view ? was : { key: view, ask: 0, bid: 0 }),
-      [side]: 0,
-    }));
+  places.of(view);
+  const toBest = (side: Side, level: BookLevel | undefined) => {
+    places[side].best();
+    // Its button goes: the focus it had goes to the level it leads to.
+    if (level !== undefined) places.go(`${side} ${level.price.toString()}`);
+    redraw();
   };
   useStoreKey(store, 'connection');
   const instrument = store.instrument(id);
@@ -472,17 +727,20 @@ export function Ladder({
     const hidden = show === (side === 'ask' ? 'bids' : 'asks');
     const held = side === 'ask' ? book.asks : book.bids;
     const all = hidden ? [] : groupLevels(held, side, group, fit ? Infinity : depth);
-    const at = fit ? Math.max(0, Math.min(from(side), all.length - depth)) : 0;
+    const place = places[side];
+    const at = fit && fitted !== null ? place.put(all, fitted, places.watched, now()) : 0;
     const drawn =
       fit && fitted !== null
         ? windowOf(all.length, at, depth)
         : { start: 0, end: Math.min(all.length, depth) };
     const levels = withTotals(all, drawn.start, drawn.end);
+    place.drew(levels, drawn.start);
     return {
       levels,
       /** Those in view, at most: what the bars are measured against. */
       seen: levels.slice(at - drawn.start, at - drawn.start + depth + (at === 0 ? 0 : SCROLL_STEP)),
       at,
+      best: all[0],
       /** The levels not drawn, nearer the best and farther from it. */
       nearer: drawn.start,
       farther: fit && fitted !== null ? all.length - drawn.end : 0,
@@ -498,26 +756,18 @@ export function Ladder({
   let largest = 0n;
   for (const r of [...ask.seen, ...bid.seen]) if (measure(r) > largest) largest = measure(r);
   const reference = scale.reference(
-    `${view} ${bars} ${depth.toString()} ${ask.at.toString()} ${bid.at.toString()}`,
+    `${view} ${bars} ${depth.toString()} ${places.ask.key} ${places.bid.key}`,
     largest as Lots,
   );
   /** The top of the ladder (the farthest ask, or the best bid alone) or its foot. */
   const toEnd = (key: 'Home' | 'End') => {
     const side: Side =
       show === 'both' ? (key === 'Home' ? 'ask' : 'bid') : show === 'asks' ? 'ask' : 'bid';
-    const pane = scrollerOf((side === 'ask' ? asksPaneRef : bidsPaneRef).current);
     const all = groupLevels(side === 'ask' ? book.asks : book.bids, side, group);
-    const far = (side === 'ask') === (key === 'Home');
-    const level = far ? all.at(-1) : all[0];
-    if (pane === null || level === undefined) return;
-    pane.scrollTop = far ? (side === 'ask' ? -pane.scrollHeight : pane.scrollHeight) : 0;
-    currentRef.current = `${side} ${level.price.toString()}`;
-    focusedRef.current = currentRef.current;
-    const at = far ? Math.max(0, all.length - depth) : 0;
-    setScrolled((was) => ({
-      ...(was.key === view ? was : { key: view, ask: 0, bid: 0 }),
-      [side]: at,
-    }));
+    const level = (side === 'ask') === (key === 'Home') ? all.at(-1) : all[0];
+    if (level === undefined) return;
+    places.go(`${side} ${level.price.toString()}`);
+    redraw();
   };
   const ownAt = (side: Side) => new Set((own?.[side] ?? []).map((p) => bucket(p, side, group)));
   const ownAsk = ownAt('ask');
@@ -595,7 +845,7 @@ export function Ladder({
   };
   const pane = (side: Side) => {
     const isAsk = side === 'ask';
-    const { levels, at, nearer, farther } = isAsk ? ask : bid;
+    const { levels, at, best, nearer, farther } = isAsk ? ask : bid;
     const drawn = levels.map((r) => row(r, side));
     const table = (
       <table className={styles.table}>
@@ -630,13 +880,25 @@ export function Ladder({
           tabIndex={onPick === undefined ? 0 : undefined}
           style={fitted === null ? undefined : { maxHeight: px(fitted.levels) }}
           onScroll={(e) => {
-            scrolledTo(side, e.currentTarget);
+            if (places[side].scrolled(e.currentTarget, places.watched, now())) redraw();
           }}
-          // It comes to rest on whole rows: no level stays cut.
           onScrollEnd={(e) => {
-            const { scrollTop } = e.currentTarget;
-            const whole = Math.round(scrollTop / (fitted?.row ?? 20)) * (fitted?.row ?? 20);
-            if (Math.abs(whole - scrollTop) > 0.5) e.currentTarget.scrollTop = whole;
+            if (places[side].ended(e.currentTarget, places.watched, now())) redraw();
+          }}
+          onWheel={() => {
+            places[side].begins(now());
+          }}
+          onKeyDown={(e) => {
+            if (e.target === e.currentTarget) places[side].begins(now());
+          }}
+          onTouchMove={() => {
+            places[side].begins(now());
+          }}
+          onTouchStart={() => {
+            places[side].touch(true);
+          }}
+          onTouchEnd={() => {
+            places[side].touch(false);
           }}
         >
           <div
@@ -651,7 +913,7 @@ export function Ladder({
             type="button"
             className={`${ui.button} ${ui.secondaryButton} ${ui.small} ${styles.toBest}`}
             onClick={() => {
-              toBest(side);
+              toBest(side, best);
             }}
           >
             {isAsk ? 'Best ask' : 'Best bid'}
@@ -670,8 +932,12 @@ export function Ladder({
       data-show={show}
       data-fit={fit}
       style={{ ['--gutter' as string]: `${(fitted?.gutter ?? 0).toString()}px` }}
+      onPointerDown={() => {
+        places.input(false);
+      }}
       onFocus={(e) => {
         const level = e.target.dataset.level;
+        places.watch(level ?? null);
         if (level === undefined) return;
         currentRef.current = level;
         focusedRef.current = level;
@@ -681,16 +947,24 @@ export function Ladder({
         const to = e.relatedTarget;
         const from = e.target;
         if (to !== null) {
-          if (!(sectionRef.current?.contains(to) ?? false)) focusedRef.current = null;
+          if (!(sectionRef.current?.contains(to) ?? false)) {
+            focusedRef.current = null;
+            places.input(true);
+            places.watch(null);
+          }
           return;
         }
         // To nowhere: the user left (the level is still there), or the
         // level left the book (it is gone: keep it, the layout effect moves on).
         queueMicrotask(() => {
-          if (from.isConnected && document.activeElement !== from) focusedRef.current = null;
+          if (!from.isConnected || document.activeElement === from) return;
+          focusedRef.current = null;
+          places.input(true);
+          places.watch(null);
         });
       }}
       onKeyDown={(e) => {
+        places.input(true);
         const at = (e.target as HTMLElement).dataset.level;
         if (at === undefined) return;
         const picks = rove(asksPaneRef.current, bidsPaneRef.current, at);
@@ -717,7 +991,13 @@ export function Ladder({
           return;
         }
         const next = picks[Math.max(0, Math.min(picks.length - 1, to))];
-        next?.focus();
+        if (!fit) {
+          next?.focus();
+          return;
+        }
+        // Its pane scrolls no more than it takes to show it, and the focus follows.
+        if (next?.dataset.level !== undefined) places.go(next.dataset.level);
+        redraw();
       }}
     >
       {onBars !== undefined && !headBars && (
