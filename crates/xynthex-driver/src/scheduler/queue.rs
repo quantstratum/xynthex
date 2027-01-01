@@ -528,6 +528,38 @@ impl<C, A, D> EventQueue<C, A, D> {
         Ok(key)
     }
 
+    /// Schedules a class 4 delivery at `t` with an `ins` reserved earlier by
+    /// [`Self::reserve_ins`], so it runs where it would had it been pushed
+    /// then. The caller gives each reserved value at most once, and none
+    /// whose turn at `t` has passed.
+    ///
+    /// # Errors
+    ///
+    /// [`ScheduleError::Backwards`].
+    pub(crate) fn push_delivery_reserved(
+        &mut self,
+        t: SimTime,
+        delivery: D,
+        ins: u64,
+    ) -> Result<OrderKey, ScheduleError> {
+        debug_assert!(ins < self.next_ins, "an ins that was not reserved");
+        let slot = Slot::Delivery;
+        let position = Position::of(t, slot);
+        if let Some(watermark) = self.watermark
+            && position < watermark
+        {
+            return Err(ScheduleError::Backwards { t, slot, watermark });
+        }
+        let key = OrderKey {
+            t,
+            class: position.class,
+            sub: position.sub,
+            ins,
+        };
+        self.put(key, Payload::Delivery(delivery));
+        Ok(key)
+    }
+
     fn reserve(
         &mut self,
         t: SimTime,

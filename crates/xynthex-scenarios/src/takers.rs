@@ -104,10 +104,12 @@
 
 use crate::live::Arrival;
 use crate::live_actors::ActorSpec;
+use crate::replica::{Place, Replica};
 use crate::rfull::Delivery;
 use crate::rm2::Control;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use xynthex_agents::arbitrageur::{ArbEvent, ArbParams, Arbitrageur, BookTop};
+use std::sync::Arc;
+use xynthex_agents::arbitrageur::{ArbEvent, ArbParams, Arbitrageur, BookTop, Known};
 use xynthex_agents::limit_taker::{LimitConfig, LimitCounts, LimitEvent, LimitTaker};
 use xynthex_agents::linear_mm::LinearBook;
 use xynthex_agents::noise_trader::NoiseConfig;
@@ -120,7 +122,7 @@ use xynthex_core::outputs::CoreOutput;
 use xynthex_core::reference::MarkEvent;
 use xynthex_driver::agent::{Agent, AgentApi, AgentSlot};
 use xynthex_driver::feed::{Conflation, Feed, FeedMessage, LatencyModel};
-use xynthex_driver::scheduler::{AgentCx, ScheduleError};
+use xynthex_driver::scheduler::{AgentCx, OrderKey, RouteCx, ScheduleError};
 use xynthex_types::{
     AccountId, AgentId, Decimal, InstrumentId, InstrumentKind, Lots, SimDuration, SimTime,
     ValidatedSpec,
@@ -1028,7 +1030,7 @@ struct ParityArb {
     spec: ParitySpec,
     slot: AgentSlot,
     /// Its feed: every dated book listed.
-    feed: Feed,
+    feed: Replica,
     /// The agent, its chain's expiry and the instruments it reads.
     arb: Option<(Arbitrageur, SimTime, Vec<InstrumentId>)>,
     last: Option<SimTime>,
@@ -1042,10 +1044,35 @@ struct RelArb {
     arb: RelationArbitrageur,
     slot: AgentSlot,
     /// Its feed: every linear book listed.
-    feed: Feed,
+    feed: Replica,
     scan: SimDuration,
     last: Option<SimTime>,
     scans: u64,
+}
+
+/// Whether a scan every `scan` is due at `t`, the last one at `last`.
+fn due(last: Option<SimTime>, scan: SimDuration, t: SimTime) -> bool {
+    last.is_none_or(|l| l.checked_add(scan).is_ok_and(|next| t >= next))
+}
+
+/// The first message of `feed` its arbitrageur looks at: the next one if it
+/// works a package, otherwise the first at which its scan is due.
+fn next_look(
+    feed: &Replica,
+    working: bool,
+    last: Option<SimTime>,
+    scan: SimDuration,
+) -> Option<Place> {
+    match last.filter(|_| !working) {
+        None => feed.first_from(SimTime(0)),
+        Some(l) => feed.first_from(l.checked_add(scan).ok()?),
+    }
+}
+
+impl ParityArb {
+    fn is_working(&self) -> bool {
+        self.arb.as_ref().is_some_and(|(a, _, _)| a.is_working())
+    }
 }
 
 /// Which taker an agent id is.
@@ -1059,6 +1086,7 @@ enum Who {
 }
 
 type Cx<'a> = AgentCx<'a, Control, Arrival, Delivery>;
+type Route<'a> = RouteCx<'a, Control, Arrival, Delivery>;
 
 /// The terms the host gives its parity arbitrageurs: the option and future
 /// taker bps and the option fee cap; the linear taker bps of its relation
@@ -1108,6 +1136,15 @@ pub(crate) struct TakerHost {
     off: BTreeSet<AgentId>,
     /// What those a change replaced had done.
     past: TakerCounts,
+    /// The dated books listed and not settled, which every parity
+    /// arbitrageur's feed follows, and the linear ones, for the relation
+    /// arbitrageurs.
+    dated: BTreeSet<InstrumentId>,
+    linear: BTreeSet<InstrumentId>,
+    /// The place of the delivery being handled.
+    now: Place,
+    /// What the last parity arbitrageur to look worked out.
+    known: Option<Known>,
 }
 
 /// What a taker that starts while the run goes on needs of it (ADR 0033).
@@ -1121,9 +1158,7 @@ pub(crate) struct Seat<'a> {
     pub(crate) nets: &'a [(InstrumentId, i64, Decimal)],
     /// The run's feed 0.
     pub(crate) feed: &'a Feed,
-    /// Every instrument listed.
-    pub(crate) listed: &'a [ValidatedSpec],
-    /// Of them, those not retired for the takers.
+    /// Every instrument listed and not retired for the takers.
     pub(crate) live: &'a [ValidatedSpec],
     pub(crate) funding: SimDuration,
 }
@@ -1147,8 +1182,8 @@ impl TakerHost {
         };
         let feed = |a: AgentId, l: LatencyModel| {
             Feed::new(a.0, [], Conflation::EveryDelta, l, seed)
+                .map(Replica::new)
                 .expect("an every delta feed has no interval")
-                .without_source()
         };
         let signal = profile
             .signal
@@ -1258,7 +1293,56 @@ impl TakerHost {
             funding: None,
             off: BTreeSet::new(),
             past: TakerCounts::default(),
+            dated: BTreeSet::new(),
+            linear: BTreeSet::new(),
+            now: (SimTime(0), 0),
+            known: None,
         }
+    }
+
+    /// The delivery at `key` is being handled.
+    pub(crate) fn at(&mut self, key: OrderKey) {
+        self.now = (key.t, key.ins);
+    }
+
+    /// Schedules the next look of arbitrageur `agent` at its books. Called
+    /// after whatever may bring it forward. The messages that arrived are
+    /// taken first: it did not look at them.
+    fn look_next(&mut self, cx: &mut Cx<'_>, agent: AgentId) -> Result<(), ScheduleError> {
+        let (feed, working, last, scan) = match self.who.get(&agent) {
+            Some(Who::Parity(n)) => {
+                let Some(p) = self.parity.get_mut(*n) else {
+                    return Ok(());
+                };
+                let working = p.is_working();
+                (&mut p.feed, working, p.last, p.spec.scan)
+            }
+            Some(Who::Relation(n)) => {
+                let Some(r) = self.relation.get_mut(*n) else {
+                    return Ok(());
+                };
+                (&mut r.feed, r.arb.is_working(), r.last, r.scan)
+            }
+            _ => return Ok(()),
+        };
+        if self.off.contains(&agent) {
+            return Ok(());
+        }
+        feed.take_to(self.now);
+        if let Some(place) = next_look(feed, working, last, scan)
+            && feed.needs_event(place)
+        {
+            cx.push_delivery_reserved(place.0, Delivery::TakerFeed(agent), place.1)?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::look_next`] of every relation arbitrageur.
+    fn relations_look_next(&mut self, cx: &mut Cx<'_>) -> Result<(), ScheduleError> {
+        for n in 0..self.relation.len() {
+            self.look_next(cx, self.relation[n].agent)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn has(&self, agent: AgentId) -> bool {
@@ -1432,16 +1516,14 @@ impl TakerHost {
                         strikes: Vec::new(),
                     })
                     .descriptor();
-                    let dated = seat.listed.iter().map(ValidatedSpec::spec);
-                    let ids = dated.filter(|s| s.dated.is_some()).map(|s| s.id);
+                    let ids = self.dated.iter().copied();
                     let feed = seat.feed.fork(agent.0, ids, p.latency.market_data, seed);
-                    let feed = feed.without_source();
                     self.who.insert(agent, Who::Parity(self.parity.len()));
                     self.parity.push(ParityArb {
                         agent,
                         spec: *p,
                         slot: slot(d, p.latency.orders),
-                        feed,
+                        feed: Replica::new(feed),
                         arb: None,
                         last: None,
                         rolls: 0,
@@ -1457,6 +1539,8 @@ impl TakerHost {
             _ => return false,
         }
         self.off.remove(&agent);
+        // A refusal is of a run at the end of its time, which ends.
+        let _ = self.look_next(cx, agent);
         true
     }
 
@@ -1484,16 +1568,15 @@ impl TakerHost {
             old.feed.set_latency(agent.0, r.latency.market_data, seed);
             n
         } else {
-            let ids = seat.listed.iter().filter(linear).map(|s| s.spec().id);
+            let ids = self.linear.iter().copied();
             let feed = seat.feed.fork(agent.0, ids, r.latency.market_data, seed);
-            let feed = feed.without_source();
             let d = arb.descriptor();
             self.who.insert(agent, Who::Relation(self.relation.len()));
             self.relation.push(RelArb {
                 agent,
                 arb,
                 slot: AgentSlot::new(agent, AccountId(agent.0), d, r.latency.orders),
-                feed,
+                feed: Replica::new(feed),
                 scan: r.scan,
                 last: None,
                 scans: 0,
@@ -1562,42 +1645,69 @@ impl TakerHost {
     /// The outputs of one input at `t`: each arbitrageur's feed follows the
     /// books just listed (the parity ones every dated book, the relation
     /// ones every linear book), takes the deltas, then drops the books
-    /// just settled. Returns each feed delivery to push, at its own
-    /// latency.
+    /// just settled. Each message waits in the replica for its own latency,
+    /// and is an event if its arbitrageur looks then.
     pub(crate) fn on_outputs(
         &mut self,
-        t: SimTime,
+        cx: &mut Route<'_>,
         orders: &[CoreOutput],
         listed: &[ValidatedSpec],
         expired: &[InstrumentId],
-    ) -> Result<Vec<(SimTime, Delivery)>, ScheduleError> {
+    ) -> Result<(), ScheduleError> {
+        let t = cx.now();
         let overflow = || ScheduleError::TimeExhausted { now: t };
-        let mut out = Vec::new();
-        let feeds = self
-            .parity
-            .iter_mut()
-            .map(|p| (&mut p.feed, p.agent, true))
-            .chain(
-                self.relation
-                    .iter_mut()
-                    .map(|r| (&mut r.feed, r.agent, false)),
-            );
-        for (feed, agent, dated) in feeds {
-            for spec in listed {
-                let s = spec.spec();
-                let option = matches!(s.kind, InstrumentKind::Option { .. });
-                if (dated && s.dated.is_some()) || (!dated && !option) {
-                    feed.follow(s.id);
-                }
+        for spec in listed {
+            let s = spec.spec();
+            if s.dated.is_some() {
+                self.dated.insert(s.id);
             }
-            if let Some((at, msg)) = feed.on_outputs(t, orders).map_err(|_| overflow())? {
-                out.push((at, Delivery::TakerFeed(agent, msg)));
-            }
-            for id in expired {
-                feed.unfollow(*id);
+            if !matches!(s.kind, InstrumentKind::Option { .. }) {
+                self.linear.insert(s.id);
             }
         }
-        Ok(out)
+        let message = |of: &BTreeSet<InstrumentId>| {
+            let deltas: Vec<_> = orders
+                .iter()
+                .filter_map(|o| match o {
+                    CoreOutput::Level(d) if of.contains(&d.instrument) => Some(*d),
+                    _ => None,
+                })
+                .collect();
+            (!deltas.is_empty()).then(|| Arc::new(FeedMessage::Deltas(deltas)))
+        };
+        if !self.parity.is_empty()
+            && let Some(m) = message(&self.dated)
+        {
+            for p in &mut self.parity {
+                let place = p.feed.send(t, cx.reserve_ins()?, &m);
+                let place = place.map_err(|_| overflow())?;
+                if !self.off.contains(&p.agent)
+                    && (p.is_working() || due(p.last, p.spec.scan, place.0))
+                    && p.feed.needs_event(place)
+                {
+                    cx.push_delivery_reserved(place.0, Delivery::TakerFeed(p.agent), place.1)?;
+                }
+            }
+        }
+        if !self.relation.is_empty()
+            && let Some(m) = message(&self.linear)
+        {
+            for r in &mut self.relation {
+                let place = r.feed.send(t, cx.reserve_ins()?, &m);
+                let place = place.map_err(|_| overflow())?;
+                if !self.off.contains(&r.agent)
+                    && (r.arb.is_working() || due(r.last, r.scan, place.0))
+                    && r.feed.needs_event(place)
+                {
+                    cx.push_delivery_reserved(place.0, Delivery::TakerFeed(r.agent), place.1)?;
+                }
+            }
+        }
+        for id in expired {
+            self.dated.remove(id);
+            self.linear.remove(id);
+        }
+        Ok(())
     }
 
     /// Arms limit taker `n`'s wakeup at its `next_wake()`, unless an
@@ -1728,7 +1838,11 @@ impl TakerHost {
 
     /// Settled (or retired for the makers) instruments, to the relation
     /// arbitrageurs.
-    pub(crate) fn expired(&mut self, cx: &mut Cx<'_>, ids: &[InstrumentId]) {
+    pub(crate) fn expired(
+        &mut self,
+        cx: &mut Cx<'_>,
+        ids: &[InstrumentId],
+    ) -> Result<(), ScheduleError> {
         let now = cx.now();
         self.expiries.retain(|e| *e > now);
         for id in ids {
@@ -1739,6 +1853,7 @@ impl TakerHost {
                     .on_event(&mut AgentApi::new(&mut r.slot, cx), &RelEvent::Expired(*id));
             }
         }
+        self.relations_look_next(cx)
     }
 
     /// One step's marks and index: the reference prices, then each signal
@@ -1786,19 +1901,21 @@ impl TakerHost {
         }
     }
 
-    /// A delivery of `agent`'s own feed: applied to its replica, then the
-    /// tops to the arbitrageur if it works a package or its scan is due.
+    /// A delivery of `agent`'s own feed: its replica takes it, with those
+    /// before it, then the tops go to the arbitrageur if it works a package
+    /// or its scan is due. Schedules its next look.
     pub(crate) fn feed(
         &mut self,
         cx: &mut Cx<'_>,
         agent: AgentId,
-        msg: &FeedMessage,
         index: Decimal,
-    ) {
+    ) -> Result<(), ScheduleError> {
+        self.look(cx, agent, index);
+        self.look_next(cx, agent)
+    }
+
+    fn look(&mut self, cx: &mut Cx<'_>, agent: AgentId, index: Decimal) {
         let now = cx.now();
-        let due = |last: Option<SimTime>, scan: SimDuration| {
-            last.is_none_or(|l| l.checked_add(scan).is_ok_and(|next| now >= next))
-        };
         let top = |feed: &Feed, i: InstrumentId| {
             let t = feed.top(i);
             BookTop {
@@ -1811,38 +1928,58 @@ impl TakerHost {
                 let Some(p) = self.parity.get_mut(n) else {
                     return;
                 };
-                p.feed.deliver(msg);
+                debug_assert!(
+                    self.off.contains(&agent)
+                        || p.feed
+                            .passed(self.now)
+                            .all(|t| !due(p.last, p.spec.scan, t)),
+                    "a look was missed"
+                );
+                p.feed.arrived(self.now);
                 if self.off.contains(&agent) {
                     return;
                 }
                 let Some((a, expiry, ids)) = &mut p.arb else {
                     return;
                 };
-                if *expiry <= now || !(a.is_working() || due(p.last, p.spec.scan)) {
+                if *expiry <= now || !(a.is_working() || due(p.last, p.spec.scan, now)) {
                     return;
                 }
                 p.last = Some(now);
                 p.scans += 1;
-                let tops = ids.iter().map(|i| (*i, top(&p.feed, *i))).collect();
-                a.on_event(
-                    &mut AgentApi::new(&mut p.slot, cx),
-                    &ArbEvent::Market {
-                        t: now,
-                        tops,
-                        discount: crate::rfull::discount(now, *expiry),
-                        index,
-                    },
-                );
+                let tops = ids.iter().map(|i| (*i, top(p.feed.books(), *i))).collect();
+                // Most of them have the same strikes and terms, and look at
+                // the same instant.
+                let alike = self.known.as_ref().is_some_and(|k| a.learn(k));
+                let event = ArbEvent::Market {
+                    t: now,
+                    tops,
+                    discount: crate::rfull::discount(now, *expiry),
+                    index,
+                };
+                a.on_event(&mut AgentApi::new(&mut p.slot, cx), &event);
+                if alike {
+                    if let Some(k) = &mut self.known {
+                        a.teach(k);
+                    }
+                } else {
+                    self.known = Some(a.known());
+                }
             }
             Some(Who::Relation(n)) => {
                 let Some(r) = self.relation.get_mut(n) else {
                     return;
                 };
-                r.feed.deliver(msg);
+                debug_assert!(
+                    self.off.contains(&agent)
+                        || r.feed.passed(self.now).all(|t| !due(r.last, r.scan, t)),
+                    "a look was missed"
+                );
+                r.feed.arrived(self.now);
                 if self.off.contains(&agent) {
                     return;
                 }
-                if !(r.arb.is_working() || due(r.last, r.scan)) {
+                if !(r.arb.is_working() || due(r.last, r.scan, now)) {
                     return;
                 }
                 r.last = Some(now);
@@ -1859,9 +1996,9 @@ impl TakerHost {
                     .into_iter()
                     .map(|i| {
                         let book = if self.sweep {
-                            sweep(&r.feed, i, r.arb.package_lots(i).unwrap_or(1))
+                            sweep(r.feed.books(), i, r.arb.package_lots(i).unwrap_or(1))
                         } else {
-                            top(&r.feed, i)
+                            top(r.feed.books(), i)
                         };
                         (i, book)
                     })
@@ -1881,7 +2018,12 @@ impl TakerHost {
     }
 
     /// A published funding record, to the relation arbitrageurs.
-    pub(crate) fn funding(&mut self, cx: &mut Cx<'_>, rate: Decimal, mark: Decimal) {
+    pub(crate) fn funding(
+        &mut self,
+        cx: &mut Cx<'_>,
+        rate: Decimal,
+        mark: Decimal,
+    ) -> Result<(), ScheduleError> {
         self.funding_prior = None;
         self.funding = Some((rate, mark));
         for r in &mut self.relation {
@@ -1893,6 +2035,7 @@ impl TakerHost {
                 &RelEvent::Funding { rate, mark },
             );
         }
+        self.relations_look_next(cx)
     }
 
     /// An execution report of `agent`; false if it is not one of these
@@ -1924,6 +2067,7 @@ impl TakerHost {
                         &ArbEvent::Report(report),
                     );
                 }
+                self.look_next(cx, agent)?;
             }
             Some(Who::Relation(n)) => {
                 if let Some(r) = self.relation.get_mut(n) {
@@ -1932,6 +2076,7 @@ impl TakerHost {
                         &RelEvent::Report(report),
                     );
                 }
+                self.look_next(cx, agent)?;
             }
             Some(Who::Value(n)) => {
                 if let Some((t, slot, _)) = self.value.get_mut(n) {

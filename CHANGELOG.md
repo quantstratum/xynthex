@@ -13,6 +13,9 @@ the project uses [Semantic Versioning](https://semver.org/).
 - The simulated clock falls behind less after each mark with many makers: an order is admitted from what its account's
   other orders add up to, updated at each change, where they were all read again. The marks of a call and a put share
   their calculation. No result of a run changes.
+- Each arbitrageur brings its books up to date when it looks at them, where every message of its feed was an event, and
+  those with the same strikes and terms work them out once. A run with many of them falls behind less, and gives the
+  same result.
 
 ## [1.2.117] - 2027-01-01
 

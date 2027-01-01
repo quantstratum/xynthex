@@ -780,11 +780,6 @@ impl RFullHooks {
                     return false;
                 }
                 let live = self.roll.as_ref().map(live_specs).unwrap_or_default();
-                let listed: Vec<ValidatedSpec> = self
-                    .roll
-                    .as_ref()
-                    .map(|r| r.live.values().cloned().collect())
-                    .unwrap_or_default();
                 let rate = self.activity.as_mut().map(|a| a.rate(now));
                 let (Some(takers), Some(feed)) = (&mut self.takers, self.feeds.first()) else {
                     return false;
@@ -796,7 +791,6 @@ impl RFullHooks {
                     rate,
                     nets: &nets,
                     feed,
-                    listed: &listed,
                     live: &live,
                     funding: self.cfg.funding,
                 };

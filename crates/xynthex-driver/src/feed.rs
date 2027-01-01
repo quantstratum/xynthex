@@ -369,10 +369,21 @@ impl Feed {
         let Some(message) = message else {
             return Ok(None);
         };
+        Ok(Some((self.schedule(t)?, message)))
+    }
+
+    /// The instant a message of `t` arrives: `max(t + latency, previous
+    /// delivery)`. [`Feed::on_outputs`] calls it for the messages it makes; a
+    /// caller that shares one message among several feeds, for each.
+    ///
+    /// # Errors
+    ///
+    /// [`FeedError::Overflow`].
+    pub fn schedule(&mut self, t: SimTime) -> Result<SimTime, FeedError> {
         let drawn = self.latency.after(t)?;
         let at = self.last_delivery.map_or(drawn, |last| drawn.max(last));
         self.last_delivery = Some(at);
-        Ok(Some((at, message)))
+        Ok(at)
     }
 }
 
