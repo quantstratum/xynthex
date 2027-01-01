@@ -279,7 +279,7 @@ fn run_funded(cfg: &RFullConfig) -> (RFullRun, Vec<SimTime>) {
     (live, hub.0)
 }
 
-/// The run's record replays and re-simulates to its hashes, at version 24
+/// The run's record replays and re-simulates to its hashes, at version 25
 /// (the preset has a roster of makers, with a weight of the fair price, one of them on the options with its
 /// hedge, and a taker population with its market activity, its arbitrage
 /// desks' terms and its value agents, and the bounded transient order flow

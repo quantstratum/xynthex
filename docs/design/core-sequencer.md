@@ -2124,7 +2124,7 @@ one before, byte for byte. A run whose taker population has value agents
 list of agents, refused when empty or beside an unbounded impact
 (`takers.value`). A run in which a maker has a weight of the fair price, a
 maker of several books requotes a series whose mark left its quotes, or the marks
-of the futures have a basis rule of their own (ADR 0035), writes version 24 (`RFULL_CONFIG_SCHEMA_MARKET_FAIR`): the version and the
+of the futures have a basis rule of their own (ADR 0035), writes version 25 (`RFULL_CONFIG_SCHEMA_MARKET_FAIR`): the version and the
 bytes of the block of the same run without any, followed by the
 weights of the makers of spot, of each future and of the perpetual, by whether
 each maker of several books has that rule, and by the basis rule of the futures, if

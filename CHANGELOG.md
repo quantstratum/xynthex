@@ -11,7 +11,7 @@ the project uses [Semantic Versioning](https://semver.org/).
 ### Added
 
 - Market makers have a "Weight of the fair price": how far from the mark of their book and toward the index with its
-  carry they quote. 0, the mark, is what every saved maker has. A run with one above 0 writes version 24 of the
+  carry they quote. 0, the mark, is what every saved maker has. A run with one above 0 writes version 25 of the
   manifest (ADR 0035).
 
 ### Changed
@@ -31,7 +31,7 @@ the project uses [Semantic Versioning](https://semver.org/).
   19 %. So that an account that empties a book does not take the mark with it, the mark goes no further than 0.5 % of the
   index from the index with its carry, where it was 5 %, and no faster than one basis point a second. The perpetual, its
   funding and every other preset keep 60 s, and so does a deployment whose saved actors have no market maker of the
-  futures with a weight of the fair price. Recorded in version 24 of the manifest; earlier runs replay as they ran.
+  futures with a weight of the fair price. Recorded in version 25 of the manifest; earlier runs replay as they ran.
 - A deployment with saved actors keeps them and every value of them until "Factory settings". The fee of its
   arbitrageurs, the size from which an order on spot excites the volume (5,000 lots, from 450) and the end of the parity
   arbitrageur that no roster shows, which never traded, apply to it too.
@@ -41,7 +41,7 @@ the project uses [Semantic Versioning](https://semver.org/).
 - A market maker of several books that holds lots of an option left its mark outside its quotes for seconds, when the
   mark had moved by less than half of its half spread (N251). It now requotes the series when its mark is outside its
   resting quotes, unless the requote would leave it outside too. At the limit of a series it no longer moves its other
-  side at every mark. It applies to saved actors too. A run with one writes version 24 of the manifest; one of
+  side at every mark. It applies to saved actors too. A run with one writes version 25 of the manifest; one of
   version 21 or 22 replays as it ran.
 
 ## [1.2.119] - 2027-01-01

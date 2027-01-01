@@ -4490,7 +4490,7 @@ pub const RFULL_CONFIG_SCHEMA_MARKET_RESERVES: u16 = 23;
 /// rule; at least one of the three. The reserve accounts of version 23
 /// go around it. A run without any keeps that block byte for byte, so every run recorded before
 /// replays and re-simulates as it ran.
-pub const RFULL_CONFIG_SCHEMA_MARKET_FAIR: u16 = 24;
+pub const RFULL_CONFIG_SCHEMA_MARKET_FAIR: u16 = 25;
 
 /// True for a fundamental block version only the fundamental block
 /// carries (a market profile or a continuous run), the other blocks
@@ -5379,7 +5379,7 @@ fn with_fair(cfg: &RFullConfig, blocks: [Block; 3]) -> Result<[Block; 3], XencEr
 /// and the perpetual.
 type FairWeights = (Vec<Decimal>, Vec<Decimal>, Vec<Decimal>);
 
-/// What version 24 records around the fundamental block.
+/// What version 25 records around the fundamental block.
 struct Fair {
     weights: FairWeights,
     marks_inside: Vec<bool>,
@@ -6672,7 +6672,7 @@ fn rfull_desks_of(b: &Block) -> Result<Vec<crate::desks::DeskLayout>, RunFileErr
 }
 
 /// `desks` with those that keep the marks of their series inside their quotes
-/// as version 24 records them: one each, and only for one whose series follow
+/// as version 25 records them: one each, and only for one whose series follow
 /// their own marks; anything else is not what a run writes.
 fn with_marks_inside(
     mut desks: Vec<crate::desks::DeskLayout>,
@@ -7925,7 +7925,7 @@ mod tests {
         assert!(rfull_config_of(&m21).is_err());
     }
 
-    /// ADR 0035: version 24 is the block of the same run with every weight of
+    /// ADR 0035: version 25 is the block of the same run with every weight of
     /// the fair price at zero, then the weights; the reserve accounts of
     /// version 23 go around it. One with no weight above zero, with more or
     /// fewer than the makers, or out of its domain is refused, and so is a

@@ -82,7 +82,7 @@ fn the_factory_roster_is_the_live_market() {
 
 /// ADR 0035: a roster stored before it has no weight of the fair price. It
 /// runs its own actors, as they were; its maker of the options keeps the marks
-/// inside its quotes (QA N251), which is what version 24 records of it.
+/// inside its quotes (QA N251), which is what version 25 records of it.
 #[test]
 fn a_roster_stored_before_the_fair_price_keeps_its_actors() {
     use xynthex_scenarios::desks::DeskLayout;

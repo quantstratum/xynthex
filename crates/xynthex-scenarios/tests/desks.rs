@@ -602,7 +602,7 @@ fn the_endowment_covers_every_book() {
     );
 }
 
-/// A run with a desk writes version 24, reads back to its configuration,
+/// A run with a desk writes version 25, reads back to its configuration,
 /// replays, and re-simulates to its hashes: the record rebuilds the desk. So
 /// does one of version 22, whose desk leaves a mark outside its quotes (QA
 /// N251), and one of version 21, whose series do not follow their own marks;

@@ -163,7 +163,7 @@ joins a run with 60 s, leaves the mark slow until the next run, as in the first 
   execution environment (ADR 0030) keeps `live_market`, with `LAYERED`, 1 basis
   point and account 31.
 - **Manifest.** A run with a weight above zero, with a maker that requotes by the
-  rule of section 5, or with the rule of section 6, writes version 24: the version and the
+  rule of section 5, or with the rule of section 6, writes version 25: the version and the
   bytes of the same run without them, then the weights, for each maker of several books whether it
   has the rule of section 5, and the half life and the two limits of section 6. Without any, every run writes what it wrote. The reserve accounts of version 23 go around it.
   An earlier run, of versions 21 and 22 too, replays from its own and keeps its rule.
