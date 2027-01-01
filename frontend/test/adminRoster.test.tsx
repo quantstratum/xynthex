@@ -606,6 +606,18 @@ describe('the page', () => {
     expect(screen.getByText('1 change starts with the next run.')).toBeDefined();
   });
 
+  it('saved from a form opened over another, leaves the focus on its own row (N264)', async () => {
+    page(roster([entry('mm-spot-2', maker('spot')), entry('mm-fut-2', maker('future'))]));
+    await userEvent.click(await screen.findByRole('button', { name: 'mm-fut-2.f1' }));
+    await userEvent.click(screen.getByRole('button', { name: 'mm-spot-2' }));
+    const levels = screen.getByLabelText('Levels a side');
+    await userEvent.clear(levels);
+    await userEvent.type(levels, '7');
+    await userEvent.click(screen.getByRole('button', { name: 'Save for next run' }));
+    await screen.findByText(/^mm-spot-2 saved/);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'mm-spot-2' }));
+  });
+
   it('leaves the actors every run has alone', async () => {
     page();
     await screen.findByRole('button', { name: 'Add actor' });

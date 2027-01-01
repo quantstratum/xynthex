@@ -134,6 +134,40 @@ it('opens the whole change from its row, and leaves an old entry as it was', asy
   expect(document.activeElement).toBe(button);
 });
 
+/** QA N264. */
+it('a change opened over another leaves the focus on its own row', async () => {
+  const entries = [1, 2].map((id): AuditEntry => ({
+    id,
+    at: 1_798_693_920,
+    by: 'ops',
+    area: 'actors',
+    action: 'Change actors',
+    target: `${String(id)} actors`,
+    before: 'revision 1',
+    after: 'revision 2',
+    result: 'ok',
+    changes: of(retail(id)),
+  }));
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string) =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify(url.includes('/audit') ? { entries, total: 2 } : { administrators: [] }),
+        ),
+      ),
+    ),
+  );
+  const user = userEvent.setup();
+  render(<AuditLog onError={() => false} />);
+  await user.click(await screen.findByRole('button', { name: 'Change actors · 1 actors' }));
+  const second = screen.getByRole('button', { name: 'Change actors · 2 actors' });
+  await user.click(second);
+  await user.keyboard('{Escape}');
+  expect(screen.queryByRole('heading', { name: 'Change actors' })).toBeNull();
+  expect(document.activeElement).toBe(second);
+});
+
 /** QA N228. */
 it('closes the change with a new filter, and leaves the focus on it', async () => {
   const one: AuditEntry = {
