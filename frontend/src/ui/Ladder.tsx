@@ -289,6 +289,23 @@ function rove(
   return picks;
 }
 
+/** The best level drawn of `side`, as `data-level` names it. */
+function bestPick(
+  side: Side | null,
+  asks: HTMLElement | null,
+  bids: HTMLElement | null,
+): string | undefined {
+  if (side === null) return undefined;
+  const picks = (side === 'ask' ? asks : bids)?.querySelectorAll<HTMLElement>('button[data-level]');
+  return picks?.[side === 'ask' ? picks.length - 1 : 0]?.dataset.level;
+}
+
+/** The side whose way back to the best level `el` is. */
+function sideOfBack(el: HTMLElement): Side | null {
+  const side = el.dataset.best;
+  return side === 'ask' || side === 'bid' ? side : null;
+}
+
 /**
  * The shown level nearest `key` (`"<side> <ticks>"`): on the same side, the
  * nearest price; else the first shown level. For a level that left the
@@ -557,14 +574,16 @@ class Places {
   watched: Watched | null = null;
   private next: string | null = null;
   /** The last input in the ladder was the keyboard's, not a pointer's. */
-  private keys = true;
+  keys = true;
+  /** The side whose way back to the best level has the keyboard's focus: it stays while it does. */
+  back: Side | null = null;
 
   of(key: string): this {
     if (key !== this.key) {
       this.key = key;
       this.ask = new Place('ask');
       this.bid = new Place('bid');
-      this.watched = null;
+      this.watched = this.back = null;
     }
     return this;
   }
@@ -594,6 +613,18 @@ class Places {
       this.keys && price !== null && (side === 'ask' || side === 'bid')
         ? { side, price, on: price, seen }
         : null;
+  }
+
+  /** The focus is on the way back of `side`, or on none. True if one that stayed may go. */
+  onBack(side: Side | null): boolean {
+    const was = this.back;
+    this.back = this.keys ? side : null;
+    return was !== null && was !== this.back;
+  }
+
+  /** The side at its best level with the focus on its way back. */
+  get atBest(): Side | null {
+    return this.back !== null && this[this.back].key === 'best' ? this.back : null;
   }
 
   /** The level watched, as `data-level` names it. */
@@ -640,6 +671,8 @@ export function Ladder({
   // the nearest shown level on its side instead of falling to the page.
   const focusedRef = useRef<string | null>(null);
   const sectionRef = useRef<HTMLElement>(null);
+  // Where the key that is down was pressed.
+  const keyOnRef = useRef<EventTarget | null>(null);
   const [places] = useState(() => new Places());
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const [press] = useState(() => new Press());
@@ -650,6 +683,9 @@ export function Ladder({
   const follow = () => {
     const to = places.going();
     if (to !== null) currentRef.current = focusedRef.current = to;
+    // At the best level by its button, Tab goes back to the best there is.
+    const best = bestPick(places.atBest, asksPaneRef.current, bidsPaneRef.current);
+    if (to === null && best !== undefined) currentRef.current = best;
     const picks = rove(asksPaneRef.current, bidsPaneRef.current, currentRef.current);
     const had = focusedRef.current;
     if (had === null) return;
@@ -657,9 +693,10 @@ export function Ladder({
     const inside = active !== null && (sectionRef.current?.contains(active) ?? false);
     // Only when the focus is still on a level or fell to the page because
     // the level went; never taken back from elsewhere, the heads and the
-    // buttons of the ladder among them.
+    // buttons of the ladder among them, unless a key sent it to a level.
     const on = inside ? (active as HTMLElement).dataset.level : undefined;
-    if (inside ? on === undefined : active !== null && active !== document.body) return;
+    if (to === null && (inside ? on === undefined : active !== null && active !== document.body))
+      return;
     // The level the keyboard went to, back once it is there again; so the
     // focus does not wander from one neighbour to the next.
     const want = places.wanted ?? had;
@@ -741,8 +778,11 @@ export function Ladder({
   );
   const toBest = (side: Side, level: BookLevel | undefined) => {
     places[side].best();
-    // Its button goes: the focus it had goes to the level it leads to.
-    if (level !== undefined) places.go(`${side} ${level.price.toString()}`);
+    // By keyboard the focus stays on the button, which stays with it: no
+    // level is watched, so the side follows the best, and a screen reader
+    // has nothing to say as it moves. By pointer the button goes, and the
+    // focus it had goes to the level it leads to.
+    if (places.back !== side && level !== undefined) places.go(`${side} ${level.price.toString()}`);
     redraw();
   };
   useStoreKey(store, 'connection');
@@ -964,11 +1004,14 @@ export function Ladder({
             {table}
           </div>
         </div>
-        {at > 0 && (
+        {(at > 0 || places.back === side) && (
           <button
             type="button"
+            data-best={side}
             className={`${ui.button} ${ui.secondaryButton} ${ui.small} ${styles.toBest}`}
-            onClick={() => {
+            onClick={(e) => {
+              // Safari and screen readers may press it without the focus.
+              if (places.keys) e.currentTarget.focus({ preventScroll: true });
               toBest(side, best);
             }}
           >
@@ -1007,6 +1050,7 @@ export function Ladder({
       onFocus={(e) => {
         const level = e.target.dataset.level;
         places.watch(level ?? null);
+        if (places.onBack(sideOfBack(e.target))) redraw();
         if (level === undefined) return;
         currentRef.current = level;
         focusedRef.current = level;
@@ -1020,6 +1064,7 @@ export function Ladder({
             focusedRef.current = null;
             places.input(true);
             places.watch(null);
+            if (places.onBack(null)) redraw();
           }
           return;
         }
@@ -1030,10 +1075,38 @@ export function Ladder({
           focusedRef.current = null;
           places.input(true);
           places.watch(null);
+          if (places.onBack(null)) redraw();
         });
+      }}
+      onKeyUp={(e) => {
+        // Space picks as it is let go: nothing, if the focus went to another price since.
+        const on = keyOnRef.current;
+        keyOnRef.current = null;
+        if (e.key === ' ' && on !== null && on !== e.target) e.preventDefault();
       }}
       onKeyDown={(e) => {
         places.input(true);
+        if (!e.repeat) keyOnRef.current = e.target;
+        // A key held down picks once: the focus may be on another price by its next.
+        if (e.key === 'Enter' && e.repeat) {
+          e.preventDefault();
+          return;
+        }
+        // From the button of a side at its best level: the best there is now.
+        const back = places.atBest;
+        if (back !== null && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+          e.preventDefault();
+          const level = (back === 'ask' ? ask : bid).best;
+          if (level === undefined) return;
+          places.go(`${back} ${level.price.toString()}`);
+          redraw();
+          return;
+        }
+        if (back !== null && (e.key === 'Home' || e.key === 'End')) {
+          e.preventDefault();
+          toEnd(e.key);
+          return;
+        }
         const at = (e.target as HTMLElement).dataset.level;
         if (at === undefined) return;
         const picks = rove(asksPaneRef.current, bidsPaneRef.current, at);

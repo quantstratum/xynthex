@@ -8,6 +8,13 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- After "Best ask" or "Best bid" by keyboard, the order book stays at the best price as better ones come. The focus stays
+  on the button until an arrow, Home, End or Tab takes it on, so a screen reader does not read every change.
+- Enter or Space on a level of the order book picks the price it was pressed on, once, or none if that level went before
+  Space was let go.
+
 ## [1.2.121] - 2027-01-01
 
 ### Changed
