@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The panel's view of the venue (ADR 0033): the overview, the actors, the
 // accounts and the control of the run.
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ago, atRiskOf, rowsOf } from '../src/admin/Accounts';
@@ -812,6 +812,31 @@ describe('the control of the run', () => {
     });
     const asked = '/run/stop {"runId":"194af656-0000"}';
     expect(s.sent).toEqual([asked, asked]);
+  });
+
+  it('gives the focus back to the button, or to the menu it was in (N261)', async () => {
+    service('#run');
+    const u = userEvent.setup();
+    render(<Admin />);
+    await screen.findByRole('heading', { name: 'Stop the run' });
+    const [inMenu, inPage] = screen.getAllByRole('button', { name: 'Stop run…' });
+    if (inMenu === undefined || inPage === undefined) throw new Error('no buttons');
+    // As WebKit: the click leaves the focus on the page.
+    const stopFrom = async (button: HTMLElement) => {
+      (document.activeElement as HTMLElement).blur();
+      fireEvent.click(button);
+      screen.getByRole('dialog', { name: 'Stop run 194af656?' });
+      await u.keyboard('{Escape}');
+      expect(screen.queryByRole('dialog')).toBeNull();
+    };
+    await stopFrom(inPage);
+    expect(document.activeElement).toBe(inPage);
+    await stopFrom(inMenu);
+    expect(document.activeElement).toBe(inMenu);
+    const menu = screen.getByRole('button', { name: 'Menu' });
+    await u.click(menu);
+    await stopFrom(inMenu);
+    expect(document.activeElement).toBe(menu);
   });
 
   it('does not stop the run after the one it asked about', async () => {

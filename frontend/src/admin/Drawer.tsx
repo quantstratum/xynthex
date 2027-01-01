@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useRef, type ReactNode, type RefObject } from 'react';
 import { useMedia } from '../ui/hooks';
 import { Icon } from '../ui/Icon';
 import { loopTab } from '../ui/popover';
@@ -12,11 +12,14 @@ const OVER = '(width < 1440px)';
 export function Drawer({
   title,
   caption,
+  openerRef,
   onClose,
   children,
 }: {
   title: string;
   caption: string;
+  /** The button that opened it, when it is not its row's. */
+  openerRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -31,7 +34,7 @@ export function Drawer({
   useEffect(() => {
     // Opened by a link of another section, which is gone: closed, it leaves
     // the focus on its row.
-    const at = document.activeElement;
+    const at = openerRef?.current ?? document.activeElement;
     const from =
       at === null || at === document.body
         ? document.querySelector('main tr[data-chosen] [aria-expanded="true"]')
@@ -45,7 +48,7 @@ export function Drawer({
       document.removeEventListener('keydown', onKey);
       if (from instanceof HTMLElement) from.focus();
     };
-  }, []);
+  }, [openerRef]);
   return (
     <div
       ref={panel}

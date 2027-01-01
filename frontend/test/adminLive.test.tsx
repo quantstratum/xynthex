@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Changes of the actors in the run under way (ADR 0033 sections 4 and 5).
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -104,12 +104,14 @@ function Kept({
   };
   const reading = live.reading === null ? null : { ...live.reading, now, at };
   return (
-    <Actors
-      live={{ ...live, reading }}
-      drafts={drafts}
-      onDrafts={setDrafts}
-      onError={() => false}
-    />
+    <main>
+      <Actors
+        live={{ ...live, reading }}
+        drafts={drafts}
+        onDrafts={setDrafts}
+        onError={() => false}
+      />
+    </main>
   );
 }
 
@@ -281,6 +283,31 @@ describe('the run under way', () => {
     expect(await removing('mm-spot-2', 'off-1')).toBe(
       'From next run: this run keeps 1 of them until it ends. 1 of them was stopped in this run, and no later run will have it.',
     );
+  });
+
+  it('gives the focus back to the button where a click takes none (N261)', async () => {
+    page(
+      roster({
+        source: 'stored',
+        live: changes({ changes: 1, actors: [closing] }),
+      }),
+    );
+    await screen.findByRole('button', { name: 'Add actor' });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select mm-spot-2' }));
+    const open = async (name: string) => {
+      (document.activeElement as HTMLElement).blur();
+      // As WebKit: the click leaves the focus on the page.
+      fireEvent.click(screen.getByRole('button', { name }));
+      await userEvent.keyboard('{Escape}');
+      expect(screen.queryByRole('dialog')).toBeNull();
+      return document.activeElement?.textContent;
+    };
+    for (const name of ['Factory settings…', 'Deactivate…', 'Remove…', 'Add actor', 'Duplicate…'])
+      expect(await open(name)).toBe(name);
+    // The button of the drawer goes with it: to its row.
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.click(screen.getByRole('button', { name: 'mm-spot-2' }));
+    expect(await open('Close now…')).toBe('mm-spot-2');
   });
 
   it('asks when to deactivate', async () => {

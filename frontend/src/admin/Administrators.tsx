@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { CopyButton } from '../ui/CopyButton';
 import ui from '../ui/ui.module.css';
 import {
@@ -51,6 +51,8 @@ export function Administrators({
   const [busy, setBusy] = useState(false);
   // The row of the action under way: its button may be gone when it ends.
   const actedOn = useRef<HTMLElement | null>(null);
+  /** The button that opened the dialog on screen. */
+  const opener = useRef<HTMLElement | null>(null);
   const close = () => {
     setOpen(null);
   };
@@ -112,7 +114,8 @@ export function Administrators({
         <button
           type="button"
           className={`${ui.button} ${ui.small}`}
-          onClick={() => {
+          onClick={(e) => {
+            opener.current = e.currentTarget;
             setOpen({ kind: 'add' });
           }}
         >
@@ -169,7 +172,8 @@ export function Administrators({
                         <button
                           type="button"
                           className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
-                          onClick={() => {
+                          onClick={(e) => {
+                            opener.current = e.currentTarget;
                             setOpen({ kind: 'own' });
                           }}
                         >
@@ -200,7 +204,8 @@ export function Administrators({
                             type="button"
                             aria-label={`Reset password of ${a.username}`}
                             className={`${ui.button} ${ui.ghostButton} ${ui.small}`}
-                            onClick={() => {
+                            onClick={(e) => {
+                              opener.current = e.currentTarget;
                               setOpen({ kind: 'reset', of: a });
                             }}
                           >
@@ -228,7 +233,8 @@ export function Administrators({
                             type="button"
                             aria-label={`Disable ${a.username}`}
                             className={`${ui.button} ${ui.dangerOutline} ${ui.small}`}
-                            onClick={() => {
+                            onClick={(e) => {
+                              opener.current = e.currentTarget;
                               setOpen({ kind: 'disable', of: a });
                             }}
                           >
@@ -251,6 +257,7 @@ export function Administrators({
 
       {open?.kind === 'add' && (
         <AddDialog
+          openerRef={opener}
           onClose={close}
           onError={onError}
           onMade={(made) => {
@@ -260,7 +267,7 @@ export function Administrators({
         />
       )}
       {open?.kind === 'own' && (
-        <Dialog title="Change your password" onClose={close}>
+        <Dialog title="Change your password" openerRef={opener} onClose={close}>
           <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
             Your other sessions are closed; this one stays open.
           </p>
@@ -287,6 +294,7 @@ export function Administrators({
               ? `Reset the password of ${open.of.username}?`
               : `Disable ${open.of.username}?`
           }
+          openerRef={opener}
           onClose={close}
         >
           <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
@@ -327,17 +335,19 @@ export function Administrators({
         </Dialog>
       )}
       {open?.kind === 'password' && (
-        <PasswordDialog made={open.made} added={open.added} onClose={close} />
+        <PasswordDialog made={open.made} added={open.added} openerRef={opener} onClose={close} />
       )}
     </>
   );
 }
 
 function AddDialog({
+  openerRef,
   onClose,
   onMade,
   onError,
 }: {
+  openerRef: RefObject<HTMLElement | null>;
   onClose: () => void;
   onMade: (made: NewPassword) => void;
   onError: (e: unknown) => boolean;
@@ -360,7 +370,7 @@ function AddDialog({
     }
   };
   return (
-    <Dialog title="Add administrator" onClose={onClose}>
+    <Dialog title="Add administrator" openerRef={openerRef} onClose={onClose}>
       <form className={styles.form} noValidate onSubmit={onSubmit(send)}>
         <TextField
           label="Username"
@@ -398,16 +408,22 @@ function AddDialog({
 function PasswordDialog({
   made,
   added,
+  openerRef,
   onClose,
 }: {
   made: NewPassword;
   added: boolean;
+  openerRef: RefObject<HTMLElement | null>;
   onClose: () => void;
 }) {
   const box = useRef<HTMLElement>(null);
   const name = made.administrator.username;
   return (
-    <Dialog title={added ? `${name} added` : `Password of ${name} reset`} onClose={onClose}>
+    <Dialog
+      title={added ? `${name} added` : `Password of ${name} reset`}
+      openerRef={openerRef}
+      onClose={onClose}
+    >
       <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
         {`Give this temporary password to ${name} in person. They must change it at the next sign in.`}
       </p>

@@ -3,7 +3,7 @@
 // session, the administrators and the audit log.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Admin, endedText } from '../src/admin/Admin';
@@ -246,6 +246,44 @@ describe('administrators', () => {
     await user.click(screen.getByRole('button', { name: 'Disable' }));
     await screen.findByText('night is disabled and signed out.');
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('gives the focus back to the button of a dialog where a click takes none (N261)', async () => {
+    service({
+      ...routes,
+      'POST /administrators/a2/reset-password': () => ({
+        body: { administrator: admin('a2', 'night'), temporaryPassword: 'aaaaa-bbbbb' },
+      }),
+    });
+    const user = userEvent.setup();
+    render(<Admin />);
+    await row('night');
+    for (const name of [
+      'Add administrator',
+      'Change password',
+      'Reset password of night',
+      'Disable night',
+    ]) {
+      const button = screen.getByRole('button', { name });
+      act(() => {
+        (document.activeElement as HTMLElement).blur();
+      });
+      // As WebKit: the click leaves the focus on the page.
+      fireEvent.click(button);
+      screen.getByRole('dialog');
+      await user.keyboard('{Escape}');
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(document.activeElement).toBe(button);
+    }
+    // And after the dialog that comes from another one.
+    const reset = screen.getByRole('button', { name: 'Reset password of night' });
+    reset.blur();
+    fireEvent.click(reset);
+    const sure = screen.getByRole('dialog', { name: 'Reset the password of night?' });
+    fireEvent.click(within(sure).getByRole('button', { name: 'Reset password' }));
+    await screen.findByText('aaaaa-bbbbb');
+    await user.keyboard('{Escape}');
+    expect(document.activeElement).toBe(reset);
   });
 
   it('shows a temporary password once', async () => {
