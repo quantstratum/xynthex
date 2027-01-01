@@ -8,6 +8,13 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A liquidation sells the XYZ of an account that holds more than 1,000 of it. It asked for the whole holding in one order
+  when the bids did not cover what was missing, the order was over the instrument's maximum and was refused at every
+  pass, and the account lost its positions with its XYZ unsold. A forced order over that maximum now goes in several
+  (QA P72).
+
 ## [1.2.121] - 2027-01-01
 
 ### Changed

@@ -189,9 +189,11 @@ account's order: that only reduces its own position.
    fewest lots whose proceeds on the visible bids, net of the maximum
    taker fee (ECON 10.4), reach
    `max(mm - collateral, -cash_usdc)`, or the whole holding in whole
-   lots. The bids read are those at or above the limit, at most
-   `liq.max_levels`, as for the plan. Unfilled XYZ stays held and is offered again at the next pass,
-   like any unfilled plan order. The view is recomputed; `Healthy` ends
+   lots (amended by QA P72: at most what those bids show or one order's
+   `max_qty`, whichever is more; see "The order size" below). The bids
+   read are those at or above the limit, at most `liq.max_levels`, as for
+   the plan. Unfilled XYZ stays held and is offered again at the next
+   pass, like any unfilled plan order. The view is recomputed; `Healthy` ends
    the pass as `Recovered`.
 3. **Plan.** The core calls the margin-rs plan function once. Inputs,
    all at this `seq` (N-MG1): the view of `L`; its positions in
@@ -299,6 +301,29 @@ takes its earmark first. The earmark is released when that draw is made
 or when `L` is `Recovered`; any part the draw does not need returns to
 the free balance. Taped: `InsuranceEarmark` (account, amount, set or
 released).
+
+**The order size (QA P72).** The orders of a pass are bound by the
+instrument's `max_qty`, as any other order, and until 1.2.121 a pass
+ignored it. When the visible bids did not reach the need, the spot sale
+asked for the whole holding: with more than `max_qty` lots of XYZ (1,000
+XYZ in the live market) the order was refused at every pass, no XYZ was
+ever sold, and the plan closed the account's positions in its place. A plan
+order of more than `max_qty` lots, which needs that much visible within the
+cap, was refused in the same way. Since then:
+
+- a spot sale or a plan order over `max_qty` goes in several IOC orders, one
+  after the other in the same pass, so the residual of the pass sees what the
+  book could take, and a position is not deleveraged for a refused order;
+- a spot sale whose bids do not reach the need asks for the holding, but no
+  more than those bids show or than `max_qty`, whichever is more. It is not
+  held to what the bids show: an iceberg hides a part, and levels past
+  `liq.max_levels` are not read. A holding of at most `max_qty` lots is
+  offered whole, as before, so a run with none larger keeps its outputs.
+
+Auto-deleveraging, the insurance draw and the settlement of an expiry move
+the ledger and send no order, so `max_qty` does not bind them. A run
+recorded before with a refused order of this kind replays differently, as
+with any change of the core (ADR 0027, point 5); no field is recorded for it.
 
 ### 4.1 The ordering policy of the plan (XM6-06, D12, xynthex#2)
 

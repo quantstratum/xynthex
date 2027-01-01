@@ -1767,6 +1767,107 @@ fn the_earmark_is_released_on_recovery() {
     assert_eq!(r.fund(), 100 * USDC);
 }
 
+/// The orders of `out` the exchange refused.
+fn refused_orders(out: &[VenueOutput]) -> usize {
+    out.iter()
+        .filter(|o| matches!(o, VenueOutput::Core(CoreOutput::Rejected { .. })))
+        .count()
+}
+
+/// QA P72: with more XYZ than one order may take and bids that do not cover
+/// the need, the sale takes what the bids show; asking for the whole holding
+/// was refused (`max_qty`) at every pass and sold nothing.
+#[test]
+fn a_holding_over_the_order_size_is_sold_to_the_bids_there_are() {
+    for holding in [1_000_000, 1_000_001, 3_000_000] {
+        let mut r = adl_run(
+            &[(L, 1_000 * USDC, holding), (C1, RICH, 0), (C2, RICH, 0)],
+            5_000 * USDC,
+            dec!(0.1),
+            &[(L, C1, 10)],
+        );
+        // 2 XYZ at 290: 580 USDC, under the loss of 2,000 less 1,000 of cash.
+        r.step(
+            sec(2),
+            order(C2, 9, SPOT, Side::Buy, 29_000, 2_000, Tif::Gtc),
+        );
+        let out = r.liquidate(2);
+        assert_eq!(refused_orders(&out), 0, "{holding}: {out:?}");
+        assert_eq!(trades(&out), vec![(SPOT, Ticks(29_000), Lots(2_000))]);
+        assert_eq!(outcome_of(&out, L), Some(Outcome::Open), "{holding}");
+        assert_eq!(r.q(L, PERP), -10);
+        // The next pass goes on with the bids that came.
+        r.step(
+            sec(3),
+            order(C2, 10, SPOT, Side::Buy, 29_000, 50_000, Tif::Gtc),
+        );
+        let out = r.liquidate(3);
+        assert_eq!(refused_orders(&out), 0, "{holding}: {out:?}");
+        assert_eq!(outcome_of(&out, L), Some(Outcome::Recovered), "{holding}");
+        assert_eq!(r.q(L, PERP), -10, "{holding}: it keeps its position");
+    }
+}
+
+/// QA P72: bids deeper than one order may take are sold to in several, in
+/// the same pass.
+#[test]
+fn a_sale_over_the_order_size_goes_in_several_orders() {
+    let mut r = adl_run(
+        &[
+            (L, 200_000 * USDC, 3_000_000),
+            (C1, RICH, 0),
+            (C2, 2 * RICH, 0),
+        ],
+        5_000_000 * USDC,
+        dec!(0.1),
+        &[(L, C1, 5_000)],
+    );
+    for cl in 9..12 {
+        r.step(
+            sec(2),
+            order(C2, cl, SPOT, Side::Buy, 29_000, 800_000, Tif::Gtc),
+        );
+    }
+    let out = r.liquidate(2);
+    assert_eq!(refused_orders(&out), 0, "{out:?}");
+    let sold: u64 = trades(&out).iter().map(|t| t.2.0).sum();
+    assert_eq!(sold, 2_400_000);
+}
+
+/// QA P72: the plan's order on a position over `max_qty` closes what the
+/// book offers, and auto-deleveraging, which sends no order, has no such
+/// bound.
+#[test]
+fn a_position_over_the_order_size_is_closed_by_the_plan_or_by_adl() {
+    for offered in [true, false] {
+        let fund = if offered { 5_000_000 * USDC } else { 0 };
+        let mut r = adl_run_on(
+            &[(L, RICH, 0), (C1, 10 * RICH, 0), (C2, 100 * RICH, 0)],
+            fund,
+            dec!(0.5),
+            &[(L, C1, FUT, 600_000), (L, C1, FUT, 600_000)],
+        );
+        assert_eq!(r.q(L, FUT), -1_200_000);
+        if offered {
+            let ask = (r.mark(FUT) / dec!(0.01))
+                .ceil()
+                .to_string()
+                .parse::<u128>()
+                .unwrap();
+            for cl in 9..11 {
+                r.step(
+                    sec(2),
+                    order(C2, cl, FUT, Side::Sell, ask, 600_000, Tif::Gtc),
+                );
+            }
+        }
+        let out = r.liquidate(2);
+        assert_eq!(refused_orders(&out), 0, "{out:?}");
+        assert_eq!(r.q(L, FUT), 0, "offered {offered}");
+        assert_eq!(adl_of(&out).is_some(), !offered);
+    }
+}
+
 /// XYZ at liquidation value above the derivative loss: no shortfall, no
 /// draw.
 #[test]
