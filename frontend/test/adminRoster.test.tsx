@@ -12,7 +12,10 @@ import {
   FIELDS,
   differences,
   freeNames,
+  inventoryOf,
   linesOf,
+  lowInventory,
+  lowInventoryWith,
   newDesk,
   ordersASecond,
   parse,
@@ -408,6 +411,83 @@ describe('the fields', () => {
     expect(withFreeSpread(roster(), maker('spot')).halfSpread).toBe('0.00051');
     expect(withFreeSpread(roster(), maker('perpetual')).halfSpread).toBe('0.0005');
     expect(withFreeSpread(roster(), maker('perpetual', '0.0001')).halfSpread).toBe('0.00011');
+  });
+});
+
+describe('what the market makers of the futures may hold', () => {
+  const future = (limit: number, enabled = true) =>
+    entry(`mm-fut-${String(limit)}`, { ...maker('future'), limit }, enabled);
+  const desk = (limit: string, books = ['spot', 'future']) =>
+    entry('mm-desk-1', withValue(newDesk(books), 'linear.limit', limit));
+  const WHY = 'Under 250,000, pushing the price of a future to liquidate others can pay.';
+
+  it('adds up in lots: of one of several books, its XYZ by 100', () => {
+    // 10,000 are of the one each future always has.
+    expect(inventoryOf([])).toBe(10_000);
+    expect(inventoryOf([future(2000), future(50_000, false), entry('s', maker('spot'))])).toBe(
+      12_000,
+    );
+    expect(inventoryOf([desk('1000'), future(500)])).toBe(110_500);
+    expect(inventoryOf([desk('0.25')])).toBe(10_025);
+    expect(inventoryOf([desk('1000', ['spot', 'option'])])).toBe(10_000);
+    expect(inventoryOf([desk('1000', ['option'])])).toBe(10_000);
+  });
+
+  it('is said when it is low, of this run, of the next one or of both', () => {
+    const start = 'The inventory limits on each future add up to';
+    expect(lowInventory(250_000, 250_000)).toBeNull();
+    expect(lowInventory(null, 250_000)).toBeNull();
+    expect(lowInventory(249_999, 249_999)).toBe(`${start} 249,999 lots. ${WHY}`);
+    expect(lowInventory(null, 12_000)).toBe(`${start} 12,000 lots from the next run. ${WHY}`);
+    expect(lowInventory(12_000, 562_000)).toBe(`${start} 12,000 lots in this run. ${WHY}`);
+    expect(lowInventory(562_000, 12_000)).toBe(`${start} 12,000 lots from the next run. ${WHY}`);
+    expect(lowInventory(12_000, 13_000)).toBe(
+      `${start} 12,000 lots in this run and 13,000 lots from the next. ${WHY}`,
+    );
+  });
+
+  it('counts a change of the form in both runs, and only of one that quotes the futures', () => {
+    const big = future(500_000);
+    const live = { over: false, changes: 1, actors: [], waiting: [] };
+    const at = roster([big], {
+      live,
+      running: { revision: '3', source: 'stored', actors: [big, future(7000)] },
+    });
+    expect(lowInventoryWith(at, big)).toBeNull();
+    // Lowered, or taken to another book: the run under way has another maker too.
+    for (const actor of [{ ...big.actor, limit: 1000 }, maker('spot')]) {
+      const n = actor.limit === 1000 ? 1000 : 0;
+      expect(lowInventoryWith(at, { ...big, actor })).toBe(
+        lowInventory(17_000 + n, 10_000 + n, 'With these settings, the'),
+      );
+    }
+    const few = roster([future(1000)]);
+    expect(lowInventoryWith(few, entry('', maker('spot')))).toBeNull();
+    expect(lowInventoryWith(few, { ...desk('1000'), id: '' })).toBe(
+      lowInventory(null, 111_000, 'With these settings, the'),
+    );
+  });
+
+  it('warns in the page and as it is typed, and does not stop the save', async () => {
+    const big = entry('mm-fut-2', { ...maker('future'), limit: 500_000 });
+    const all = [entry('mm-spot-2', maker('spot')), big, entry('retail-1', retail)];
+    const it = page(roster(all, { running: { revision: '3', source: 'stored', actors: all } }));
+    await screen.findByRole('button', { name: 'Add actor' });
+    expect(screen.queryByText(/inventory limits on each future/)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'mm-fut-2.f1' }));
+    const limit = screen.getByLabelText('Inventory limit');
+    await userEvent.clear(limit);
+    await userEvent.type(limit, '20000');
+    screen.getByText(
+      `With these settings, the inventory limits on each future add up to 30,000 lots from the next run. ${WHY}`,
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Save for next run' }));
+    await screen.findByText('mm-fut-2 saved.');
+    expect(it.sent[0]?.actors?.[1]?.actor.limit).toBe(20_000);
+    // The service's answer has the actors of the build in this run: 5,000 and the base.
+    screen.getByText(
+      `The inventory limits on each future add up to 15,000 lots in this run and 30,000 lots from the next. ${WHY}`,
+    );
   });
 });
 

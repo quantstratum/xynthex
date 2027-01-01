@@ -632,6 +632,57 @@ function bandConflict(c: Config, part: '' | 'linear.', out: Map<string, string>)
     );
 }
 
+/**
+ * The lots the market makers of a future may hold between them, at least: with
+ * less, who pushes its book has little against them, and the liquidations of
+ * others pay for it (ADR 0014 section 4.2).
+ */
+const LEAST_INVENTORY = 250_000;
+/** Those of the one each future always has (rfull.rs `agent_params`). */
+const BASE_INVENTORY = 10_000;
+/** The lots `c` may hold on each future, 0 if it quotes none. One of several
+    books has its limit in XYZ, and a lot of a future is 0.01 XYZ. */
+const futureLimit = (c: Config): number =>
+  c.type === 'maker' && c.book === 'future'
+    ? numberAt(c, 'limit')
+    : c.type === 'desk' && booksOf(c).includes('future')
+      ? (wholeNumber(shiftPoint(textAt(c, 'linear.limit'), 2).split('.')[0] ?? '') ?? 0)
+      : 0;
+/** The same of all the active market makers of `actors`: of any one future, as each quotes every one. */
+export const inventoryOf = (actors: readonly Entry[]): number =>
+  actors.reduce((n, e) => n + (e.enabled ? futureLimit(e.actor) : 0), BASE_INVENTORY);
+
+const WHY_LOW = `Under ${grouped(String(LEAST_INVENTORY))}, pushing the price of a future to liquidate others can pay.`;
+/**
+ * That the market makers of a future may hold too little, in the run under way
+ * (`null` without one) or in the next one; `null` if neither.
+ */
+export function lowInventory(now: number | null, next: number, start = 'The'): string | null {
+  const low = (n: number | null): n is number => n !== null && n < LEAST_INVENTORY;
+  if (!low(now) && !low(next)) return null;
+  const lots = (n: number) => `${grouped(String(n))} lots`;
+  const sums = !low(next)
+    ? `${lots(now ?? 0)} in this run`
+    : !low(now)
+      ? `${lots(next)} from the next run`
+      : now === next
+        ? lots(next)
+        : `${lots(now)} in this run and ${lots(next)} from the next`;
+  return `${start} inventory limits on each future add up to ${sums}. ${WHY_LOW}`;
+}
+/** The same once `e` is as typed, for the form of a market maker of the futures. */
+export function lowInventoryWith(roster: Roster, e: Entry): string | null {
+  const was = [...roster.actors, ...roster.running.actors].filter((a) => a.id === e.id);
+  if (![e, ...was].some((a) => futureLimit(a.actor) > 0)) return null;
+  const sum = (actors: readonly Entry[]) =>
+    inventoryOf([...actors.filter((a) => a.id !== e.id), e]);
+  return lowInventory(
+    takesChanges(roster) ? sum(roster.running.actors) : null,
+    sum(roster.actors),
+    'With these settings, the',
+  );
+}
+
 /** The rules between the fields of a market maker of several books (desks.rs). */
 function deskConflicts(c: Config, out: Map<string, string>): void {
   const books = booksOf(c);

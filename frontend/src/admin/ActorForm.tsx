@@ -11,6 +11,7 @@ import {
   freeNames,
   groupsOf,
   HEDGES,
+  lowInventoryWith,
   NEW_BOOKS,
   newDesk,
   onlyOptions,
@@ -250,6 +251,8 @@ export const ActorForm = memo(function ActorForm({
     : conflictsOf(roster, actor, isNew ? null : of.id, copiesToAdd);
 
   const live = takesChanges(roster) && !off;
+  // It blocks nothing. Of one that is off there is nothing to add up.
+  const low = off ? null : lowInventoryWith(roster, { ...of, id: isNew ? '' : of.id, actor });
   const runs = roster.running.actors.some((e) => e.id === of.id && e.enabled);
   const save = async (now: boolean) => {
     if (busy || !(edited || (now && pending))) return;
@@ -432,6 +435,7 @@ export const ActorForm = memo(function ActorForm({
           activity.
         </p>
       )}
+      {low !== null && <p className={`${ui.notice} ${styles.flat}`}>{low}</p>}
       {failed !== null && (
         <p role="alert" className={`${ui.notice} ${ui.noticeError} ${styles.flat}`}>
           {`Not saved. ${failed}`}

@@ -13,8 +13,10 @@ import {
   differences,
   freeNames,
   GONE,
+  inventoryOf,
   isMoving,
   linesOf,
+  lowInventory,
   newDesk,
   problemText,
   readRoster,
@@ -537,6 +539,14 @@ function Body({
   /** What is left of the one to close at once, while this run can close it. */
   const closing = open?.kind === 'close' && takes ? standingOf(roster, open.id) : null;
   const rest = closing?.state === 'closing' ? closing : null;
+  /** What the market makers may hold: of this run, its changes included, and of the next one. */
+  const low =
+    roster === null
+      ? null
+      : lowInventory(
+          stale || over ? null : inventoryOf(roster.running.actors),
+          inventoryOf(roster.problem === null ? roster.actors : roster.factory),
+        );
   const pickable = [...new Set(shown.flatMap((a) => (a.entry === null ? [] : [a.entry.id])))];
   const allPicked = pickable.length > 0 && pickable.every((id) => picked.has(id));
 
@@ -603,6 +613,7 @@ function Body({
           </span>
         </p>
       )}
+      {low !== null && <p className={`${ui.notice} ${styles.flat}`}>{low}</p>}
       {over && live.reading !== null && <BetweenRuns of={live.reading} figures />}
       <div className={styles.split}>
         <section className={styles.panel} aria-label="Actors">

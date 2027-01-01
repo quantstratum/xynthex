@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- The admin panel warns, in Actors and in the form of a market maker, when the inventory limits of the active market
+  makers of a future add up to less than 250,000 lots, in this run or in the next one.
+
 ### Fixed
 
 - After "Best ask" or "Best bid" by keyboard, the order book stays at the best price as better ones come. The focus stays
