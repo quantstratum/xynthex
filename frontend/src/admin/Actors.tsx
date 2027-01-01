@@ -1366,7 +1366,7 @@ function LineDrawer({
           <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
             {standing.atOnce
               ? `Closing with market orders. ${leftText(standing)}`
-              : `Closing. ${leftText(standing)} A part goes to the market every 12 s, less often while the book takes none.`}
+              : `Closing. ${leftText(standing)} A part goes to the market every 12 s, or later when the book has too little for all that close.`}
           </p>
           {takes && !standing.atOnce && (
             <div className={ui.dialogActions}>

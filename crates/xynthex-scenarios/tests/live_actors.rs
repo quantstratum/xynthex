@@ -638,6 +638,11 @@ fn closing_stays_within_the_limit_of_orders() {
     };
     let only = all.clone();
     all.push("mm-options-2");
+    // For a while, others trade so much that the limit, not the books, is
+    // what holds the closing back.
+    let busy: Vec<String> = (1..=30).map(|n| format!("busy-{n}")).collect();
+    let busy: Vec<&str> = busy.iter().map(String::as_str).collect();
+    let tight = RefCell::new(0);
     let script: Script<'_> = vec![
         (
             2,
@@ -646,7 +651,7 @@ fn closing_stays_within_the_limit_of_orders() {
                     for id in &only {
                         let t = &mut at(a, id)["actor"];
                         t["meanGapNs"] = json!(100_000_000);
-                        (t["minLots"], t["maxLots"]) = (json!(1), json!(1));
+                        (t["minLots"], t["maxLots"]) = (json!(2), json!(4));
                         (t["spot"], t["option"]) = (json!(1), json!(10));
                         (t["future"], t["perpetual"]) = (json!(0), json!(0));
                     }
@@ -667,6 +672,26 @@ fn closing_stays_within_the_limit_of_orders() {
             }),
         ),
         (
+            63,
+            Box::new(|s| {
+                let doc = now(s, &busy, |a| {
+                    let mut one = at(a, "retail-1").clone();
+                    one["enabled"] = json!(true);
+                    let t = &mut one["actor"];
+                    t["meanGapNs"] = json!(50_000_000);
+                    (t["minLots"], t["maxLots"]) = (json!(1), json!(1));
+                    (t["spot"], t["option"]) = (json!(1), json!(0));
+                    for id in &busy {
+                        (one["id"], one["name"]) = (json!(id), json!(id));
+                        a.as_array_mut().expect("a list").push(one.clone());
+                    }
+                });
+                assert_eq!(doc["live"]["waiting"], json!([]), "{}", doc["live"]);
+                let runs = doc["live"]["ordersPerSecond"].as_u64().expect("a number");
+                *tight.borrow_mut() = 7_300 - runs;
+            }),
+        ),
+        (
             66,
             Box::new(|s| {
                 *began.borrow_mut() = left(s);
@@ -677,19 +702,35 @@ fn closing_stays_within_the_limit_of_orders() {
                 }
             }),
         ),
+        (
+            78,
+            Box::new(|s| {
+                now(s, &busy, |a| {
+                    for id in &busy {
+                        at(a, id)["enabled"] = json!(false);
+                    }
+                });
+            }),
+        ),
     ];
-    let (ran, venue) = changed_with("limit", 105, None, script);
+    let (ran, venue) = changed_with("limit", 136, None, script);
     let (room, began) = (room.into_inner(), began.into_inner());
+    let tight = tight.into_inner();
     let closing: BTreeSet<u32> = all.iter().flat_map(|id| ran.agents(&venue, id)).collect();
     assert_eq!(closing.len(), all.len());
     let mut most = (0, 0);
-    for (_, (orders, requotes)) in ran.sent.range(64..) {
+    let mut held_back = 0;
+    for (second, (orders, requotes)) in ran.sent.range(64..) {
         let of = orders.iter().filter(|(a, _)| closing.contains(a));
         let closes: u64 = of.map(|(_, n)| n).sum();
         let every: u64 = orders.values().sum::<u64>() + requotes;
         most = (most.0.max(closes), most.1.max(every));
+        if *second < 78 {
+            held_back = held_back.max(closes);
+        }
     }
-    println!("most in a second: {most:?}, of {room} to close with");
+    println!("most in a second: {most:?}, of {room} to close with; {held_back} of {tight}");
+    assert_eq!(held_back, tight, "the limit is what holds it back");
     assert!(most.0 <= room, "{most:?}, {room}");
     assert!(most.1 <= 7_300, "{most:?}");
     let held: u64 = ran.sent[&67].0.values().sum();
@@ -701,7 +742,187 @@ fn closing_stays_within_the_limit_of_orders() {
     }
     let (from, to): (Decimal, Decimal) = (began.values().sum(), end.values().sum());
     println!("XYZ left: {from} to {to}");
-    assert!(to * Decimal::TWO < from, "{from} to {to}");
+    // They close in the same series, and what the books show is shared (P68).
+    assert!(to * Decimal::from(20) < from, "{from} to {to}");
+}
+
+/// Two traders short of the perpetual close at once in a book that others
+/// empty as fast as it fills (P68): that a look at it finds nobody does not
+/// put off the next one, and they close.
+#[test]
+fn closing_goes_on_in_a_book_that_empties() {
+    const BEGAN: u64 = 26;
+    let short = ["short-1", "short-2"];
+    let buyers: Vec<String> = (1..=6).map(|n| format!("buyer-{n}")).collect();
+    let buyers: Vec<&str> = buyers.iter().map(String::as_str).collect();
+    let makers: Vec<String> = (2..=7).map(|n| format!("mm-perp-{n}")).collect();
+    let all: Vec<&str> = short.iter().chain(&buyers).copied().collect();
+    let began = RefCell::new(Decimal::ZERO);
+    let left = |s: &RosterStore| -> Decimal {
+        let doc = s.show();
+        let rows = doc["live"]["actors"].as_array().expect("a list").clone();
+        let of = rows
+            .iter()
+            .filter(|a| short.iter().any(|id| a["id"] == *id));
+        let left = of.map(|a| a["left"].as_str().expect("XYZ").parse::<Decimal>());
+        left.map(|l| l.expect("decimal")).sum()
+    };
+    let mut script: Script<'_> = vec![
+        (
+            2,
+            Box::new(|s| {
+                let doc = now(s, &all, |a| {
+                    let mut one = at(a, "retail-1").clone();
+                    for id in &all {
+                        (one["id"], one["name"]) = (json!(id), json!(id));
+                        let buys = if short.contains(id) { 0 } else { 950 };
+                        let t = &mut one["actor"];
+                        t["meanGapNs"] = json!(if buys == 0 { 100_000_000 } else { 50_000_000 });
+                        (t["minLots"], t["maxLots"]) = (json!(5), json!(9));
+                        t["buyPerMille"] = json!(buys);
+                        (t["spot"], t["perpetual"]) = (json!(0), json!(1));
+                        (t["future"], t["option"]) = (json!(0), json!(0));
+                        a.as_array_mut().expect("a list").push(one.clone());
+                    }
+                });
+                assert_eq!(doc["live"]["waiting"], json!([]), "{}", doc["live"]);
+                let has = |id: &str| {
+                    let all = doc["actors"].as_array().expect("a list");
+                    all.iter().any(|a| a["id"] == id)
+                };
+                let off: Vec<&str> = makers.iter().map(String::as_str).collect();
+                let off: Vec<&str> = off.into_iter().filter(|id| has(id)).collect();
+                now(s, &off, |a| {
+                    for id in &off {
+                        at(a, id)["enabled"] = json!(false);
+                    }
+                });
+            }),
+        ),
+        (
+            BEGAN - 6,
+            Box::new(|s| {
+                now(s, &short, |a| {
+                    for id in &short {
+                        at(a, id)["enabled"] = json!(false);
+                    }
+                });
+            }),
+        ),
+        (
+            BEGAN,
+            Box::new(|s| {
+                *began.borrow_mut() = left(s);
+                let revision = s.show()["revision"].as_str().expect("one").parse();
+                let revision = revision.expect("a number");
+                for id in &short {
+                    s.close(revision, id).expect("it closes");
+                }
+            }),
+        ),
+    ];
+    for after in [10, 20, 30, 45, 60, 80] {
+        script.push((
+            BEGAN + after,
+            Box::new(move |s| println!("after {after} s: {} XYZ", left(s))),
+        ));
+    }
+    let (ran, venue) = changed_with("empties", BEGAN + 90, None, script);
+    let closing: BTreeSet<u32> = short.iter().flat_map(|id| ran.agents(&venue, id)).collect();
+    let orders = ran.sent.range(BEGAN..).map(|(_, (orders, _))| {
+        let of = orders.iter().filter(|(a, _)| closing.contains(a));
+        of.map(|(_, n)| n).sum::<u64>()
+    });
+    let orders: Vec<u64> = orders.collect();
+    let (from, to) = (began.into_inner(), left(&ran.store));
+    println!("XYZ left: {from} to {to}; orders by second: {orders:?}");
+    assert!(from > Decimal::from(300), "there is much to close: {from}");
+    // The buyers ask for about ten times what the book has.
+    assert!(to * Decimal::from(4) < from, "{from} to {to}");
+}
+
+/// What is left of the positions of many that close at once, by how long ago
+/// they were asked to (P68): run it in release.
+#[test]
+#[ignore = "a measurement: cargo test --release -- --ignored --nocapture closing_takes"]
+fn closing_takes() {
+    for at_once in [false, true] {
+        println!("{}", if at_once { "at once" } else { "in parts" });
+        takes(at_once);
+    }
+}
+
+fn takes(at_once: bool) {
+    let ids: Vec<String> = (1..=40)
+        .map(|n| format!("retail-{n}"))
+        .chain(["mm-options-2".to_owned()])
+        .collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let count = |s: &RosterStore, at: u64| {
+        let doc = s.show();
+        let of = doc["live"]["actors"].as_array().expect("a list").clone();
+        let of = of.iter().filter(|a| a["state"] == "closing");
+        let left = of.map(|a| a["left"].as_str().expect("XYZ").parse::<Decimal>());
+        let left: Vec<Decimal> = left.map(|l| l.expect("decimal")).collect();
+        let all: Decimal = left.iter().sum();
+        println!("after {at:3} s: {all} XYZ of {} actors", left.len());
+    };
+    let mut script: Script<'_> = vec![
+        (
+            2,
+            Box::new(|s| {
+                now(s, &ids[..40], |a| {
+                    for id in &ids[..40] {
+                        let t = &mut at(a, id)["actor"];
+                        t["meanGapNs"] = json!(250_000_000);
+                        (t["minLots"], t["maxLots"]) = (json!(2), json!(9));
+                        (t["spot"], t["option"]) = (json!(1), json!(9));
+                        (t["future"], t["perpetual"]) = (json!(0), json!(0));
+                    }
+                });
+            }),
+        ),
+        (
+            300,
+            Box::new(|s| {
+                now(s, &ids, |a| {
+                    for id in &ids {
+                        at(a, id)["enabled"] = json!(false);
+                    }
+                });
+            }),
+        ),
+        (
+            306,
+            Box::new(|s| {
+                count(s, 0);
+                let revision = s.show()["revision"].as_str().expect("one").parse();
+                let revision = revision.expect("a number");
+                for id in ids.iter().filter(|_| at_once) {
+                    s.close(revision, id).expect("it closes");
+                }
+            }),
+        ),
+    ];
+    for after in [10, 20, 30, 60, 90, 120, 180, 245] {
+        script.push((306 + after, Box::new(move |s| count(s, after))));
+    }
+    let (ran, venue) = changed_with("takes", 555, None, script);
+    let closing: BTreeSet<u32> = ids.iter().flat_map(|id| ran.agents(&venue, id)).collect();
+    let mut by: Vec<(u64, u64, u64)> = Vec::new();
+    for (second, (orders, requotes)) in ran.sent.range(304..) {
+        let of = orders.iter().filter(|(a, _)| closing.contains(a));
+        let all: u64 = orders.values().sum();
+        by.push((of.map(|(_, n)| n).sum(), all + requotes, *second));
+    }
+    println!(
+        "closing orders: {} in all, {:?} at most in a second; of everybody {:?}",
+        by.iter().map(|b| b.0).sum::<u64>(),
+        by.iter().max(),
+        by.iter().map(|b| b.1).max()
+    );
+    let first: Vec<u64> = by.iter().take(130).map(|b| b.0).collect();
+    println!("by second: {first:?}");
 }
 
 /// A change that the venue has no room for now waits, whatever the roster
