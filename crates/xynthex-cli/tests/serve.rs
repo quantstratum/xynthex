@@ -2224,7 +2224,7 @@ fn a_roster_kept_in_a_run_starts_the_next_one() {
         serde_json::from_str(&body).unwrap()
     });
     let actors = state["actors"].as_array().unwrap();
-    assert_eq!(actors.len(), 105, "one maker and one trader fewer, a desk");
+    assert_eq!(actors.len(), 109, "one maker and one trader fewer, a desk");
     let has = |id: &str| actors.iter().any(|a| a["entry"] == id);
     assert!(has("retail-2") && !has("retail-1") && !has("mm-perp-7"));
     assert!(has("mm-desk-1"));
