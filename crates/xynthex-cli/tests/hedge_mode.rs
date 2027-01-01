@@ -786,7 +786,9 @@ fn hedge_mode_over_rest_and_ws_and_across_runs() {
 /// equity falls to half its maintenance margin (the operator withdraws the
 /// rest) is liquidated over the wire: `liquidationStatus`, fills that name
 /// no leg and are the venue's, and `position` updates of the long leg only.
-/// The short leg is untouched, on the WebSocket and over REST.
+/// The short leg is untouched, on the WebSocket and over REST. A connection
+/// with the account view alone is told each `liquidationStatus` too, and the
+/// one with a session and the view hears it once (QA P74).
 #[test]
 fn a_liquidation_of_a_hedged_account_is_told_by_its_larger_leg() {
     let runs = runs_dir("liquidation");
@@ -810,6 +812,7 @@ fn a_liquidation_of_a_hedged_account_is_told_by_its_larger_leg() {
             held(r) == [(long.as_str(), "8"), (short.as_str(), "-2")]
         })
         .await;
+        let (mut viewer, _) = Ws::connect(addr).await;
         let (mut ws, _) = Ws::connect(addr).await;
         ws.send(json!({"type": "openSession", "id": 1, "cod": "off"}))
             .await;
@@ -877,6 +880,26 @@ fn a_liquidation_of_a_hedged_account_is_told_by_its_larger_leg() {
             "{moved:?}"
         );
         assert_eq!(moved.last().expect("the long")["lots"], left, "{moved:?}");
+        // The account view alone hears the same statuses, each once on both.
+        tokio::time::timeout(
+            BOUND,
+            viewer.until(|v| v["type"] == "liquidationStatus" && v["acctSeq"] == ended["acctSeq"]),
+        )
+        .await
+        .expect("the viewer's end in time");
+        let statuses = |seen: &[Value]| -> Vec<Value> {
+            seen.iter()
+                .filter(|v| v["type"] == "liquidationStatus")
+                .cloned()
+                .collect()
+        };
+        let told = statuses(&viewer.seen);
+        assert!(told.len() >= 2, "a start and an end: {told:?}");
+        assert_eq!(statuses(&ws.seen), told);
+        assert!(
+            viewer.seen.iter().all(|v| v["type"] != "fill"),
+            "a fill is a report of a session"
+        );
 
         // The same over REST, with the smaller leg as it was.
         let after = rows(addr, |r| held(r).first() == Some(&(long.as_str(), &left))).await;
