@@ -345,10 +345,14 @@ interface Fitted {
   readonly gutter: number;
 }
 
-/** The level the keyboard is on: its side and price, and whether its pane shows it. */
+/**
+ * The level the keyboard went to: its side and price, the one the focus is
+ * on (the nearest, while that one is not there), and whether its pane shows it.
+ */
 interface Watched {
   readonly side: Side;
   readonly price: Ticks;
+  on: Ticks;
   seen: boolean;
 }
 
@@ -496,7 +500,7 @@ class Place {
     if (rank === 0) this.held = null;
     else if (level !== undefined) this.held = { price: level.price, past: top - rank * this.row };
     if (watched?.side === this.side) {
-      const i = this.rows.findIndex((r) => r.level.price === watched.price);
+      const i = this.rows.findIndex((r) => r.level.price === watched.on);
       const y = (this.start + i) * this.row;
       watched.seen = i >= 0 && y >= top - 1 && y + this.row <= top + this.shown * this.row + 1;
     }
@@ -588,8 +592,21 @@ class Places {
     const price = ticksFromText(text);
     this.watched =
       this.keys && price !== null && (side === 'ask' || side === 'bid')
-        ? { side, price, seen }
+        ? { side, price, on: price, seen }
         : null;
+  }
+
+  /** The level watched, as `data-level` names it. */
+  get wanted(): string | null {
+    const w = this.watched;
+    return w === null ? null : `${w.side} ${w.price.toString()}`;
+  }
+
+  /** The focus is on `level` in place of the one watched, and back on that one once it is there. */
+  stand(watched: Watched | null, level: string): void {
+    this.watch(level);
+    const on = this.watched;
+    if (watched !== null && on?.side === watched.side) this.watched = { ...watched, on: on.price };
   }
 }
 
@@ -638,22 +655,28 @@ export function Ladder({
     if (had === null) return;
     const active = document.activeElement;
     const inside = active !== null && (sectionRef.current?.contains(active) ?? false);
-    // Only when the focus is still on that level (now clipped) or fell to
-    // the page because the level went; never taken back from elsewhere.
-    if (!(inside || active === null || active === document.body)) return;
-    if (inside && picks.some((b) => b === active && b.dataset.level === had)) return;
-    const next = nearestShown(picks, had);
-    if (next === null) return;
-    currentRef.current = next.dataset.level ?? null;
-    focusedRef.current = currentRef.current;
-    rove(asksPaneRef.current, bidsPaneRef.current, currentRef.current);
-    // One the user scrolled away from stays so.
-    const seen = places.watched?.seen ?? true;
+    // Only when the focus is still on a level or fell to the page because
+    // the level went; never taken back from elsewhere, the heads and the
+    // buttons of the ladder among them.
+    const on = inside ? (active as HTMLElement).dataset.level : undefined;
+    if (inside ? on === undefined : active !== null && active !== document.body) return;
+    // The level the keyboard went to, back once it is there again; so the
+    // focus does not wander from one neighbour to the next.
+    const want = places.wanted ?? had;
+    const next =
+      picks.find((b) => b.dataset.level === want) ??
+      (on === had ? picks.find((b) => b === active && places.wanted === null) : undefined) ??
+      nearestShown(picks, want);
+    const level = next?.dataset.level;
+    if (next === null || level === undefined || next === active) return;
+    currentRef.current = focusedRef.current = level;
+    rove(asksPaneRef.current, bidsPaneRef.current, level);
+    const watched = places.watched;
     // One the keys went to is in its pane by now, and comes into the window
     // too. One that stands for a level that went scrolls nothing.
     if (to !== null) next.focus({ preventScroll: true });
     else focusInPlace(next);
-    places.watch(currentRef.current, seen);
+    places.stand(watched, level);
   };
   // After every render (a level came or went) and when a pane resizes.
   useLayoutEffect(() => {
@@ -929,7 +952,14 @@ export function Ladder({
         >
           <div
             className={styles.sideRows}
-            style={{ paddingTop: px(above), paddingBottom: px(below) }}
+            // Its height is said, not added up from its rows: the browser may lay
+            // the side out as a row with the focus goes, before the room for it
+            // is there, and stop the scroll short at a height of that moment.
+            style={{
+              paddingTop: px(above),
+              paddingBottom: px(below),
+              height: fitted === null ? undefined : px(above + levels.length + below),
+            }}
           >
             {table}
           </div>
