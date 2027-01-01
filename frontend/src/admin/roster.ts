@@ -116,30 +116,53 @@ export const waitsOf = (roster: Roster | null, id: string | null): string | null
   return why === undefined ? null : sentence(why);
 };
 
-/** What became of a change of `now`: who has it, and who waits and why. */
-export function takenText(roster: Roster, now: readonly string[]): string {
+/**
+ * What became of a change of `now` over the roster `before`: who has it, who
+ * was not running, and who waits and why.
+ */
+export function takenText(roster: Roster, now: readonly string[], before: Roster): string {
   const waiting = roster.live?.waiting.filter((w) => now.includes(w.id)) ?? [];
-  const names = now
-    .filter((id) => !waiting.some((w) => w.id === id))
-    .map(
-      (id) =>
-        [...roster.actors, ...roster.running.actors].find((e) => e.id === id)?.name ??
-        standingOf(roster, id)?.name ??
-        id,
-    );
+  const done = now.filter((id) => !waiting.some((w) => w.id === id));
+  // One removed has its name in the roster before only.
+  const all = [
+    ...roster.actors,
+    ...roster.running.actors,
+    ...before.actors,
+    ...before.running.actors,
+  ];
+  const named = (ids: readonly string[]) =>
+    ids.length > NAMED
+      ? `${String(ids.length)} actors`
+      : ids
+          .map((id) => all.find((e) => e.id === id)?.name ?? standingOf(roster, id)?.name ?? id)
+          .join(', ');
+  const runs = (id: string) =>
+    [before, roster].some((r) => r.running.actors.some((e) => e.id === id && e.enabled));
+  const saved = (id: string) => roster.actors.some((e) => e.id === id);
+  const idle = done.filter((id) => !runs(id));
   return [
-    ...(names.length === 0
-      ? []
-      : [
-          `${names.length > NAMED ? `${String(names.length)} actors` : names.join(', ')}: changed in this run, and saved for the next ones.`,
-        ]),
-    ...waiting
-      .slice(0, NAMED)
-      .map((w) => `${w.name ?? w.id} waits for the next run. ${sentence(w.reason)}`),
-    ...(waiting.length > NAMED
-      ? [`${String(waiting.length - NAMED)} more wait for the next run.`]
-      : []),
-  ].join(' ');
+    [done.filter(runs), () => 'changed in this run, and saved for the next ones.'] as const,
+    [
+      idle.filter(saved),
+      (one: boolean) =>
+        `saved for the next runs. ${one ? 'It is' : 'They are'} not running in this one.`,
+    ] as const,
+    [
+      idle.filter((id) => !saved(id)),
+      (one: boolean) => `removed. ${one ? 'It was' : 'They were'} not running in this run.`,
+    ] as const,
+  ]
+    .filter(([ids]) => ids.length > 0)
+    .map(([ids, what]) => `${named(ids)}: ${what(ids.length === 1)}`)
+    .concat(
+      waiting
+        .slice(0, NAMED)
+        .map((w) => `${w.name ?? w.id} waits for the next run. ${sentence(w.reason)}`),
+      waiting.length > NAMED
+        ? [`${String(waiting.length - NAMED)} more wait for the next run.`]
+        : [],
+    )
+    .join(' ');
 }
 /** The ids of those that are not in this run as they are in `actors`. */
 export const unlike = (roster: Roster, actors: readonly Entry[]): readonly string[] => {

@@ -531,7 +531,27 @@ html:has(.chosen) {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: start;
-  gap: 12px 8px;
+  column-gap: 8px;
+}
+/* A long label goes on in a second line, not over the next one. The two fields
+   of a row share its lines (label, box, hint, error): their boxes stay level. */
+.fields > div {
+  display: grid;
+  grid-row: span 4;
+  grid-template-rows: subgrid;
+  row-gap: 0;
+}
+.fields > div:nth-child(n + 3) {
+  margin-top: 12px;
+}
+.fields > div > * + * {
+  margin-top: 4px;
+}
+.fields label {
+  align-self: end;
+}
+.fields label > :first-child {
+  white-space: normal;
 }
 .checks {
   display: flex;

@@ -65,6 +65,12 @@ import styles from './Admin.module.css';
 
 const PANEL = 'actors-panel';
 
+/**
+ * How long a roster is used before it is read again: another administrator may
+ * have changed it. Every second reading of the state, as its body is larger.
+ */
+const ROSTER_MS = 3_000;
+
 /** The bar of the selection opens over the window's foot: what has the focus comes out from under it. */
 const clearOf = (bar: HTMLElement | null) => {
   const at = document.activeElement;
@@ -217,8 +223,13 @@ function Body({
       readRoster().then(
         (of) => {
           // One saved in the meantime is newer.
+          // The same one is kept as it is: the form is not drawn again.
           setKept((was) =>
-            was?.runId === runId && byValue(was.of.revision, of.revision) < 0 ? was : { runId, of },
+            was?.runId === runId &&
+            (byValue(was.of.revision, of.revision) < 0 ||
+              JSON.stringify(was.of) === JSON.stringify(of))
+              ? was
+              : { runId, of },
           );
           setFailed(null);
           const gone = goneOf(latest.current, of);
@@ -235,10 +246,14 @@ function Body({
       ),
     [onError, onDrafts, runId],
   );
-  // Again with each reading, until it answers, and while an actor closes.
+  // Again with each reading until it answers and while an actor closes, and
+  // every few seconds otherwise. Readings stop while the page is hidden.
   const moving = isMoving(kept?.of ?? null);
+  const readAt = useRef(at);
   useEffect(() => {
-    if ((stale || moving) && !over) void load();
+    if (over || !(stale || moving || at - readAt.current >= ROSTER_MS)) return;
+    readAt.current = at;
+    void load();
   }, [load, stale, moving, over, at]);
   // The button that did it may be gone, and the focus with it.
   useEffect(() => {
@@ -356,7 +371,7 @@ function Body({
       setOpen(null);
       const fixed = roster.problem !== null && actors !== null;
       setNotice({
-        text: `${now.length === 0 ? said : takenText(after, now)}${fixed ? ' The next run starts with the saved actors.' : ''}`,
+        text: `${now.length === 0 ? said : takenText(after, now, roster)}${fixed ? ' The next run starts with the saved actors.' : ''}`,
         error: false,
       });
     },
