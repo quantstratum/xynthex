@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.124] - 2027-01-02
+
 ### Added
 
 - The web app says when auto-deleveraging (ADL) closes a position of yours, on every screen and until you dismiss it: the
