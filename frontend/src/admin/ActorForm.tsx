@@ -37,6 +37,8 @@ import styles from './Admin.module.css';
 /** What a name may be (roster.rs `named`). */
 const NAME = /^[A-Za-z0-9._-]{1,40}$/;
 const MOST = 20;
+/** The inventory limits on a future: of a maker of one book, and of one of several. */
+const LIMITS = ['limit', 'linear.limit'];
 
 function Select({
   label,
@@ -116,6 +118,36 @@ function Checks({
         </span>
       )}
     </fieldset>
+  );
+}
+
+/** How long the typing has to rest before the notice is read out. */
+const REST_MS = 1_000;
+/**
+ * The notice of a low inventory. On screen it follows each key; a screen
+ * reader hears it once the typing rests, and only when it changed.
+ */
+function LowNotice({ text }: { text: string | null }) {
+  const [told, setTold] = useState<string | null>(null);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setTold(text);
+    }, REST_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [text]);
+  return (
+    <>
+      {text !== null && (
+        <p aria-hidden="true" className={`${ui.notice} ${styles.flat}`}>
+          {text}
+        </p>
+      )}
+      <span role="status" className={ui.srOnly}>
+        {told}
+      </span>
+    </>
   );
 }
 
@@ -251,8 +283,13 @@ export const ActorForm = memo(function ActorForm({
     : conflictsOf(roster, actor, isNew ? null : of.id, copiesToAdd);
 
   const live = takesChanges(roster) && !off;
-  // It blocks nothing. Of one that is off there is nothing to add up.
-  const low = off ? null : lowInventoryWith(roster, { ...of, id: isNew ? '' : of.id, actor });
+  const errorOf = (r: (typeof read)[number]) =>
+    problemOf(r) ?? (checked ? (conflicts.get(r.f.key) ?? null) : null);
+  // It blocks nothing. Of one that is off there is nothing to add up, nor of
+  // a limit that is wrong.
+  const badLimit = read.some((r) => LIMITS.includes(r.f.key) && errorOf(r) !== null);
+  const low =
+    off || badLimit ? null : lowInventoryWith(roster, { ...of, id: isNew ? '' : of.id, actor });
   const runs = roster.running.actors.some((e) => e.id === of.id && e.enabled);
   const save = async (now: boolean) => {
     if (busy || !(edited || (now && pending))) return;
@@ -412,7 +449,7 @@ export const ActorForm = memo(function ActorForm({
                   hint={r.f.hint}
                   was={!isNew && r.parsed !== null ? withUnit(shownOf(of.actor, r.f), r.f) : null}
                   value={r.text}
-                  error={problemOf(r) ?? (checked ? (conflicts.get(r.f.key) ?? null) : null)}
+                  error={errorOf(r)}
                   onValue={(v) => {
                     setTyped((t) => new Map(t).set(r.f.key, v));
                   }}
@@ -435,7 +472,7 @@ export const ActorForm = memo(function ActorForm({
           activity.
         </p>
       )}
-      {low !== null && <p className={`${ui.notice} ${styles.flat}`}>{low}</p>}
+      <LowNotice text={low} />
       {failed !== null && (
         <p role="alert" className={`${ui.notice} ${ui.noticeError} ${styles.flat}`}>
           {`Not saved. ${failed}`}

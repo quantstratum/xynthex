@@ -8,6 +8,7 @@ import { Dialog } from './parts';
 import {
   actorsOf,
   bookOf,
+  changedInventory,
   closeNow,
   cutBy,
   differences,
@@ -167,6 +168,13 @@ const without = (drafts: Drafts, gone: readonly (readonly [string, unknown])[]):
 const namesOf = (gone: ReturnType<typeof goneOf>) =>
   [...new Set(gone.map(([, d]) => d.like?.from ?? d.name))].join(', ');
 
+/** The notice of what the makers of the futures may hold, in this run too when `running`. */
+const lowOf = (of: Roster, running: boolean) =>
+  lowInventory(
+    running ? inventoryOf(of.running.actors) : null,
+    inventoryOf(of.problem === null ? of.actors : of.factory),
+  );
+
 function Body({
   live,
   venue,
@@ -203,7 +211,12 @@ function Body({
   // The roster and the run it was read in: another run has another.
   const [kept, setKept] = useState<{ readonly runId: string; readonly of: Roster } | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
+  const [notice, setNotice] = useState<{
+    readonly text: string;
+    readonly error: boolean;
+    /** It warns: it comes into view, wherever the focus goes. */
+    readonly warns?: boolean;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const said = useRef<HTMLParagraphElement>(null);
   /** The button that opened the dialog, or the form of a new actor, on screen. */
@@ -261,7 +274,10 @@ function Body({
   }, [load, stale, moving, over, at]);
   // The button that did it may be gone, and the focus with it.
   useEffect(() => {
-    if (notice !== null && document.activeElement === document.body) said.current?.focus();
+    if (notice === null) return;
+    if (document.activeElement === document.body) said.current?.focus();
+    // A drawer gives the focus back to its row, which may be far below.
+    else if (notice.warns === true) said.current?.scrollIntoView({ block: 'nearest' });
   }, [notice]);
 
   const roster = kept?.of ?? null;
@@ -374,12 +390,19 @@ function Body({
       setPicked(new Set());
       setOpen(null);
       const fixed = roster.problem !== null && actors !== null;
+      // The page's own notice is out of view, and not read out.
+      const low = changedInventory(roster, after) ? lowOf(after, !over) : null;
       setNotice({
-        text: `${now.length === 0 ? said : takenText(after, now, roster)}${fixed ? ' The next run starts with the saved actors.' : ''}`,
+        text: [
+          now.length === 0 ? said : takenText(after, now, roster),
+          ...(fixed ? ['The next run starts with the saved actors.'] : []),
+          ...(low === null ? [] : [low]),
+        ].join(' '),
         error: false,
+        warns: low !== null,
       });
     },
-    [roster, runId, editing, onDrafts, rebase],
+    [roster, runId, over, editing, onDrafts, rebase],
   );
   /** What was typed of an actor: over the roster it was typed over only. */
   const saveDraft = useCallback(
@@ -540,13 +563,7 @@ function Body({
   const closing = open?.kind === 'close' && takes ? standingOf(roster, open.id) : null;
   const rest = closing?.state === 'closing' ? closing : null;
   /** What the market makers may hold: of this run, its changes included, and of the next one. */
-  const low =
-    roster === null
-      ? null
-      : lowInventory(
-          stale || over ? null : inventoryOf(roster.running.actors),
-          inventoryOf(roster.problem === null ? roster.actors : roster.factory),
-        );
+  const low = roster === null ? null : lowOf(roster, !stale && !over);
   const pickable = [...new Set(shown.flatMap((a) => (a.entry === null ? [] : [a.entry.id])))];
   const allPicked = pickable.length > 0 && pickable.every((id) => picked.has(id));
 
