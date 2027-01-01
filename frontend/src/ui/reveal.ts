@@ -60,11 +60,27 @@ function clipped(el: HTMLElement): boolean {
   return false;
 }
 
+let quiet = false;
+
+/**
+ * Focus `el` and scroll nothing. `preventScroll` alone stops the browser's
+ * own scroll, not the one above: a focus the app moves is `:focus-visible`
+ * too when the last one was.
+ */
+export function focusInPlace(el: HTMLElement): void {
+  quiet = true;
+  try {
+    el.focus({ preventScroll: true });
+  } finally {
+    quiet = false;
+  }
+}
+
 /** Install once for the document: every table focus goes through it. */
 export function installReveal(doc: Document): () => void {
   const on = (e: FocusEvent) => {
-    // Keyboard focus only: a click, or the app's own focus({ preventScroll }),
-    // is not scrolled.
+    // Keyboard focus only: a click is not scrolled, nor `focusInPlace`.
+    if (quiet) return;
     if (e.target instanceof HTMLElement && keyboardFocus(e.target)) revealFocused(e.target);
   };
   doc.addEventListener('focusin', on);

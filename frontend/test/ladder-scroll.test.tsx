@@ -7,7 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 
 import { MarketClient } from '../src/client/market';
-import { Ladder, OVERSCAN, OVERSCAN_AT_BEST } from '../src/ui/Ladder';
+import { Ladder, OVERSCAN, OVERSCAN_AT_BEST, SCROLL_REST_MS } from '../src/ui/Ladder';
+import { CLICK_WAIT_MS } from '../src/ui/press';
+import { installReveal } from '../src/ui/reveal';
 import { definition, FakeNet, FakeTimers, released } from './fake';
 
 /** An observer that reports each box once as it starts. */
@@ -133,6 +135,476 @@ const show = (b: ReturnType<typeof book>, props: object = {}) =>
       {...props}
     />,
   );
+
+/** A scroll that came to rest there. */
+const rest = (side: 'asks' | 'bids', levels: number) => {
+  scroll(side, levels);
+  fireEvent(scroller(side), new Event('scrollend'));
+};
+/** The ticks of the levels a pane shows at its scroll, from the best one. */
+const inView = (side: 'asks' | 'bids') => {
+  const pane = scroller(side);
+  const room = pane.firstElementChild as HTMLElement;
+  const rows = side === 'asks' ? drawn(side).reverse() : drawn(side);
+  const nearer = side === 'asks' ? room.style.paddingBottom : room.style.paddingTop;
+  const start = [...Array(DEEP).keys()].findIndex((n) => nearer === `${String(20 * n)}px`);
+  const from = Math.abs(pane.scrollTop) / 20 - start;
+  return rows.slice(from, from + SHOWN);
+};
+const prices = (from: number, by: number) =>
+  Array.from({ length: SHOWN }, (_, k) => String(from + by * k));
+const focused = () => (document.activeElement as HTMLElement).dataset.level;
+const key = (name: string) => {
+  fireEvent.keyDown(document.activeElement as HTMLElement, { key: name });
+};
+
+describe('the place of a scrolled side', () => {
+  it('is held by price: the rows stay as levels come and go nearer the best', () => {
+    const b = book();
+    show(b);
+    rest('bids', 100);
+    rest('asks', 100);
+    expect(inView('bids')).toEqual(prices(2899, -1));
+    expect(inView('asks')).toEqual(prices(3101, 1));
+    for (const p of [3000, 2998, 2997, 2950]) b.delta('bid', p, p === 3000 ? 50 : 0);
+    expect(scroller('bids').scrollTop).toBe(20 * 98);
+    expect(inView('bids')).toEqual(prices(2899, -1));
+    for (let p = 3001; p <= 3030; p++) b.delta('ask', p, 0);
+    // The asks scroll up from their foot: below zero.
+    expect(scroller('asks').scrollTop).toBe(-20 * 70);
+    expect(inView('asks')).toEqual(prices(3101, 1));
+  });
+
+  it('leaves the other rows where they are when its own level goes, and when it is back', () => {
+    const b = book();
+    show(b);
+    rest('bids', 100);
+    b.delta('bid', 2899, 0);
+    expect(inView('bids')).toEqual(['2900', '2898', '2897', '2896', '2895']);
+    b.delta('bid', 2950, 0);
+    expect(inView('bids')).toEqual(['2900', '2898', '2897', '2896', '2895']);
+    b.delta('bid', 2899, 70);
+    expect(inView('bids')).toEqual(prices(2899, -1));
+  });
+
+  it('follows the best price at the best level', () => {
+    const b = book();
+    show(b);
+    b.delta('bid', 3000, 50);
+    expect(scroller('bids').scrollTop).toBe(0);
+    expect(inView('bids')).toEqual(prices(3000, -1));
+    // Scrolled and reached by the market: it follows the best again.
+    rest('asks', 2);
+    for (const p of [3001, 3002, 3003]) b.delta('ask', p, 0);
+    expect(scroller('asks').scrollTop).toBe(-0);
+    b.delta('ask', 3001, 50);
+    expect(inView('asks')[0]).toBe('3001');
+    expect(screen.queryByRole('button', { name: 'Best ask' })).toBeNull();
+  });
+
+  it('comes back to its level after a book too short for it', () => {
+    const b = book(20);
+    show(b);
+    rest('bids', 12);
+    expect(inView('bids')).toEqual(prices(2987, -1));
+    for (let p = 2980; p < 2986; p++) b.delta('bid', p, 0);
+    expect(inView('bids')).toEqual(prices(2990, -1));
+    // The browser tells of the write, or of its own stop: neither is the user's.
+    fireEvent.scroll(scroller('bids'));
+    for (let p = 2980; p < 2986; p++) b.delta('bid', p, 100);
+    expect(inView('bids')).toEqual(prices(2987, -1));
+  });
+
+  it('is held by the grouped price', () => {
+    const b = book();
+    show(b, { group: 5n });
+    rest('bids', 10);
+    expect(inView('bids')).toEqual(prices(2945, -5));
+    for (let p = 2999; p >= 2990; p--) b.delta('bid', p, 0);
+    expect(scroller('bids').scrollTop).toBe(20 * 8);
+    expect(inView('bids')).toEqual(prices(2945, -5));
+  });
+
+  it('is not written while the user scrolls, and is where the scroll comes to rest', () => {
+    const b = book();
+    show(b);
+    scroll('bids', 100);
+    b.delta('bid', 3000, 50);
+    expect(scroller('bids').scrollTop).toBe(2000);
+    fireEvent(scroller('bids'), new Event('scrollend'));
+    expect(inView('bids')).toEqual(prices(2900, -1));
+    b.delta('bid', 3000, 0);
+    expect(inView('bids')).toEqual(prices(2900, -1));
+    // A finger that holds the side still is a scroll too, however long.
+    let t = 0;
+    cleanup();
+    show(b, { now: () => t });
+    fireEvent.touchStart(scroller('bids'));
+    scroll('bids', 100);
+    t = 5_000;
+    b.delta('bid', 3000, 50);
+    expect(scroller('bids').scrollTop).toBe(2000);
+    fireEvent.touchEnd(scroller('bids'));
+    b.delta('bid', 3000, 0);
+    expect(scroller('bids').scrollTop).toBe(20 * 99);
+  });
+
+  it('is not written as a wheel, a key or a finger begins to scroll', () => {
+    const b = book();
+    let t = 0;
+    show(b, { now: () => t, onPick: undefined });
+    const at = scroller('bids');
+    const begins = [
+      () => fireEvent.wheel(at),
+      () => fireEvent.keyDown(at, { key: 'PageDown' }),
+      () => fireEvent.touchMove(at),
+    ];
+    for (const begin of begins) {
+      scroll('bids', 100);
+      fireEvent(at, new Event('scrollend'));
+      begin();
+      // The end of a write of its own, late.
+      fireEvent(at, new Event('scrollend'));
+      b.delta('bid', 3000, 50);
+      expect(at.scrollTop).toBe(2000);
+      t += SCROLL_REST_MS;
+      b.delta('bid', 3000, 0);
+      expect(at.scrollTop).toBe(20 * 99);
+      t += SCROLL_REST_MS;
+    }
+  });
+
+  it('takes a scroll whose event is still to come, and does not undo it', () => {
+    const b = book();
+    show(b);
+    rest('bids', 100);
+    scroller('bids').scrollTop = 20 * 150;
+    b.delta('bid', 3000, 50);
+    expect(scroller('bids').scrollTop).toBe(20 * 150);
+    expect(inView('bids')).toHaveLength(SHOWN);
+  });
+
+  it('writes the scroll once a move, and not at all while no level changes rank', () => {
+    const b = book();
+    show(b);
+    rest('bids', 100);
+    const pane = scroller('bids');
+    let top = pane.scrollTop;
+    let writes = 0;
+    Object.defineProperty(pane, 'scrollTop', {
+      configurable: true,
+      get: () => top,
+      set: (to: number) => {
+        writes += 1;
+        top = to;
+      },
+    });
+    b.delta('bid', 2899, 70);
+    b.delta('bid', 2800, 0);
+    expect(writes).toBe(0);
+    b.delta('bid', 3000, 50);
+    fireEvent.scroll(pane);
+    fireEvent(pane, new Event('scrollend'));
+    b.delta('bid', 2999, 70);
+    expect(writes).toBe(1);
+  });
+});
+
+describe('the level with the keyboard focus', () => {
+  const focus = (name: RegExp) => {
+    act(() => {
+      screen.getByRole('button', { name }).focus();
+    });
+  };
+
+  it('stays in view as the best price moves away from it', () => {
+    const b = book();
+    show(b);
+    focus(/^bid 1,499\.50:/);
+    for (let p = 3000; p < 3000 + SHOWN - 1; p++) b.delta('bid', p, 50);
+    expect(scroller('bids').scrollTop).toBe(0);
+    for (let p = 3000 + SHOWN - 1; p < 3020; p++) b.delta('bid', p, 50);
+    expect(focused()).toBe('bid 2999');
+    expect(inView('bids')).toContain('2999');
+    // Levels that come between the first one shown and it.
+    for (const p of [3001, 3002, 3003]) b.delta('bid', p, 0);
+    for (const p of [3001, 3002, 3003]) b.delta('bid', p, 50);
+    expect(inView('bids')).toContain('2999');
+    for (let p = 2999; p > 2990; p--) b.delta('bid', p, 0);
+    expect(inView('bids')).toContain(focused()?.split(' ')[1]);
+  });
+
+  it('stays in view right after Home and End, and after the arrows', () => {
+    const b = book();
+    show(b);
+    focus(/^bid 1,499\.50:/);
+    key('End');
+    expect(scroller('bids').scrollTop).toBe(20 * (DEEP - SHOWN));
+    for (let p = 2753; p < 2760; p++) b.delta('bid', p, 0);
+    b.delta('bid', 3000, 50);
+    expect(focused()).toBe('bid 2750');
+    expect(inView('bids')).toContain('2750');
+    b.delta('bid', 2750, 0);
+    expect(inView('bids')).toContain(focused()?.split(' ')[1]);
+    key('Home');
+    b.delta('ask', 3000, 50);
+    expect(focused()).toBe('ask 3250');
+    expect(inView('asks')).toContain('3250');
+    for (let k = 0; k < 30; k++) {
+      key('ArrowDown');
+      expect(inView('asks')).toContain(focused()?.split(' ')[1]);
+    }
+    expect(focused()).toBe('ask 3220');
+  });
+
+  it('does not pull the side back when the user scrolls away from it', () => {
+    const b = book();
+    show(b);
+    focus(/^bid 1,499\.50:/);
+    rest('bids', 100);
+    b.delta('bid', 3000, 50);
+    expect(inView('bids')).toEqual(prices(2899, -1));
+  });
+
+  it('scrolls nothing as the focus passes to another level, and shows one the keys go to', () => {
+    const into = vi.fn();
+    Element.prototype.scrollIntoView = into;
+    // Every level is out of the window, so cut off.
+    vi.spyOn(HTMLButtonElement.prototype, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(0, -40, 50, 16),
+    );
+    const stop = installReveal(document);
+    try {
+      show(book());
+      focus(/^bid 1,499\.50:/);
+      into.mockClear();
+      for (const to of [40, 80, 120]) scroll('bids', to);
+      expect(focused()).not.toBe('bid 2999');
+      expect(focused()).toMatch(/^bid /);
+      expect(into).not.toHaveBeenCalled();
+      key('ArrowDown');
+      expect(into).toHaveBeenCalledTimes(1);
+      // And one that Tab comes to.
+      focus(/^ask 1,500\.50:/);
+      expect(into).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+    }
+  });
+
+  it('does not hold the side for a level a pointer picked', () => {
+    const b = book();
+    show(b);
+    const level = screen.getByRole('button', { name: /^bid 1,499\.50:/ });
+    fireEvent.pointerDown(level);
+    focus(/^bid 1,499\.50:/);
+    for (let p = 3000; p < 3020; p++) b.delta('bid', p, 50);
+    expect(scroller('bids').scrollTop).toBe(0);
+    expect(inView('bids')[0]).toBe('3019');
+  });
+
+  it('goes to the best level with its button', () => {
+    show(book());
+    rest('bids', 100);
+    const back = screen.getByRole('button', { name: 'Best bid' });
+    act(() => {
+      back.focus();
+    });
+    fireEvent.click(back);
+    expect(focused()).toBe('bid 2999');
+  });
+});
+
+describe('a press on a level', () => {
+  const onPick = vi.fn();
+  beforeEach(() => {
+    vi.useFakeTimers();
+    onPick.mockClear();
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      // The rows keep the height they are taken to have with no layout.
+      return this.tagName === 'TR' ? new DOMRect() : new DOMRect(0, 0, 300, 400);
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const at = (clientX = 20, clientY = 200, more: object = {}) => ({
+    pointerId: 1,
+    isPrimary: true,
+    button: 0,
+    pointerType: 'mouse',
+    clientX,
+    clientY,
+    ...more,
+  });
+  const best = () => screen.getByRole('button', { name: /^bid 1,499\.50:/ });
+  const wait = (ms: number) => {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  };
+  /** Released over whatever is there now: the browser sends its click there. */
+  const release = (on: Element, more: object = {}) => {
+    fireEvent.pointerUp(on, at(20, 200, more));
+    fireEvent.click(on, { detail: 1 });
+  };
+
+  it('takes the price there was, though the row is another by the release', () => {
+    const b = book();
+    show(b, { onPick });
+    fireEvent.pointerDown(best(), at());
+    b.delta('bid', 2999, 0);
+    b.delta('bid', 3000, 50);
+    expect(onPick).not.toHaveBeenCalled();
+    release(screen.getByRole('button', { name: /^bid 1,500\.00:/ }));
+    wait(1_000);
+    expect(onPick.mock.calls).toEqual([[2999n]]);
+  });
+
+  it('takes it with no click from the browser, by mouse at once and by finger a little later', () => {
+    const b = book();
+    show(b, { onPick });
+    fireEvent.pointerDown(best(), at());
+    b.delta('bid', 2999, 0);
+    fireEvent.pointerUp(scroller('bids'), at());
+    wait(0);
+    expect(onPick.mock.calls).toEqual([[2999n]]);
+    b.delta('bid', 2999, 100);
+    const finger = { pointerType: 'touch' };
+    const level = best();
+    fireEvent.pointerDown(level, at(20, 200, finger));
+    b.delta('bid', 2999, 0);
+    // A level that left the book tells only itself of the release.
+    fireEvent.pointerUp(level, at(20, 200, finger));
+    wait(CLICK_WAIT_MS - 1);
+    expect(onPick).toHaveBeenCalledTimes(1);
+    wait(1);
+    expect(onPick).toHaveBeenCalledTimes(2);
+  });
+
+  it('takes it once where the row stayed, and from the keyboard and a screen reader', () => {
+    show(book(), { onPick });
+    fireEvent.pointerDown(best(), at());
+    release(best());
+    wait(1_000);
+    expect(onPick.mock.calls).toEqual([[2999n]]);
+    // Enter, Space and most screen readers: a click with no pointer.
+    fireEvent.click(best(), { detail: 0 });
+    expect(onPick).toHaveBeenCalledTimes(2);
+  });
+
+  it('takes a click that no press of a pointer came before', () => {
+    show(book(), { onPick });
+    fireEvent.click(best(), { detail: 1 });
+    expect(onPick).toHaveBeenCalledTimes(1);
+  });
+
+  it('takes nothing where the pointer moved, scrolled, was taken away or is not the main button', () => {
+    const b = book();
+    show(b, { onPick });
+    const not: (() => void)[] = [
+      () => {
+        // Dragged to another row.
+        const other = screen.getByRole('button', { name: /^bid 1,498\.50:/ });
+        fireEvent.pointerUp(other, at(20, 245));
+        fireEvent.click(other, { detail: 1 });
+      },
+      () => {
+        fireEvent.pointerUp(document.body, at(-5, 200));
+      },
+      () => {
+        fireEvent.pointerCancel(best(), at());
+        fireEvent.pointerUp(best(), at());
+      },
+      () => {
+        fireEvent.wheel(best());
+        release(best());
+      },
+      () => {
+        // Slid, and scrolled meanwhile.
+        fireEvent.wheel(best());
+        fireEvent.pointerUp(best(), at(40, 200));
+        fireEvent.click(best(), { detail: 1 });
+      },
+      () => {
+        scroll('bids', 1);
+        fireEvent.pointerUp(best(), at());
+      },
+    ];
+    for (const end of not) {
+      fireEvent.pointerDown(best(), at(end === not[1] ? 2 : 20));
+      end();
+      wait(1_000);
+    }
+    fireEvent.pointerDown(best(), at(20, 200, { button: 2 }));
+    fireEvent.pointerUp(best(), at(20, 200, { button: 2 }));
+    wait(1_000);
+    expect(onPick).not.toHaveBeenCalled();
+  });
+
+  it.each(['mouse', 'touch'])('takes one that slid along its button, by %s', (pointerType) => {
+    const b = book();
+    show(b, { onPick });
+    const slide = (by: number, meanwhile: () => void) => {
+      const level = best();
+      fireEvent.pointerDown(level, at(20, 200, { pointerType }));
+      meanwhile();
+      const on = document.querySelector('button[data-level^="bid"]') as HTMLElement;
+      fireEvent.pointerUp(on, at(20 + by, 200, { pointerType }));
+      fireEvent.click(on, { detail: 1 });
+      wait(1_000);
+    };
+    for (const by of [11, 14, 30]) slide(by, () => undefined);
+    expect(onPick.mock.calls).toEqual([[2999n], [2999n], [2999n]]);
+    onPick.mockClear();
+    // The row is another by then: not the price pressed, and not taken.
+    slide(14, () => {
+      b.delta('bid', 3000, 50);
+    });
+    expect(onPick).not.toHaveBeenCalled();
+  });
+
+  it('takes nothing in another view than the one it began in', () => {
+    const b = book();
+    const view = (group: bigint) => (
+      <Ladder store={b.store} id={42} fit onPick={onPick} group={group} />
+    );
+    const { rerender } = render(view(1n));
+    fireEvent.pointerDown(best(), at());
+    rerender(view(5n));
+    fireEvent.pointerUp(scroller('bids'), at());
+    rerender(view(1n));
+    // Away and back: its level is there again.
+    fireEvent.pointerDown(best(), at());
+    rerender(view(5n));
+    rerender(view(1n));
+    fireEvent.pointerUp(best(), at(40, 200));
+    fireEvent.click(best(), { detail: 1 });
+    fireEvent.pointerDown(best(), at(20, 200, { pointerType: 'touch' }));
+    fireEvent.pointerUp(best(), at(20, 200, { pointerType: 'touch' }));
+    rerender(view(5n));
+    wait(1_000);
+    expect(onPick).not.toHaveBeenCalled();
+  });
+
+  it('ends the touch of a level that left the book, so the side is held again', () => {
+    const b = book();
+    let t = 0;
+    show(b, { now: () => t });
+    const level = best();
+    fireEvent.touchStart(level);
+    rest('bids', 100);
+    expect(level.isConnected).toBe(false);
+    fireEvent.touchEnd(level);
+    scroll('bids', 120);
+    t = 5_000;
+    b.delta('bid', 3000, 50);
+    expect(scroller('bids').scrollTop).toBe(20 * 121);
+  });
+});
 
 describe('the fitted ladder', () => {
   it('scrolls to the last of 250 levels a side and back, and draws only those in view', () => {

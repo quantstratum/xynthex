@@ -80,7 +80,9 @@ sections 4 and 8: no virtualisation). **New:** the library is
 `@tanstack/react-virtual`, with fixed row heights. A chain of one expiry
 (about 40 strikes) needs no window. A side of the order book has one of its
 own, by rank from the best level (`windowOf` in `Ladder.tsx`): the asks
-scroll from their foot up, which the library does not do. Tape and fill lists are
+scroll from their foot up, which the library does not do. A scrolled side is
+held by the price of the first level shown, not by its rank (`Place`), so its
+rows stay while levels come and go nearer the best. Tape and fill lists are
 bounded (FE-OCOB, "Performance notes").
 
 ### 4. Charting
