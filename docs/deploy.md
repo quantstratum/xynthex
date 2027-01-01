@@ -177,14 +177,16 @@ or a predicted funding rate, use:
 | Parameter | Presets | Default in economics.md |
 |---|---|---|
 | Half life `h` of the basis average, futures of `seconds` and `short` | 5 s | 5 min |
+| Furthest of that average from the forward, the same futures | 0.5% of the index | 5% |
+| Most it moves at one mark, the same futures | 0.01% of the index | no limit |
 | Half life `h` of the basis average, perpetual, and futures elsewhere | 60 s | 5 min |
 | `impact_qty` of the mark's impact prices | 1 lot | 10 lots |
 | `impact_qty` of the premium sample | 1 lot | 10 lots |
 | `mark.max_spread_bps`, the widest valid book | 300 bps | 100 bps |
 
 With saved actors in which no extra market maker of the futures has a weight of the
-fair price, the futures keep 60 s (ADR 0035 section 6). The clamps are the defaults: 5% of the index on a future, 3% on the
-perpetual. The mark is computed every second, and the premium is sampled
+fair price, the futures keep 60 s and the default clamp (ADR 0035 section 6). The other clamps are the defaults: 5% of the index on
+a future elsewhere, 3% on the perpetual. The mark is computed every second, and the premium is sampled
 every 60 s (every second in the `rm3` presets).
 
 Funding follows the simulated clock, not the run: the `seconds` and

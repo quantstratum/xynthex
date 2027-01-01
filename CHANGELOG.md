@@ -23,12 +23,13 @@ the project uses [Semantic Versioning](https://semver.org/).
   where 60 of 124 had fewer than 20, and the arbitrageurs together end positive in the four, and in twelve others. The
   median spread of a future goes from 2.1 to between 1.3 and 1.4 basis points. In exchange, a large order takes a book
   further from its mark, and a run writes 3 % more. The two calendar arbitrageurs are gone: they lost in every form
-  tried. The estimate of orders a second is 2,718. The venue has 1 to 6 % more inputs a second than before on average, and a
+  tried. The estimate of orders a second is 2,718. The venue has 1 to 8 % more inputs a second than before on average, and a
   quarter less in the worst bursts after a mark: the far makers rest their size in half the levels.
 - The mark of a future follows the middle of its book with a half life of 5 s, and not of 60 s, in the `seconds` and
   `short` presets (ADR 0035 section 6). The makers of those books now move them by several basis points after a large
-  order, and with the minute the mark was outside the best bid and ask for up to 84 % of a run; it is now there for 6 to
-  19 %. The perpetual, its funding and every other preset keep 60 s, and so does a deployment whose saved actors
+  order, and with the minute the mark was outside the best bid and ask for up to 84 % of a run; it is now there for 7 to
+  19 %. So that an account that empties a book does not take the mark with it, the mark goes no further than 0.5 % of the
+  index from the index with its carry, where it was 5 %, and no faster than one basis point a second. The perpetual, its funding and every other preset keep 60 s, and so does a deployment whose saved actors
   have no market maker of the futures with a weight of the fair price. Recorded in version 24 of the manifest; earlier
   runs replay as they ran.
 - A deployment with saved actors keeps them and every value of them until "Factory settings". The fee of its
@@ -42,6 +43,7 @@ the project uses [Semantic Versioning](https://semver.org/).
   resting quotes, unless the requote would leave it outside too. At the limit of a series it no longer moves its other
   side at every mark. It applies to saved actors too. A run with one writes version 24 of the manifest; one of
   version 21 or 22 replays as it ran.
+
 ## [1.2.118] - 2027-01-01
 
 ### Changed
