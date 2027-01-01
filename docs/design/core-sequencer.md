@@ -2049,7 +2049,7 @@ version 15 (`RFULL_CONFIG_SCHEMA_MARKET_POPULATION`): a roster of linear
 makers (`MarketProfile::has_roster`: extra makers on a linear book, or a
 refill delay of the base makers), a taker population
 (`RFullConfig::takers`), or both, as the `serve` presets `seconds` and
-`short` with `MarketProfile::LAYERED` and `TakerProfile::live`. The block
+`short` with `MarketProfile::ACTIVE` and `TakerProfile::active`. The block
 is the bytes of version 14 followed by two records, either empty when the
 run has none:
 
@@ -2127,7 +2127,16 @@ one before, byte for byte. A run whose taker population has value agents
 (ADR 0029, the live presets) writes version 20
 (`RFULL_CONFIG_SCHEMA_MARKET_VALUE`): version 19's bytes followed by the
 list of agents, refused when empty or beside an unbounded impact
-(`takers.value`). The live presets' liquidation and insurance
+(`takers.value`). A run in which a maker has a weight of the fair price or takes lots past its limit, a
+maker of several books requotes a series whose mark left its quotes, or the marks
+of the futures have a basis rule of their own (ADR 0035), writes version 25 (`RFULL_CONFIG_SCHEMA_MARKET_FAIR`): the version and the
+bytes of the block of the same run without any, followed by the
+weight and the lots past the limit of each maker of spot, of each future and of the perpetual, by whether
+each maker of several books has that rule, and by the basis rule of the futures, if
+it has one (`RFullConfig::futures_basis`, only in a run that rolls): the half life in ns (whole seconds up to an
+hour), the furthest from the forward (up to 0.05) and the largest step (up to the furthest), both as fractions of the index. One with none of the four, or with another number of them than makers, is refused, and so is the
+rule for a maker without an own move (version 22). The
+reserve accounts of version 23 go around it, and it goes around version 24 (below). The live presets' liquidation and insurance
 fund (ADR 0014 section 4.2) move no version: they are the risk record of
 the initial config block, present from version 2. The exception is a
 slippage cap of its own on options (`liq.option_max_slippage`, which the
@@ -2137,8 +2146,8 @@ goes around the fundamental block, at version 24
 the block the run has without it, then the cap (`Decimal`). A reader that
 does not know it refuses the run. The reader refuses a cap outside
 `[0, 1)`, one beside no liquidation, and a block inside of version 23 or
-24 (`liq.option_max_slippage`). With reserve accounts (version 23), that
-version goes around this one. A run without the cap keeps its block byte
+above (`liq.option_max_slippage`). Version 25, and with reserve accounts
+version 23, go around this one. A run without the cap keeps its block byte
 for byte.
 
 Version 2 (XM3-20c) appends the risk record (as R-M2's version 5) to the

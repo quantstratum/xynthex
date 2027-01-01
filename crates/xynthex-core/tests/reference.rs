@@ -8,8 +8,8 @@ use xynthex_core::SimBookClock;
 use xynthex_core::exchange::{AdmitAll, CoreInput, Exchange};
 use xynthex_core::orders::{NewOrder, OrderCommand, OrderKind, Owner, Side, Tif};
 use xynthex_core::reference::{
-    ForwardRule, IndexSource, MarkBranch, MarkEvent, MarkForward, ReferenceEngine, ReferenceError,
-    ReferenceParams, VolSurface,
+    ForwardRule, FuturesBasis, IndexSource, MarkBranch, MarkEvent, MarkForward, ReferenceEngine,
+    ReferenceError, ReferenceParams, VolSurface,
 };
 use xynthex_core::router::{ImpactError, Router};
 use xynthex_types::{
@@ -461,6 +461,59 @@ fn the_basis_clamp_holds() {
     v.rest(PERP, Side::Sell, 19_100, 10);
     let m = e.marks(sec(1), v.ex.router()).unwrap()[0];
     assert_eq!(m.value, dec!(101));
+}
+
+/// ADR 0035: the basis average of the futures has a half life of its own, and
+/// the perpetual keeps that of the parameters. Without it both are the same.
+#[test]
+fn the_futures_follow_their_books_with_a_half_life_of_their_own() {
+    let mut v = venue();
+    for id in [FUT, PERP] {
+        v.rest(id, Side::Buy, 10_040, 10);
+        v.rest(id, Side::Sell, 10_060, 10);
+    }
+    let rule = |h, max, max_step| FuturesBasis {
+        half_life: dur(h),
+        max,
+        max_step,
+    };
+    let wide = |h| rule(h, dec!(0.05), dec!(0.05));
+    let marks = |r: Option<FuturesBasis>| {
+        let mut p = params(IndexSource::Fundamental);
+        p.half_life = dur(60);
+        let mut e = ReferenceEngine::new(p).unwrap();
+        if let Some(r) = r {
+            e = e.with_futures_basis(r).unwrap();
+        }
+        e.list(&spec(FUT, InstrumentKind::Future), sec(0)).unwrap();
+        e.list(&spec(PERP, InstrumentKind::Perpetual), sec(0))
+            .unwrap();
+        let m = e.marks(sec(1), v.ex.router()).unwrap();
+        let of = |id| m.iter().find(|m| m.instrument == id).unwrap().value;
+        (of(FUT), of(PERP))
+    };
+    let (future, perpetual) = marks(None);
+    assert_eq!(future, perpetual);
+    assert_eq!(marks(Some(wide(60))), (future, perpetual));
+    // One half life later the mark is half way to the middle of the book.
+    assert_eq!(marks(Some(wide(1))), (dec!(100.25), perpetual));
+    // No further at one mark than the step, nor from the forward than the most.
+    let step = rule(1, dec!(0.05), dec!(0.001));
+    assert_eq!(marks(Some(step)), (dec!(100.1), perpetual));
+    let most = rule(1, dec!(0.002), dec!(0.05));
+    assert_eq!(marks(Some(most)), (dec!(100.2), perpetual));
+    assert!(perpetual < dec!(100.01));
+    for bad in [
+        rule(0, dec!(1), dec!(1)),
+        rule(1, dec!(0), dec!(1)),
+        rule(1, dec!(1), dec!(0)),
+    ] {
+        let e = ReferenceEngine::new(params(IndexSource::Fundamental)).unwrap();
+        assert_eq!(
+            e.with_futures_basis(bad).err(),
+            Some(ReferenceError::InvalidParam("futures basis"))
+        );
+    }
 }
 
 #[test]

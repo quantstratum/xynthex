@@ -8,10 +8,51 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Market makers have a "Weight of the fair price": how far from the mark of their book and toward the index with its
+  carry they quote. 0, the mark, is what every saved maker has. A run with one above 0 writes version 25 of the
+  manifest (ADR 0035).
+- Market makers have "Lots past the limit": what they still take once they are at their inventory limit, with their
+  quotes where the limit put them. 0, which is what every saved maker has, stops at the limit. A run with one above 0
+  writes version 25 of the manifest (ADR 0035).
+
+### Changed
+
+- The actors of the build are others, so that all of them trade (ADR 0035): the makers of a book quote within 0.6 basis
+  points of each other and differ in size, depth, limit and lean; six traders send large orders to one book at a time;
+  seven arbitrageurs of the perpetual basis and of cash and carry, with a taker fee of 0.25 basis points, close what
+  those orders open. In 1,200 s with seeds 11, 23, 5 and 42 every linear maker has at least 82 fills, where 60 of 124
+  had fewer than 20, and the arbitrageurs together end positive in the four, and in 15 of 16 others. In the twenty runs
+  each of them trades, the last one 11 minutes after the start. The median spread of a future goes from 2.1 to between
+  1.3 and 1.4 basis points. In exchange, a large order takes a book further from its mark, and a run writes 5 to 10 %
+  more. The arbitrageurs of parity and of calendars are gone: the first found nothing while a mark is inside its quotes,
+  and the second lost in every form tried. The estimate of orders a second is 2,752. The venue has 2 to 12 % more inputs
+  a second than before on average, and a quarter less in the worst bursts after a mark.
+- The makers of each future take 1,021,000 lots before they stop, where those of 1.2.120 took 552,000, so that an
+  account that empties a book to liquidate others at a price of its own loses: with 2 and 8.1 M USDC of others'
+  positions at the edge of their margin, 117,000 to 183,000 USDC in twelve runs (ADR 0035).
+- The mark of a future follows the middle of its book with a half life of 5 s, and not of 60 s, in the `seconds` and
+  `short` presets (ADR 0035 section 6). The makers of those books now move them by several basis points after a large
+  order, and with the minute the mark was outside the best bid and ask for up to 84 % of a run; it is now there for 6 to
+  19 %, and for up to 26 % with other seeds. So that an account that empties a book does not take the mark with it, the
+  mark goes no further than 0.5 % of the index from the index with its carry, where it was 5 %, and no faster than one
+  basis point a second. The perpetual, its funding and every other preset keep 60 s, and so does a deployment whose
+  saved actors have no market maker of the futures with a weight of the fair price. Recorded in version 25 of the
+  manifest; earlier runs replay as they ran.
+- A deployment with saved actors keeps them and every value of them until "Factory settings". The fee of its
+  arbitrageurs, the size from which an order on spot excites the volume (5,000 lots, from 450) and the end of the parity
+  arbitrageur that no roster shows, which never traded, apply to it too.
+
 ### Fixed
 
 - A WebSocket connection subscribed to the account with no order session gets `adlClose` and `liquidationStatus`, as
   the gateway design says: it saw its position change with no reason. One with both hears each once.
+- A market maker of several books that holds lots of an option left its mark outside its quotes for seconds, when the
+  mark had moved by less than half of its half spread (N251). It now requotes the series when its mark is outside its
+  resting quotes, unless the requote would leave it outside too. At the limit of a series it no longer moves its other
+  side at every mark. It applies to saved actors too. A run with one writes version 25 of the manifest; one of
+  version 21 or 22 replays as it ran.
 
 ## [1.2.122] - 2027-01-01
 

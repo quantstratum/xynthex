@@ -88,7 +88,8 @@ build is the factory roster.
 - Rules beyond those of the profiles: each linear book keeps at least one
   market maker, and the options keep theirs.
 - As built: the base maker of each linear book, the options maker and the base
-  parity arbitrageur are in every run and not in the roster. The manifest has
+  parity arbitrageur are in every run and not in the roster (since ADR 0035 the
+  hosted market has no base arbitrageur). The manifest has
   one set of makers for the five futures, so a maker of the futures is one
   entry and five agents; a maker of one future only needs a new version of the
   manifest. Drafts and named profiles are not built. The speed has its own

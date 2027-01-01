@@ -344,6 +344,12 @@ pub enum Kind {
         #[serde(with = "text")]
         requote_move: Decimal,
         refill_ns: u64,
+        /// Zero in a roster stored before ADR 0035: around the mark.
+        #[serde(with = "text", default)]
+        fair_weight: Decimal,
+        /// Zero in a roster stored before ADR 0035: it stops at its limit.
+        #[serde(default)]
+        past_limit: u64,
     },
     /// A maker of several books, which hedges them together
     /// ([`DeskLayout`]).
@@ -488,6 +494,7 @@ fn desk_layout(
             requote_move: o.requote_move,
             requote_interval: SimDuration(o.requote_ns),
             own_move: Some(crate::desks::OWN_MOVE),
+            mark_inside: true,
         }),
         hedge: DeskHedge {
             book: match hedge.book {
@@ -571,6 +578,8 @@ impl Population {
                 limit,
                 requote_move,
                 refill_ns,
+                fair_weight,
+                past_limit,
             } => self.makers.entry(*book).or_default().push(MakerLayout {
                 levels: *levels,
                 step: *step,
@@ -581,6 +590,8 @@ impl Population {
                 limit: *limit,
                 requote_move: *requote_move,
                 refill: SimDuration(*refill_ns),
+                fair_weight: *fair_weight,
+                past_limit: *past_limit,
             }),
             Kind::Desk {
                 books,
@@ -758,7 +769,14 @@ impl Population {
             value: self.value,
             ..takers
         });
-        let new = new.with_desks(self.desks);
+        let mut new = new.with_desks(self.desks);
+        // A mark that follows its book in seconds needs a maker that knows the
+        // fair price: with none the makers quote around a mark that follows
+        // them, and the book drifts (ADR 0035 section 6).
+        let future = &market.linear_makers.future;
+        if future.as_slice().iter().all(|m| m.fair_weight.is_zero()) {
+            new.futures_basis = None;
+        }
         new.validate_serve()
             .map_err(|field| match field {
                 "takers.noise" => "no retail trader is active: at least one is needed".to_owned(),
@@ -814,7 +832,11 @@ fn check(kind: &Kind) -> Result<(), String> {
         within("the largest position", position, MAX_POSITION)
     };
     match kind {
-        Kind::Maker { .. } => {}
+        Kind::Maker { fair_weight, .. } => {
+            if *fair_weight < Decimal::ZERO || *fair_weight > Decimal::ONE {
+                return Err("the weight of the fair price: from 0 to 1".to_owned());
+            }
+        }
         Kind::Desk {
             books,
             linear,
@@ -1306,6 +1328,8 @@ pub fn of(cfg: &RFullConfig) -> Vec<Entry> {
                     limit: l.limit,
                     requote_move: l.requote_move,
                     refill_ns: l.refill.0,
+                    fair_weight: l.fair_weight,
+                    past_limit: l.past_limit,
                 };
                 add(format!("mm-{short}-{n}"), actor);
             }

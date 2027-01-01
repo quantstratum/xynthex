@@ -369,7 +369,7 @@ window.
 
 **As implemented (XM8-26).** A run may also carry a market profile
 (`RFullConfig::market`; the `serve` presets `seconds` and `short` set
-`MarketProfile::LAYERED`): the makers' sizes and spreads, the linear
+`MarketProfile::ACTIVE`, ADR 0035, and `MarketProfile::LAYERED` before it): the makers' sizes and spreads, the linear
 ladder, the `fundamental` mark surface and the noise traders' weights of
 the linear books. It is recorded in the fundamental block at version 12,
 which composes with every base, a library scenario's included, as
@@ -384,7 +384,8 @@ own levels, step, size, size growth by level, half spread, skew, inventory
 limit (up to 1,000,000 lots, its account endowed with the limit's notional
 on top of every agent's cash), requote threshold and refill delay.
 `MarketProfile::LIQUID` has none (one maker a book, as XM8-26 shipped);
-`MarketProfile::LAYERED`, the `serve` presets' profile, has three on the
+`MarketProfile::LAYERED`, the profile of the execution environment (ADR 0030),
+and `MarketProfile::ACTIVE`, the `serve` presets' (ADR 0035), have three on the
 spot book and on each future and six on the perpetual. Three behaviours
 come with a roster, all off without one, so no other run moves:
 
@@ -412,7 +413,8 @@ roster.
 
 **As implemented (feat/takers).** A run may also carry a taker
 population (`RFullConfig::takers`, `crates/xynthex-scenarios/src/takers.rs`;
-the `serve` presets `seconds` and `short` set `TakerProfile::live`):
+the `serve` presets `seconds` and `short` set `TakerProfile::active`, which is
+`TakerProfile::live` with the large orders and the arbitrageurs of ADR 0035):
 noise traders each with its own config (in place of `noise_traders`
 identical ones), momentum and mean reverting takers
 (`xynthex_agents::signal_taker`) reading the perpetual's mark or the

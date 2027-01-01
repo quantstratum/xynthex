@@ -245,6 +245,9 @@ const signal = [
 /** The most levels a side of a market maker (rfull.rs `MAX_MAKER_LEVELS`). */
 const LEVELS = '250';
 
+/** The most lots one holds, those past its limit included (rfull.rs `MAX_MAKER_LIMIT`). */
+const MOST_LOTS = 1_000_000;
+
 /** The fields of a market maker of several books, by the part they set. */
 const LINEAR = [
   field('linear.levels', 'Levels a side', '', '1', LEVELS),
@@ -294,8 +297,16 @@ export const FIELDS: Readonly<Record<ActorType, readonly Field[]>> = {
     field('halfSpread', 'Half spread', 'bps', '0.01', '500', -4, true),
     hinted(field('skew', 'Skew', 'bps', '0', '500', -4, true), skewHint('the inventory limit')),
     field('limit', 'Inventory limit', 'lots', '1', '1000000'),
+    hinted(
+      field('pastLimit', 'Lots past the limit', 'lots', '0', '999999'),
+      'What it still takes once at the limit, without moving its quotes further. 0: it stops at the limit.',
+    ),
     field('requoteMove', 'Requote move', 'bps', '0', '500', -4, true),
     hinted(field('refillNs', 'Refill', 'ms', '0', '1000', 6), REFILL),
+    hinted(
+      field('fairWeight', 'Weight of the fair price', '%', '0', '100', -2, true),
+      'What it quotes around. 0: the mark. 100: the index with its carry. On spot both are the same.',
+    ),
   ],
   retail: [
     gap,
@@ -918,7 +929,12 @@ export function conflictsOf(
   if (c.type === 'maker') {
     const n = numberAt(c, 'levels');
     const side = n * numberAt(c, 'size') + (numberAt(c, 'sizeStep') * n * (n - 1)) / 2;
-    if (side > numberAt(c, 'limit'))
+    // A roster saved before the field has none.
+    const past = 'pastLimit' in c ? numberAt(c, 'pastLimit') : 0;
+    const most = numberAt(c, 'limit') + past;
+    if (most > MOST_LOTS)
+      out.set('pastLimit', `With the inventory limit, at most ${grouped(String(MOST_LOTS))} lots`);
+    if (side > most)
       out.set(
         'limit',
         `At least one whole side: ${grouped(String(side))} lots. Or lower the levels or the size`,

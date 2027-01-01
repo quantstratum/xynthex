@@ -44,6 +44,8 @@ const maker = (book: string, halfSpread = '0.0005'): Config => ({
   limit: 5000,
   requoteMove: '0',
   refillNs: 5_000_000,
+  fairWeight: '0',
+  pastLimit: 0,
 });
 const retail: Config = {
   type: 'retail',
@@ -210,6 +212,13 @@ describe('the fields', () => {
     expect(of({ ...maker('spot', '0.0009'), limit: 999 })).toEqual({
       limit: 'At least one whole side: 1,000 lots. Or lower the levels or the size',
     });
+    // The lots past the limit hold a side too, up to the most of both.
+    expect(of({ ...maker('spot', '0.0009'), limit: 999, pastLimit: 1 })).toEqual({});
+    expect(of({ ...maker('spot', '0.0009'), pastLimit: 999_999 })).toEqual({
+      pastLimit: 'With the inventory limit, at most 1,000,000 lots',
+    });
+    const saved = Object.entries(maker('spot', '0.0009')).filter(([k]) => k !== 'pastLimit');
+    expect(of(Object.fromEntries(saved) as Config)).toEqual({});
     expect(Object.keys(of({ ...maker('spot', '0.0009'), refillNs: 5_500_000 }))).toEqual([
       'refillNs',
     ]);

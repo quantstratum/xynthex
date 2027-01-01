@@ -26,8 +26,9 @@ use xynthex_scenarios::rfull::{
 };
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::run_files::{
-    RFULL_CONFIG_SCHEMA_MARKET_DESKS, RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE, fingerprint_input,
-    replay_any, resim, rfull_config_of, write_rfull_run,
+    RFULL_CONFIG_SCHEMA_MARKET_DESKS, RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE,
+    RFULL_CONFIG_SCHEMA_MARKET_FAIR, fingerprint_input, replay_any, resim, rfull_config_of,
+    write_rfull_run,
 };
 use xynthex_types::instrument::InstrumentKind;
 use xynthex_types::{
@@ -79,6 +80,7 @@ fn desk() -> DeskLayout {
             requote_move: d("0.001"),
             requote_interval: SimDuration(5 * SEC),
             own_move: Some(OWN_MOVE),
+            mark_inside: true,
         }),
         hedge: DeskHedge {
             book: Some(HedgeBook::Future),
@@ -398,8 +400,12 @@ fn each_bound_of_a_desk_holds() {
         x.options.as_mut().unwrap()
     }
     desk().check().unwrap();
-    let good: [Set; 20] = [
-        &|x| o(x).own_move = None,
+    let good: [Set; 21] = [
+        &|x| {
+            o(x).own_move = None;
+            o(x).mark_inside = false;
+        },
+        &|x| o(x).mark_inside = false,
         &|x| o(x).own_move = Some(Decimal::ONE),
         &|x| l(x).levels = 1,
         &|x| {
@@ -440,7 +446,8 @@ fn each_bound_of_a_desk_holds() {
         assert_eq!(x.check(), Ok(()), "good {n}");
         live(1, &[x]).validate().unwrap();
     }
-    let bad: [(Set, &str); 38] = [
+    let bad: [(Set, &str); 39] = [
+        (&|x| o(x).own_move = None, "needs the move of a series"),
         (&|x| o(x).own_move = Some(Decimal::ZERO), "move of a series"),
         (&|x| o(x).own_move = Some(d("1.01")), "move of a series"),
         (&|x| x.books = DeskBooks::default(), "at least one"),
@@ -595,24 +602,31 @@ fn the_endowment_covers_every_book() {
     );
 }
 
-/// A run with a desk writes version 22, reads back to its configuration,
+/// A run with a desk writes version 25, reads back to its configuration,
 /// replays, and re-simulates to its hashes: the record rebuilds the desk. So
-/// does one of version 21, whose series do not follow their own marks, and
-/// it is another run.
+/// does one of version 22, whose desk leaves a mark outside its quotes (QA
+/// N251), and one of version 21, whose series do not follow their own marks;
+/// each is another run.
 #[test]
 fn a_run_with_a_desk_replays_and_resimulates() {
-    // Tight, so that a second's marks move a series by half of it.
+    // Tight, so that a second's marks move a series by half of it, and at its
+    // limit after one fill, where a maker without the rule of N251 moves the side it
+    // has left at every mark.
     let mut now = desk();
     let options = now.options.as_mut().unwrap();
-    (options.half_spread, options.skew) = (d("0.001"), d("0.001"));
-    let mut before = now;
+    (options.half_spread, options.skew) = (d("0.002"), d("0.002"));
+    (options.size, options.limit) = (Lots(1), 1);
+    let mut outside = now;
+    outside.options.as_mut().unwrap().mark_inside = false;
+    let mut before = outside;
     before.options.as_mut().unwrap().own_move = None;
     let mut seen = Vec::new();
     for (desk, version) in [
-        (now, RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE),
+        (now, RFULL_CONFIG_SCHEMA_MARKET_FAIR),
+        (outside, RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE),
         (before, RFULL_CONFIG_SCHEMA_MARKET_DESKS),
     ] {
-        let mut cfg = live(4, &[desk]);
+        let mut cfg = live(10, &[desk]);
         // One slippage cap for all, as recorded before version 24, which
         // would go around both.
         cfg.liquidation.as_mut().unwrap().option_max_slippage = None;
@@ -629,5 +643,5 @@ fn a_run_with_a_desk_replays_and_resimulates() {
         assert_eq!(r.output_hash, results.output_hash);
         seen.push(r.output_hash);
     }
-    assert_ne!(seen[0], seen[1]);
+    assert!(seen[0] != seen[1] && seen[1] != seen[2] && seen[0] != seen[2]);
 }

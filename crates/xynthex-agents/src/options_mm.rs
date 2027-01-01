@@ -37,7 +37,9 @@
 //! - **Own move (ADR 0034).** With [`OptionsMarketMaker::with_own_move`] a
 //!   series is also requoted at its own mark, when that mark moved by a
 //!   fraction of its half spread since its last quote, and a freed side is
-//!   quoted again from the new mark. Off by default.
+//!   quoted again from the new mark. Off by default. With
+//!   [`OptionsMarketMaker::with_mark_inside`] too, a series is also requoted
+//!   when its mark is outside its resting quotes.
 //! - **Depth (XM3-16b).** [`OptionsMarketMaker::with_ladder`] rests a
 //!   [`Ladder`] of levels a side; one level by default.
 //! - **Price floor.** A series whose mark is too small to bid one tick is
@@ -201,6 +203,8 @@ pub struct OptionsMarketMaker {
     /// The move of the mark of a series, as a fraction of its half spread,
     /// that requotes the series alone.
     own_move: Option<Decimal>,
+    /// Whether a series its mark has left is requoted alone too.
+    mark_inside: bool,
     /// The series whose other side is still to send, with its price and
     /// whether it is a refresh.
     follow: BTreeMap<InstrumentId, (Decimal, bool)>,
@@ -222,6 +226,7 @@ impl OptionsMarketMaker {
             refresh: false,
             passes: false,
             own_move: None,
+            mark_inside: false,
             follow: BTreeMap::new(),
             mm: MarketMaker::new([]),
         }
@@ -261,6 +266,19 @@ impl OptionsMarketMaker {
     #[must_use]
     pub const fn with_own_move(mut self, fraction: Option<Decimal>) -> Self {
         self.own_move = fraction;
+        self
+    }
+
+    /// The same maker with a second reason to requote a series alone, when
+    /// `on` is set and it has a move of its own ([`Self::with_own_move`]): its
+    /// mark is outside its resting bid and ask. What a maker holds moves its
+    /// quotes to one side, so a small move of the mark, short of the
+    /// fraction, leaves them. A series the skew alone keeps on one side of
+    /// its mark is not requoted for it, nor one whose missing side the limit
+    /// keeps away.
+    #[must_use]
+    pub const fn with_mark_inside(mut self, on: bool) -> Self {
+        self.mark_inside = on;
         self
     }
 
@@ -362,6 +380,7 @@ impl OptionsMarketMaker {
             half_spread: self.config.half_spread,
             skew: self.config.skew,
             limit: self.config.limit,
+            past_limit: 0,
         });
     }
 
@@ -463,9 +482,14 @@ impl OptionsMarketMaker {
             // The fundamental of this step comes after its marks: a requote
             // of every series waits for it, and reads none of an older step.
             let step = value * self.config.half_spread * fraction;
-            if quoted.is_none_or(|q| (value - q).abs() >= step)
-                || self.mm.sides(instrument) != (true, true)
-            {
+            let tick = series.tick;
+            let due = quoted.is_none_or(|q| (value - q).abs() >= step)
+                || if self.mark_inside {
+                    self.mm.mends(instrument, self.floored(tick, value))
+                } else {
+                    self.mm.sides(instrument) != (true, true)
+                };
+            if due {
                 self.quote(api, instrument, value, false);
             }
             return;
