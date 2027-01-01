@@ -428,6 +428,22 @@ cost of the push is above what the cap leaves to win. A cap of 2 % was not
 enough (the bid just inside it won 8,000 at 8.1 M), and one of 0.5 % closes
 less in a fall.
 
+*What makes the attack dear* is the inventory limit of the future's market
+makers, and not the size they show: to keep the book pushed the attacker
+has to fill them up to their limit. With 8.1 M of others' positions, the 1 %
+cap and the attack just inside it, one seed each, the limit of the far maker
+decides what the two accounts win:
+
+| Limit of the far maker, lots | The two accounts win |
+|---|---|
+| 500,000 | -30,974 |
+| 250,000 | -9,107 |
+| 125,000 | -3,096 |
+| 50,000 | 2,324 |
+
+So a roster with little inventory in a future undoes part of what the cap
+gives. The admin panel warns below 250,000 lots for a future.
+
 *What it does not solve.* With more than about 12 M USDC of others'
 positions at the edge of their margin at the same time the attack still
 pays, if about a tenth as much: the cap bounds the prize of each lot, not
