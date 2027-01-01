@@ -214,6 +214,31 @@ ADR 0007 profile it is `collateral_view` 2.8 % and `margins` 2.8 % of
 self time, beside the 63 % in named admission functions; it is out of
 scope here.
 
+**Amendment (2027-01-01): what a line keeps.** The table of section 2
+says "old entry out, new entry in", and the record did not do it: a
+written line was priced again over all its orders at the next check, so
+each replace of a ladder cost its depth. A line now keeps, beside its
+sums, the part each resting order adds to them: its class (cash funded,
+spot or margined), side, contracts, `order_cash`, fee and loss.
+
+- A write takes the order's old part out of the sums, and only the
+  orders written since the last check are priced at the next one.
+- The parts hold at one mark, one index and one class of the line (an
+  option buy changes class when `q_i` crosses 0). When one of them
+  changes, the line is priced again over all its orders, once.
+- A replace is answered from the line's sums without its own part. The
+  greedy walk of `red_i` stays, over the contracts the line keeps.
+- The sums are exact integers, so taking a part out gives what the line
+  would have without it. A sum that leaves its type drops the line's
+  parts, and the line is priced again or does not answer, as before.
+- A check by the full path reads the orders of its account by the order
+  index, not the whole table.
+
+The test of section 5 also runs over ladders of 200 orders a side, moved,
+filled, cancelled and marked with several writes between two checks, and
+compares the sums with those of a walk over every order. In a build with
+debug assertions every answer is compared with that walk.
+
 ### 4. Domain and errors
 
 The record answers a check only when both hold **(new)**. The first

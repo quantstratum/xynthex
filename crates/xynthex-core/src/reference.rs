@@ -535,6 +535,23 @@ impl Fixings {
 
     /// `F_model(t, T)` (ECON 6.4), unrounded: rule 3 with the fixings.
     fn f_model(&self, t: SimTime, index: Decimal, carry: Decimal) -> Result<Decimal> {
+        self.f_model_from(t, index, carry, &mut Vec::new())
+    }
+
+    /// [`Self::f_model`], with the growths of the last call for this window
+    /// at the same `carry`. `exp(carry * tau)` depends on the distance to
+    /// the sample alone, and a step of one sample interval finds every
+    /// distance but one where the last step had the next sample's: only the
+    /// distances not in `growths` are computed. It leaves those of this call.
+    fn f_model_from(
+        &self,
+        t: SimTime,
+        index: Decimal,
+        carry: Decimal,
+        growths: &mut Vec<(u64, Decimal)>,
+    ) -> Result<Decimal> {
+        // Ascending distances, in the last call and in this one.
+        let mut last = std::mem::take(growths).into_iter().peekable();
         let mut sum = self.sum_fixed()?;
         for k in (self.fixed_count() + 1)..=self.n {
             let offset = self
@@ -548,7 +565,16 @@ impl Fixings {
                     .checked_add(offset)
                     .ok_or(ReferenceError::Arithmetic("sample instant"))?,
             );
-            let growth = exp(checked(carry.checked_mul(tau(t, s_k)?), "carry")?)?;
+            let distance = s_k
+                .since(t)
+                .ok_or(ReferenceError::Arithmetic("tau before t"))?
+                .0;
+            while last.next_if(|(d, _)| *d < distance).is_some() {}
+            let growth = match last.next_if(|(d, _)| *d == distance) {
+                Some((_, kept)) => kept,
+                None => exp(checked(carry.checked_mul(tau(t, s_k)?), "carry")?)?,
+            };
+            growths.push((distance, growth));
             let sample = checked(index.checked_mul(growth), "forward sample")?;
             sum = checked(sum.checked_add(sample), "forward sum")?;
         }
@@ -683,6 +709,9 @@ pub struct ReferenceEngine {
     /// The samples earlier runs fixed, by expiry (ADR 0025 addendum):
     /// configuration, set before the listing of `t_0`.
     carried: BTreeMap<SimTime, CarriedFixings>,
+    /// The growths of each future's last mark ([`Fixings::f_model_from`]):
+    /// derived, so a checkpoint leaves them out.
+    growths: BTreeMap<InstrumentId, Vec<(u64, Decimal)>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -772,6 +801,8 @@ impl ReferenceEngine {
             vol_events,
             alpha_v: _,
             carried: _,
+            // Class B: each growth is a function of its distance.
+            growths: _,
         } = self;
         index.put(out)?;
         stale_count.put(out)?;
@@ -886,6 +917,7 @@ impl ReferenceEngine {
             future_marks: BTreeMap::new(),
             options: BTreeMap::new(),
             carried: BTreeMap::new(),
+            growths: BTreeMap::new(),
         })
     }
 
@@ -1383,6 +1415,7 @@ impl ReferenceEngine {
         expiry: SimTime,
         strike: Decimal,
         forward: Decimal,
+        cache: Option<&mut TauCache>,
     ) -> Result<Decimal> {
         let vol = self.params.vol;
         let ratio = checked(strike.checked_div(forward), "moneyness")?;
@@ -1402,10 +1435,12 @@ impl ReferenceEngine {
         let term = if vol.beta.is_zero() {
             Decimal::ONE
         } else {
-            let tau_ref = checked(dec(vol.tau_ref.0).checked_div(dec(NS_PER_YEAR)), "tau_ref")?;
-            let ratio = checked(tau(t, expiry)?.checked_div(tau_ref), "term")?;
-            let log = checked(ratio.checked_ln(), "term ln")?; // f64-gate: decimal
-            exp(checked(vol.beta.checked_mul(log), "term")?)?
+            once(cache.map(|c| &mut c.terms), (expiry, t), || {
+                let tau_ref = checked(dec(vol.tau_ref.0).checked_div(dec(NS_PER_YEAR)), "tau_ref")?;
+                let ratio = checked(tau(t, expiry)?.checked_div(tau_ref), "term")?;
+                let log = checked(ratio.checked_ln(), "term ln")?; // f64-gate: decimal
+                exp(checked(vol.beta.checked_mul(log), "term")?)
+            })?
         };
         checked(
             vol.sigma_base
@@ -1413,6 +1448,28 @@ impl ReferenceEngine {
                 .and_then(|v| v.checked_mul(factor)),
             "sigma mark",
         )
+    }
+
+    /// [`Self::sigma_mark`] of `option`: once for the call and the put of a
+    /// strike, and for every scenario of them, on one forward.
+    fn shared_sigma(
+        &self,
+        t: SimTime,
+        option: &OptionState,
+        forward: Decimal,
+        cache: Option<&mut TauCache>,
+    ) -> Result<Decimal> {
+        let (expiry, strike) = (option.expiry, option.strike);
+        let Some(cache) = cache else {
+            return self.sigma_mark(t, expiry, strike, forward, None);
+        };
+        let key = (expiry, t, [strike.serialize(), forward.serialize()]);
+        if let Some(sigma) = cache.sigmas.get(&key) {
+            return Ok(*sigma);
+        }
+        let sigma = self.sigma_mark(t, expiry, strike, forward, Some(&mut *cache))?;
+        cache.sigmas.insert(key, sigma);
+        Ok(sigma)
     }
 
     /// The mark of an option on `forward` (ECON 6.5). `seed` overrides the
@@ -1455,7 +1512,7 @@ impl ReferenceEngine {
         forward: Decimal,
         seed: bool,
         shock: Option<(Decimal, Decimal)>,
-        taus: Option<&mut TauCache>,
+        mut taus: Option<&mut TauCache>,
     ) -> Result<(Decimal, MarkBranch)> {
         let window = self
             .fixings
@@ -1465,7 +1522,8 @@ impl ReferenceEngine {
             self.params.r.checked_mul(tau(t, option.expiry)?),
             "discount",
         )?;
-        let discount = exp(-r_tau)?;
+        let discounts = taus.as_deref_mut().map(|c| &mut c.discounts);
+        let discount = once(discounts, (option.expiry, t), || exp(-r_tau))?;
         let is_call = option.right == OptionRight::Call;
         let intrinsic = |f: Decimal| -> Result<Decimal> {
             let diff = checked(
@@ -1496,18 +1554,23 @@ impl ReferenceEngine {
                 } else {
                     let sigma = match self.book_sigmas.get(&(option.expiry, option.strike)) {
                         Some(s) if !seed => *s,
-                        _ => self.sigma_mark(t, option.expiry, option.strike, unshocked)?,
+                        _ => self.shared_sigma(t, option, unshocked, taus.as_deref_mut())?,
                     };
                     let sigma = match shock {
                         Some((_, fv)) => checked(sigma.checked_mul(fv), "scenario sigma")?,
                         None => sigma,
                     };
-                    let tau_eff = match taus {
+                    let tau_eff = match taus.as_deref_mut() {
                         Some(cache) => cache.tau_eff(window, t)?,
                         None => window.tau_eff(t)?,
                     };
-                    let (call, put) = b76::prices(open_forward, open_strike, sigma, tau_eff)
-                        .map_err(|_| ReferenceError::Arithmetic("b76"))?;
+                    // A call and the put of its strike share one kernel.
+                    let inputs = [open_forward, open_strike, sigma, tau_eff];
+                    let pairs = taus.map(|c| &mut c.pairs);
+                    let (call, put) = once(pairs, inputs.map(|x| x.serialize()), || {
+                        b76::prices(open_forward, open_strike, sigma, tau_eff)
+                            .map_err(|_| ReferenceError::Arithmetic("b76"))
+                    })?;
                     let price = if is_call { call } else { put };
                     let scaled = checked(
                         dec(window.open_count())
@@ -1593,6 +1656,7 @@ impl ReferenceEngine {
             .ok_or(ReferenceError::Book(id))?;
         if let Some(settled) = window.settlement(&decimals)? {
             let value = round(settled, decimals.mark);
+            self.growths.remove(&id);
             self.future_marks.insert(id, value);
             return Ok(MarkEvent {
                 instrument: id,
@@ -1602,7 +1666,8 @@ impl ReferenceEngine {
                 forward: None,
             });
         }
-        let f_model = window.f_model(t, index, carry)?;
+        let growths = self.growths.entry(id).or_default();
+        let f_model = window.f_model_from(t, index, carry, growths)?;
         let (m, n) = (dec(window.open_count()), dec(window.samples()));
         let slot = router.slot(id).ok_or(ReferenceError::Book(id))?;
         let sample = impact_mid(&slot.book, &slot.spec, index, &self.params, id)?
@@ -1848,9 +1913,38 @@ fn valid_mid(router: &Router, id: InstrumentId, p: &BookVolParams) -> Option<Dec
 /// count and `t`. The fixed count keeps a fixing recorded
 /// between two asks from returning a stale value; the window's shape keeps
 /// two windows of one expiry apart, which a run never builds today.
+///
+/// It keeps what else the options of a batch share, for one engine: the
+/// discount and the term factor of an expiry at `t`, the `sigma_mark` of a
+/// strike, and the prices of the
+/// call and the put of one set of kernel inputs, under the bytes of those
+/// inputs, scale included.
 #[derive(Debug, Default)]
 pub struct TauCache {
     values: BTreeMap<TauKey, Decimal>,
+    discounts: BTreeMap<(SimTime, SimTime), Decimal>,
+    terms: BTreeMap<(SimTime, SimTime), Decimal>,
+    /// By expiry, `t`, strike and forward.
+    sigmas: BTreeMap<(SimTime, SimTime, [[u8; 16]; 2]), Decimal>,
+    pairs: BTreeMap<[[u8; 16]; 4], (Decimal, Decimal)>,
+}
+
+/// `make()`, or what it gave before for `key` in `kept`. An error is not
+/// kept.
+fn once<K: Ord, V: Copy>(
+    kept: Option<&mut BTreeMap<K, V>>,
+    key: K,
+    make: impl FnOnce() -> Result<V>,
+) -> Result<V> {
+    let Some(kept) = kept else {
+        return make();
+    };
+    if let Some(v) = kept.get(&key) {
+        return Ok(*v);
+    }
+    let v = make()?;
+    kept.insert(key, v);
+    Ok(v)
 }
 
 /// `(expiry, start, delta, n, fixed count, t)`: every input of `tau_eff`.
@@ -2061,6 +2155,34 @@ mod tests {
         let back = Fixings::get(&mut xynthex_types::xenc::Decoder::new(&a)).unwrap();
         assert_eq!(back.carried(), (0, Decimal::ZERO));
         assert_eq!(back.fixed(), split.fixed());
+    }
+
+    /// The growths one call leaves to the next never change a forward:
+    /// whole steps, which find all but one, parts of a step and jumps, which
+    /// find none or few, and a step back.
+    #[test]
+    fn the_kept_growths_give_the_same_forward() {
+        let second = SimDuration(1_000_000_000);
+        let window = SimDuration::from_millis(60_000).unwrap();
+        let expiry = SimTime::from_millis(180_000).unwrap();
+        let mut w = Fixings::new(expiry, window, second, second).unwrap();
+        let carry = Decimal::new(5, 2);
+        let mut kept = Vec::new();
+        for ms in [
+            1_000, 2_000, 3_000, 3_250, 4_250, 4_000, 90_000, 125_000, 126_000, 127_000, 140_500,
+        ] {
+            let t = SimTime(ms * 1_000_000);
+            while w.sample_instant(w.fixed_count() + 1).unwrap() <= t {
+                w.fixed.push(Decimal::new(10_015, 1));
+            }
+            let index = Decimal::from(1_000 + ms % 7_000);
+            assert_eq!(
+                w.f_model_from(t, index, carry, &mut kept).unwrap(),
+                w.f_model(t, index, carry).unwrap(),
+                "{ms}"
+            );
+            assert_eq!(u64::try_from(kept.len()).unwrap(), w.open_count());
+        }
     }
 
     /// Carried samples must belong to the window and leave one open.

@@ -80,18 +80,229 @@ enum State {
     Bad(Option<Decimal>, Decimal),
 }
 
+/// What one resting order adds to the sums of its line under `xynthex-m2/2`:
+/// a pure function of the order, the mark, the index and the class of its
+/// line's buys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Part {
+    side: Side,
+    leaves: u64,
+    class: Class,
+    /// The fill cash.
+    cash: i128,
+    /// The maximum fee of a cash-funded buy; the loss against the mark of a
+    /// margined order.
+    extra: i128,
+    /// Its part of `ABS`.
+    abs: u128,
+}
+
+/// How an order is paid for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Class {
+    /// A cash-funded buy ([`funded`]).
+    Funded,
+    /// An order that needs margin.
+    Margined,
+    /// A spot sale: it offers XYZ.
+    Spot,
+}
+
+/// The sums over the priced orders of a line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Sums {
+    res: i128,
+    buys: i128,
+    sells: i128,
+    buy_loss: i128,
+    sell_loss: i128,
+    buy_cash: i128,
+    /// The XYZ lots the spot sales offer.
+    offered: i128,
+    /// Margined orders with something left.
+    active: usize,
+    abs: u128,
+}
+
+impl Sums {
+    /// With `p` added, or `None` if a sum leaves its type.
+    fn with(&self, p: &Part) -> Option<Self> {
+        self.fold(p, i128::checked_add, u128::checked_add, usize::checked_add)
+    }
+
+    /// Without `p`, which was added.
+    fn without(&self, p: &Part) -> Option<Self> {
+        self.fold(p, i128::checked_sub, u128::checked_sub, usize::checked_sub)
+    }
+
+    fn fold(
+        &self,
+        p: &Part,
+        op: fn(i128, i128) -> Option<i128>,
+        uop: fn(u128, u128) -> Option<u128>,
+        count: fn(usize, usize) -> Option<usize>,
+    ) -> Option<Self> {
+        let mut s = *self;
+        s.abs = uop(s.abs, p.abs)?;
+        let leaves = i128::from(p.leaves);
+        match (p.class, p.side) {
+            (Class::Funded, _) => s.res = op(s.res, p.cash.checked_add(p.extra)?)?,
+            (Class::Spot, _) => s.offered = op(s.offered, leaves)?,
+            (Class::Margined, _) if p.leaves == 0 => {}
+            (Class::Margined, Side::Buy) => {
+                s.active = count(s.active, 1)?;
+                s.buys = op(s.buys, leaves)?;
+                s.buy_cash = op(s.buy_cash, p.cash)?;
+                s.buy_loss = op(s.buy_loss, p.extra)?;
+            }
+            (Class::Margined, Side::Sell) => {
+                s.active = count(s.active, 1)?;
+                s.sells = op(s.sells, leaves)?;
+                s.sell_loss = op(s.sell_loss, p.extra)?;
+            }
+        }
+        Some(s)
+    }
+}
+
+/// What the parts of a line were priced at: its mark, the index, and whether
+/// its option buys are cash funded (`q >= 0`).
+type PricedAt = (Option<Decimal>, Decimal, bool);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Line {
-    orders: BTreeSet<OrderId>,
+    /// The resting orders, each with its part once priced
+    /// (`xynthex-m2/2` only).
+    orders: BTreeMap<OrderId, Option<Part>>,
+    /// The orders written since the line was last priced.
+    unpriced: Vec<OrderId>,
+    /// The sums of the parts.
+    sums: Sums,
+    /// `None` while the parts are of no use: every order is priced again.
+    at: Option<PricedAt>,
     state: State,
 }
 
 impl Default for Line {
     fn default() -> Self {
         Self {
-            orders: BTreeSet::new(),
+            orders: BTreeMap::new(),
+            unpriced: Vec::new(),
+            sums: Sums::default(),
+            at: None,
             state: State::Fresh,
         }
+    }
+}
+
+/// What a check reads of the other resting orders of its line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Rest {
+    /// The lots they sell, where the line is spot (read for it only).
+    selling: u128,
+    /// The lots of those that reduce the position, as `Gate::check` walks
+    /// them: in `OrderId` order, each that fits in what is left of it.
+    reducing: u64,
+}
+
+impl Rest {
+    fn of(entries: &[OrderEntry], q: i64) -> Self {
+        Self {
+            selling: entries
+                .iter()
+                .filter(|e| e.side == Side::Sell)
+                .map(|e| u128::from(e.leaves.0))
+                .sum(),
+            reducing: reducing(entries.iter().map(|e| (e.side, e.leaves.0)), q),
+        }
+    }
+}
+
+/// The lots of `orders` that reduce a position `q`.
+fn reducing(orders: impl Iterator<Item = (Side, u64)>, q: i64) -> u64 {
+    let opposite = match q.signum() {
+        1 => Side::Sell,
+        -1 => Side::Buy,
+        _ => return 0,
+    };
+    let mut room = q.unsigned_abs();
+    for (_, leaves) in orders.filter(|(side, _)| *side == opposite) {
+        if leaves <= room {
+            room -= leaves;
+        }
+        if room == 0 {
+            break;
+        }
+    }
+    q.unsigned_abs() - room
+}
+
+impl Line {
+    /// What a check reads of the orders but `skip`, whose sums are `sums`.
+    fn rest(&self, sums: &Sums, q: i64, skip: Option<OrderId>) -> Rest {
+        let orders = self.orders.iter().filter(|(o, _)| Some(**o) != skip);
+        Rest {
+            selling: sums.offered.unsigned_abs(),
+            reducing: reducing(orders.filter_map(|(_, p)| p.map(|p| (p.side, p.leaves))), q),
+        }
+    }
+
+    fn insert(&mut self, id: OrderId) {
+        self.remove(id);
+        self.orders.insert(id, None);
+        self.unpriced.push(id);
+    }
+
+    fn remove(&mut self, id: OrderId) {
+        if let Some(Some(part)) = self.orders.remove(&id) {
+            match self.sums.without(&part) {
+                Some(sums) => self.sums = sums,
+                None => self.at = None,
+            }
+        }
+    }
+
+    /// The sums over the line's orders in `table`, pricing only what was
+    /// written since the last time at the same mark, index and class;
+    /// `None` if an order has no price.
+    fn price<P: Prices>(
+        &mut self,
+        env: &Env<'_, P>,
+        table: &OrderTable,
+        id: InstrumentId,
+        kind: InstrumentKind,
+        q: i64,
+    ) -> Option<Sums> {
+        let at = (env.prices.mark(id), env.prices.index(), q >= 0);
+        let all = self.at != Some(at);
+        if all {
+            self.sums = Sums::default();
+            self.unpriced = self.orders.keys().copied().collect();
+        }
+        self.at = None;
+        for o in std::mem::take(&mut self.unpriced) {
+            // One removed since, or written twice, is not priced again.
+            let Some(slot) = self.orders.get_mut(&o).filter(|s| all || s.is_none()) else {
+                continue;
+            };
+            let Some(e) = table.get(o) else {
+                continue;
+            };
+            let part = part(env, id, kind, q, e.side, e.leaves.0, e.limit)?;
+            self.sums = self.sums.with(&part)?;
+            *slot = Some(part);
+        }
+        self.at = Some(at);
+        Some(self.sums)
+    }
+
+    /// Drops every part: a line that does not answer is priced whole the
+    /// next time.
+    fn unprice(&mut self) {
+        self.orders.values_mut().for_each(|p| *p = None);
+        self.unpriced.clear();
+        self.sums = Sums::default();
+        self.at = None;
     }
 }
 
@@ -246,6 +457,51 @@ fn terms_v1<P: Prices>(
     (abs < LIMIT).then_some(Terms { res, dv, im, abs })
 }
 
+/// The part of an order of `leaves` lots at `limit` on line `id` of a
+/// position `q`, each figure from the call the full path makes.
+fn part<P: Prices>(
+    env: &Env<'_, P>,
+    id: InstrumentId,
+    kind: InstrumentKind,
+    q: i64,
+    side: Side,
+    leaves: u64,
+    limit: Ticks,
+) -> Option<Part> {
+    let ledger = env.ledger;
+    let (class, cash, extra, abs) = if funded(kind, q, side) {
+        let cash = ledger.order_cash(id, limit, Lots(leaves)).ok()?;
+        let fee = ledger
+            .max_fee(id, limit, Lots(leaves), env.prices.index())
+            .ok()?
+            .get();
+        (Class::Funded, cash, fee, mag(cash).checked_add(mag(fee))?)
+    } else if kind == InstrumentKind::Spot {
+        (Class::Spot, 0, 0, 0)
+    } else if leaves == 0 {
+        (Class::Margined, 0, 0, 0)
+    } else {
+        let cash = ledger.order_cash(id, limit, Lots(leaves)).ok()?;
+        let mark = env.prices.mark(id)?;
+        let value = ledger.value(id, i64::try_from(leaves).ok()?, mark).ok()?;
+        let loss = match side {
+            Side::Buy => cash.checked_sub(value)?,
+            Side::Sell => value.checked_sub(cash)?,
+        }
+        .max(0);
+        let abs = mag(cash).checked_add(mag(value))?.checked_add(mag(loss))?;
+        (Class::Margined, cash, loss, abs)
+    };
+    Some(Part {
+        side,
+        leaves,
+        class,
+        cash,
+        extra,
+        abs,
+    })
+}
+
 /// The `xynthex-m2/2` line terms matching [`Ledger::pre_trade_figures_v2`]:
 /// `im` is the maximum over `q`, `q + buys`, and `q - sells`, and `dv` is
 /// the negated sum of per-order mark-to-limit losses (with short-option
@@ -310,7 +566,43 @@ fn terms_v2<P: Prices>(
     if let Some(p) = probe {
         fold(p.side, p.qty, p.price, &mut abs)?;
     }
-    if !margined {
+    let sums = Sums {
+        res,
+        buys,
+        sells,
+        buy_loss,
+        sell_loss,
+        buy_cash: buy_cash_sum,
+        offered: 0,
+        active: usize::from(has_active_order),
+        abs,
+    };
+    terms_of(env, id, kind, q, &sums)
+}
+
+/// The `xynthex-m2/2` terms of a line of position `q` from the sums over
+/// its orders.
+fn terms_of<P: Prices>(
+    env: &Env<'_, P>,
+    id: InstrumentId,
+    kind: InstrumentKind,
+    q: i64,
+    sums: &Sums,
+) -> Option<Terms> {
+    let ledger = env.ledger;
+    let Sums {
+        res,
+        buys,
+        sells,
+        mut buy_loss,
+        sell_loss,
+        buy_cash: buy_cash_sum,
+        active,
+        mut abs,
+        ..
+    } = *sums;
+    let has_active_order = active > 0;
+    if kind == InstrumentKind::Spot {
         return (abs < LIMIT).then_some(Terms {
             res,
             dv: 0,
@@ -433,7 +725,7 @@ impl AccountM2 {
     ) -> Vec<OrderEntry> {
         self.lines.get(&id).map_or_else(Vec::new, |line| {
             line.orders
-                .iter()
+                .keys()
                 .filter(|o| Some(**o) != skip)
                 .filter_map(|o| table.get(*o).copied())
                 .collect()
@@ -463,9 +755,16 @@ impl AccountM2 {
             self.lines.remove(&id);
             return;
         }
-        let entries = self.entries(table, id, None);
         let (mark, index) = (env.prices.mark(id), env.prices.index());
-        let state = match terms(env, account, id, &entries, None) {
+        let found = if env.v2 {
+            self.priced(env, table, account, id)
+        } else {
+            if let Some(line) = self.lines.get_mut(&id) {
+                line.unpriced.clear();
+            }
+            terms_v1(env, account, id, &self.entries(table, id, None), None)
+        };
+        let state = match found {
             Some(t) => {
                 self.add(t);
                 State::Ok(t, mark, index)
@@ -478,6 +777,54 @@ impl AccountM2 {
         if let Some(line) = self.lines.get_mut(&id) {
             line.state = state;
         }
+    }
+
+    /// Line `id`'s `xynthex-m2/2` terms from the sums of its parts.
+    fn priced<P: Prices>(
+        &mut self,
+        env: &Env<'_, P>,
+        table: &OrderTable,
+        account: AccountId,
+        id: InstrumentId,
+    ) -> Option<Terms> {
+        let kind = env.ledger.instrument_spec(id)?.spec().kind;
+        let q = env.ledger.position(account, id).q;
+        let line = self.lines.get_mut(&id)?;
+        let found = line
+            .price(env, table, id, kind, q)
+            .and_then(|sums| terms_of(env, id, kind, q, &sums));
+        if found.is_none() {
+            line.unprice();
+        }
+        found
+    }
+
+    /// The same sums read whole from the table and the ledger, each line by
+    /// its walk: the reference of the property tests.
+    fn walked<P: Prices>(
+        env: &Env<'_, P>,
+        table: &OrderTable,
+        account: AccountId,
+    ) -> Option<(i128, i128, i128)> {
+        let mut lines: BTreeMap<InstrumentId, Vec<OrderEntry>> = BTreeMap::new();
+        for e in table.iter().filter(|e| e.account == account) {
+            lines.entry(e.instrument).or_default().push(*e);
+        }
+        for ((a, id), p) in env.ledger.positions() {
+            if *a == account && p.q != 0 {
+                lines.entry(*id).or_default();
+            }
+        }
+        let mut sums = (0_i128, 0_i128, 0_i128);
+        for (id, entries) in &lines {
+            let t = terms(env, account, *id, entries, None)?;
+            sums = (
+                sums.0.checked_add(t.res)?,
+                sums.1.checked_add(t.dv)?,
+                sums.2.checked_add(t.im)?,
+            );
+        }
+        Some(sums)
     }
 
     /// Recomputes the dirty lines, and, if a mark or the index was written
@@ -611,18 +958,14 @@ impl M2Records {
                 && let Some(rec) = self.accounts.get_mut(&account)
             {
                 if let Some(line) = rec.lines.get_mut(&instrument) {
-                    line.orders.remove(id);
+                    line.remove(*id);
                 }
                 rec.dirty.insert(instrument);
             }
             if let Some(e) = table.get(*id)
                 && let Some(rec) = self.accounts.get_mut(&e.account)
             {
-                rec.lines
-                    .entry(e.instrument)
-                    .or_default()
-                    .orders
-                    .insert(*id);
+                rec.lines.entry(e.instrument).or_default().insert(*id);
                 rec.dirty.insert(e.instrument);
                 self.owners.insert(*id, (e.account, e.instrument));
             }
@@ -638,12 +981,8 @@ impl M2Records {
     ) -> (AccountM2, Vec<(OrderId, InstrumentId)>) {
         let mut rec = AccountM2::default();
         let mut owned = Vec::new();
-        for e in table.iter().filter(|e| e.account == account) {
-            rec.lines
-                .entry(e.instrument)
-                .or_default()
-                .orders
-                .insert(e.id);
+        for e in table.of_account(account) {
+            rec.lines.entry(e.instrument).or_default().insert(e.id);
             owned.push((e.id, e.instrument));
         }
         for ((a, id), p) in env.ledger.positions() {
@@ -768,9 +1107,8 @@ impl M2Records {
         let rec = self.accounts.get_mut(&account)?;
         rec.pending = None;
         rec.refresh(&env, table, account, mark_writes);
-        let (fresh, _) = Self::build(&env, table, account, mark_writes);
-        let ok = |r: &AccountM2| (r.bad == 0 && !r.stale).then_some((r.res, r.dv, r.im));
-        Some([ok(rec)?, ok(&fresh)?])
+        let record = (rec.bad == 0 && !rec.stale).then_some((rec.res, rec.dv, rec.im));
+        Some([record?, AccountM2::walked(&env, table, account)?])
     }
 
     /// The full path of `Gate::check` under M2, from the record.
@@ -795,8 +1133,9 @@ impl M2Records {
         let index = env.prices.index();
         let q = ledger.position(account, id).q;
         let is_funded = funded(kind, q, order.side);
-        let entries = rec.entries(table, id, replacing.map(|r| r.id));
-        let stored = match rec.lines.get(&id).map(|l| l.state) {
+        let skip = replacing.map(|r| r.id);
+        let line = rec.lines.get(&id);
+        let stored = match line.map(|l| l.state) {
             Some(State::Ok(t, ..)) => t,
             None => Terms {
                 res: 0,
@@ -808,22 +1147,54 @@ impl M2Records {
         };
         // The line without the replaced order, and with the order folded in
         // as `pre_trade` folds it (a zero-size probe if it is cash funded).
-        let without = terms(env, account, id, &entries, None)?;
         let spot_sell = kind == InstrumentKind::Spot && !is_funded;
-        let with = if spot_sell {
-            without
+        let probe = Probe {
+            side: order.side,
+            qty: if is_funded { 0 } else { order.qty.0 },
+            price: limit,
+        };
+        let (without, with, rest) = if env.v2 {
+            let none = Line::default();
+            let line = line.unwrap_or(&none);
+            let replaced = skip.and_then(|o| line.orders.get(&o).copied().flatten());
+            let sums = match &replaced {
+                Some(part) => line.sums.without(part)?,
+                None => line.sums,
+            };
+            let without = match replaced {
+                Some(_) => terms_of(env, id, kind, q, &sums)?,
+                None => stored,
+            };
+            let with = if probe.qty == 0 || spot_sell {
+                without
+            } else {
+                let part = part(env, id, kind, q, probe.side, probe.qty, probe.price)?;
+                terms_of(env, id, kind, q, &sums.with(&part)?)?
+            };
+            if cfg!(debug_assertions) {
+                let entries = rec.entries(table, id, skip);
+                let walk = |p| terms(env, account, id, &entries, p);
+                assert_eq!(Some(without), walk(None), "the line without the order");
+                if !spot_sell {
+                    assert_eq!(Some(with), walk(Some(probe)), "the line with the order");
+                }
+                let (whole, rest) = (Rest::of(&entries, q), line.rest(&sums, q, skip));
+                if kind == InstrumentKind::Spot {
+                    assert_eq!(whole.selling, rest.selling, "the lots for sale");
+                } else {
+                    assert_eq!(whole.reducing, rest.reducing, "the lots that reduce");
+                }
+            }
+            (without, with, line.rest(&sums, q, skip))
         } else {
-            terms(
-                env,
-                account,
-                id,
-                &entries,
-                Some(Probe {
-                    side: order.side,
-                    qty: if is_funded { 0 } else { order.qty.0 },
-                    price: limit,
-                }),
-            )?
+            let entries = rec.entries(table, id, skip);
+            let without = terms(env, account, id, &entries, None)?;
+            let with = if spot_sell {
+                without
+            } else {
+                terms(env, account, id, &entries, Some(probe))?
+            };
+            (without, with, Rest::of(&entries, q))
         };
         let cash = ledger.order_cash(id, limit, order.qty).ok()?;
         let max_fee = ledger.max_fee(id, limit, order.qty, index).ok()?.get();
@@ -853,11 +1224,7 @@ impl M2Records {
             let xyz = ledger
                 .balance(LedgerAccount::Participant(account), Asset::Base)
                 .ok()?;
-            let selling: u128 = entries
-                .iter()
-                .filter(|e| e.side == Side::Sell)
-                .map(|e| u128::from(e.leaves.0))
-                .sum();
+            let selling = rest.selling;
             if selling > u128::from(u64::MAX) {
                 return None;
             }
@@ -868,21 +1235,6 @@ impl M2Records {
                 Err(AdmissionReject::InsufficientCollateral)
             });
         }
-        // The room walk of `Gate::check` over the line's margined orders.
-        let mut room = q.unsigned_abs();
-        let mut reducing = 0_u64;
-        if kind != InstrumentKind::Spot {
-            for e in entries.iter().filter(|e| !funded(kind, q, e.side)) {
-                let opposite = match e.side {
-                    Side::Buy => q < 0,
-                    Side::Sell => q > 0,
-                };
-                if opposite && e.leaves.0 <= room {
-                    room -= e.leaves.0;
-                    reducing += e.leaves.0;
-                }
-            }
-        }
         let risk = OrderRisk {
             instrument: id,
             side: ledger_side(order.side),
@@ -890,7 +1242,10 @@ impl M2Records {
             price: limit,
         };
         let fee = if is_funded { 0 } else { max_fee };
-        if ledger.is_risk_reducing(account, &risk, reducing).ok()? {
+        if ledger
+            .is_risk_reducing(account, &risk, rest.reducing)
+            .ok()?
+        {
             let Some(price) = loss_at else {
                 return Some(Ok(()));
             };

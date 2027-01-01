@@ -19,6 +19,7 @@ pub mod lockstep_rfull;
 pub mod noise;
 pub mod observe;
 pub mod presence;
+mod replica;
 pub mod rfull;
 pub mod rm2;
 pub mod rm4;

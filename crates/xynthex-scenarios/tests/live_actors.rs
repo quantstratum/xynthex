@@ -205,6 +205,10 @@ struct Ran {
     dir: support::RunDir,
     runs: PathBuf,
     store: RosterStore,
+    /// The hash of its outputs.
+    hash: String,
+    /// How many times the parity and the relation arbitrageurs looked.
+    looks: (u64, u64),
 }
 
 impl Drop for Ran {
@@ -313,6 +317,9 @@ fn changed_with(
     let sent = std::mem::take(&mut hub.sent);
     drop(hub);
 
+    let looks = run
+        .takers
+        .map_or((0, 0), |t| (t.parity_scans, t.relation_scans));
     let dir = support::RunDir::new(&format!("live-{name}"));
     let m = write_rfull_run(&dir, &cfg, &run, fingerprint_input()).expect("written");
     replay_any(&dir, &fingerprint_input(), false).expect("replays");
@@ -334,6 +341,12 @@ fn changed_with(
         dir,
         runs,
         store,
+        looks,
+        hash: run
+            .tape
+            .output_hash
+            .iter()
+            .fold(String::new(), |h, b| h + &format!("{b:02x}")),
     };
     (ran, venue)
 }
@@ -971,6 +984,109 @@ fn the_limit_of_orders_is_of_what_runs_now() {
     assert_eq!(ran.live("mm-fut-2")["state"], "running");
     assert_eq!(ran.live("mm-options-2")["state"], "running");
     assert_eq!(ran.live("mm-perp-2"), Value::Null);
+}
+
+/// Arbitrageurs added, given another latency, stopped and started again
+/// while the run goes on, with messages on their way to them, do what they
+/// did when each message of their feeds was an event: the hash is of that
+/// version (1.2.116).
+#[test]
+fn arbitrageurs_change_with_messages_on_their_way() {
+    let (parity, relation) = ("arb-parity-1", "arb-relation-1");
+    let latency = |fixed: u64, mean: u64| json!({ "floorNs": fixed, "meanNs": mean });
+    let set = |s: &RosterStore, id: &str, data: Value, tau: &str| {
+        let doc = now(s, &[id], |a| {
+            let arb = &mut at(a, id)["actor"];
+            arb["marketData"] = data;
+            arb["tau"] = json!(tau);
+        });
+        assert_eq!(doc["live"]["waiting"], json!([]), "{id}: {}", doc["live"]);
+    };
+    let on = |s: &RosterStore, ids: &[&str], on: bool| {
+        now(s, ids, |a| {
+            for id in ids {
+                at(a, id)["enabled"] = json!(on);
+            }
+        });
+    };
+    let new = ["new-parity", "new-relation"];
+    let script: Script<'_> = vec![
+        (
+            10,
+            Box::new(|s| {
+                let doc = now(s, &new, |a| {
+                    for (id, from) in new.iter().zip([parity, relation]) {
+                        let mut e = at(a, from).clone();
+                        (e["id"], e["name"]) = (json!(id), json!(id));
+                        e["actor"]["tau"] = json!("0.0005");
+                        if *from == *relation {
+                            e["actor"]["relations"] = json!(["perpBasis"]);
+                            e["actor"]["basisIntervals"] = json!(900);
+                        }
+                        a.as_array_mut().expect("a list").push(e);
+                    }
+                });
+                assert_eq!(doc["live"]["waiting"], json!([]), "{}", doc["live"]);
+            }),
+        ),
+        // Far slower, then fast again with the slow messages on their way.
+        (
+            25,
+            Box::new(|s| set(s, parity, latency(400_000_000, 90_000_000), "0.001")),
+        ),
+        (
+            26,
+            Box::new(|s| set(s, relation, latency(700_000_000, 0), "0.001")),
+        ),
+        (
+            40,
+            Box::new(|s| set(s, parity, latency(100_000, 0), "0.0008")),
+        ),
+        (
+            41,
+            Box::new(|s| set(s, relation, latency(100_000, 50_000), "0.0008")),
+        ),
+        (44, Box::new(|s| on(s, &[new[0], relation], false))),
+        (55, Box::new(|s| on(s, &[new[0], relation], true))),
+        (
+            60,
+            Box::new(|s| {
+                let doc = now(s, &["push-1", "push-2"], |a| {
+                    // Takers who only buy futures take them off the parity.
+                    for (id, from) in [("push-1", "retail-1"), ("push-2", "retail-2")] {
+                        let mut e = at(a, from).clone();
+                        (e["id"], e["name"]) = (json!(id), json!(id));
+                        let r = &mut e["actor"];
+                        r["buyPerMille"] = json!(1_000);
+                        r["meanGapNs"] = json!(100_000_000);
+                        (r["minLots"], r["maxLots"]) = (json!(400), json!(500));
+                        (r["spot"], r["perpetual"], r["option"]) = (json!(0), json!(1), json!(0));
+                        r["future"] = json!(20);
+                        a.as_array_mut().expect("a list").push(e);
+                    }
+                });
+                assert_eq!(doc["live"]["waiting"], json!([]), "{}", doc["live"]);
+            }),
+        ),
+        (95, Box::new(|s| on(s, &new, false))),
+    ];
+    let (ran, venue) = changed("latency", 130, script);
+    for id in [parity, relation] {
+        assert_eq!(ran.live(id)["state"], "running", "{id}");
+    }
+    let traded = [parity, relation, new[0], new[1]].map(|id| {
+        let of = ran.agents(&venue, id);
+        of.iter()
+            .filter_map(|a| ran.orders.get(a))
+            .map(BTreeSet::len)
+            .sum::<usize>()
+    });
+    assert!(traded.iter().sum::<usize>() > 0, "one trades: {traded:?}");
+    assert_eq!(ran.looks, (6_583, 8_224));
+    assert_eq!(
+        ran.hash,
+        "97909449920abaf6938a655a2c54589ce79d37e8f1dad9f0af9d25281f31602b"
+    );
 }
 
 /// Actors of every type start on reserve accounts and trade; past the

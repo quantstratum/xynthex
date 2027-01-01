@@ -150,6 +150,8 @@ pub struct Arbitrageur {
     seen: Option<Decimal>,
     /// What each strike read when it last gave no package.
     quiet: Vec<Option<Quiet>>,
+    /// The last look.
+    looked: Option<Looked>,
 }
 
 /// What a strike read when it gave no package. The answer is a pure function
@@ -162,6 +164,26 @@ struct Quiet {
     discount: Decimal,
     /// The index and the instant, if the exact evaluation read them.
     exact: Option<(Decimal, Timestamp)>,
+}
+
+/// The best edge a look found, with what it read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Looked {
+    t: SimTime,
+    tops: BTreeMap<InstrumentId, BookTop>,
+    discount: Decimal,
+    index: Decimal,
+    best: Option<Decimal>,
+}
+
+/// What an arbitrageur worked out of its strikes, for another with the same
+/// strikes, package and threshold: both answers are pure functions of what
+/// they read, which goes with them.
+#[derive(Debug, Clone)]
+pub struct Known {
+    params: ArbParams,
+    quiet: Vec<Option<Quiet>>,
+    looked: Option<Looked>,
 }
 
 fn ms(t: SimTime) -> Timestamp {
@@ -199,6 +221,7 @@ impl Arbitrageur {
             look: false,
             seen: None,
             quiet: Vec::new(),
+            looked: None,
         }
     }
 
@@ -221,6 +244,36 @@ impl Arbitrageur {
         (self.seen, self.params.tau)
     }
 
+    /// What it worked out of its strikes, for one alike.
+    #[must_use]
+    pub fn known(&self) -> Known {
+        Known {
+            params: self.params.clone(),
+            quiet: self.quiet.clone(),
+            looked: self.looked.clone(),
+        }
+    }
+
+    /// Puts what it worked out since in `known`, of one alike.
+    pub fn teach(&self, known: &mut Known) {
+        known.quiet.clone_from(&self.quiet);
+        if self.looked != known.looked {
+            known.looked.clone_from(&self.looked);
+        }
+    }
+
+    /// Takes what one alike worked out, and answers whether it was alike: it
+    /// decides the same, without working it out again.
+    pub fn learn(&mut self, known: &Known) -> bool {
+        let (a, b) = (&self.params, &known.params);
+        let alike = a.tau == b.tau && a.package == b.package && a.strikes == b.strikes;
+        if alike {
+            self.quiet.clone_from(&known.quiet);
+            self.looked.clone_from(&known.looked);
+        }
+        alike
+    }
+
     /// Starts no more packages: it only works the one under way to its end
     /// (ADR 0033, an actor about to be changed or removed).
     pub const fn wind_down(&mut self) {
@@ -236,6 +289,7 @@ impl Arbitrageur {
         self.params.strikes = strikes;
         self.working = None;
         self.quiet.clear();
+        self.looked = None;
     }
 
     /// The strikes of its chain.
@@ -418,10 +472,29 @@ impl Arbitrageur {
         }
         if std::mem::take(&mut self.look) {
             let q = self.params.package;
-            let strikes = self.params.strikes.iter();
-            self.seen = strikes
-                .filter_map(|s| executable_edge(s, tops, discount, index, q, t))
-                .max();
+            self.seen = match &self.looked {
+                Some(l)
+                    if l.t == t
+                        && l.discount == discount
+                        && l.index == index
+                        && l.tops == *tops =>
+                {
+                    l.best
+                }
+                _ => {
+                    let strikes = self.params.strikes.iter();
+                    strikes
+                        .filter_map(|s| executable_edge(s, tops, discount, index, q, t))
+                        .max()
+                }
+            };
+            self.looked = Some(Looked {
+                t,
+                tops: tops.clone(),
+                discount,
+                index,
+                best: self.seen,
+            });
         }
         let at = ms(t);
         let deadline = t.checked_add(self.params.deadline).ok().map(ms);

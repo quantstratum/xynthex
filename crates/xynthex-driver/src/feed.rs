@@ -131,7 +131,7 @@ pub struct Feed {
     instruments: BTreeSet<InstrumentId>,
     conflation: Conflation,
     latency: Latency,
-    /// The books as the core left them, for conflation.
+    /// The books as the core left them, for conflation and [`Feed::fork`].
     source: BTreeMap<(InstrumentId, Side, Ticks), Lots>,
     /// The books as delivered.
     levels: BTreeMap<(InstrumentId, Side, Ticks), Lots>,
@@ -139,6 +139,8 @@ pub struct Feed {
     last_delivery: Option<SimTime>,
     dirty: BTreeSet<InstrumentId>,
     next_top: Option<SimTime>,
+    /// False when nothing reads the source ([`Feed::without_source`]).
+    keeps_source: bool,
 }
 
 impl Feed {
@@ -168,7 +170,20 @@ impl Feed {
             last_delivery: None,
             dirty: BTreeSet::new(),
             next_top: None,
+            keeps_source: true,
         })
+    }
+
+    /// Keeps no books as the core left them, only as delivered: what it
+    /// delivers, and when, is the same. For a feed of every delta that is
+    /// never forked; any other feed reads them, and stays as it is.
+    #[must_use]
+    pub fn without_source(mut self) -> Self {
+        if self.conflation == Conflation::EveryDelta {
+            self.keeps_source = false;
+            self.source.clear();
+        }
+        self
     }
 
     /// A feed `id` of `instruments` that starts now from the books this one
@@ -183,6 +198,7 @@ impl Feed {
         latency: LatencyModel,
         run_seed: u64,
     ) -> Self {
+        debug_assert!(self.keeps_source, "a fork of a feed without its source");
         let instruments: BTreeSet<InstrumentId> = instruments.into_iter().collect();
         let source: BTreeMap<_, _> = self
             .source
@@ -199,6 +215,7 @@ impl Feed {
             last_delivery: None,
             dirty: BTreeSet::new(),
             next_top: None,
+            keeps_source: true,
         }
     }
 
@@ -318,13 +335,15 @@ impl Feed {
             if let CoreOutput::Level(delta) = output
                 && self.instruments.contains(&delta.instrument)
             {
-                let key = (delta.instrument, delta.side, delta.price);
-                if delta.qty.0 == 0 {
-                    self.source.remove(&key);
-                } else {
-                    self.source.insert(key, delta.qty);
+                if self.keeps_source {
+                    let key = (delta.instrument, delta.side, delta.price);
+                    if delta.qty.0 == 0 {
+                        self.source.remove(&key);
+                    } else {
+                        self.source.insert(key, delta.qty);
+                    }
+                    self.dirty.insert(delta.instrument);
                 }
-                self.dirty.insert(delta.instrument);
                 deltas.push(*delta);
             }
         }
@@ -350,10 +369,21 @@ impl Feed {
         let Some(message) = message else {
             return Ok(None);
         };
+        Ok(Some((self.schedule(t)?, message)))
+    }
+
+    /// The instant a message of `t` arrives: `max(t + latency, previous
+    /// delivery)`. [`Feed::on_outputs`] calls it for the messages it makes; a
+    /// caller that shares one message among several feeds, for each.
+    ///
+    /// # Errors
+    ///
+    /// [`FeedError::Overflow`].
+    pub fn schedule(&mut self, t: SimTime) -> Result<SimTime, FeedError> {
         let drawn = self.latency.after(t)?;
         let at = self.last_delivery.map_or(drawn, |last| drawn.max(last));
         self.last_delivery = Some(at);
-        Ok(Some((at, message)))
+        Ok(at)
     }
 }
 

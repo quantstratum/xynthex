@@ -471,7 +471,7 @@ impl Venue {
     #[doc(hidden)]
     pub fn admission_sums(&mut self, account: AccountId) -> Option<[(i128, i128, i128); 2]> {
         let index = self.refs.index();
-        let marks = self.marks.clone();
+        let marks = &self.marks;
         let prices = move |id| FillPrices {
             index,
             mark: marks.get(&id).copied(),
@@ -1582,7 +1582,7 @@ impl Venue {
                 }
                 let command = &self.cross_session(command);
                 let index = self.refs.index();
-                let marks = self.marks.clone();
+                let marks = &self.marks;
                 let prices = move |id| FillPrices {
                     index,
                     mark: marks.get(&id).copied(),
@@ -2783,7 +2783,7 @@ impl Venue {
             },
         };
         let index = self.refs.index();
-        let marks = self.marks.clone();
+        let marks = &self.marks;
         let prices = move |id| FillPrices {
             index,
             mark: marks.get(&id).copied(),
@@ -2791,7 +2791,7 @@ impl Venue {
         let input = CoreInput::Order(OrderCommand::New(order));
         let outputs = self
             .exchange
-            .apply_admitted_from(seq, t, &input, *core, &prices);
+            .apply_admitted_from(seq, t, &input, *core, prices);
         *core = count(*core, outputs.len())?;
         fatal_free(&outputs)?;
         out.extend(outputs.into_iter().map(VenueOutput::Core));
@@ -3115,7 +3115,7 @@ impl TriggerHost for Host<'_> {
 
     fn execute(&mut self, order: NewOrder) -> Result<Vec<(InstrumentId, Ticks)>, String> {
         let index = self.venue.refs.index();
-        let marks = self.venue.marks.clone();
+        let marks = &self.venue.marks;
         let prices = move |id| FillPrices {
             index,
             mark: marks.get(&id).copied(),
@@ -3129,7 +3129,7 @@ impl TriggerHost for Host<'_> {
         let closes_leg = order.flags.leg.is_some() && order.flags.only_reduces(order.side);
         let exchange = &mut self.venue.exchange;
         exchange.exchange_mut().set_closing_child(closes_leg);
-        let outputs = exchange.apply_admitted_from(self.seq, self.t, &input, self.core, &prices);
+        let outputs = exchange.apply_admitted_from(self.seq, self.t, &input, self.core, prices);
         exchange.exchange_mut().set_closing_child(false);
         self.core = count(self.core, outputs.len())?;
         let fatal = outputs

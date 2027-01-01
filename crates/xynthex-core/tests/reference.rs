@@ -766,6 +766,46 @@ fn an_expiry_before_a_listed_future_interpolates_the_carry() {
     );
 }
 
+/// The options of one mark event share the discount and the term of their
+/// expiry, and a call and a put the kernel of their strike: each gets the
+/// value it has alone on the venue, before and inside its window.
+#[test]
+fn a_mark_is_the_same_alone_and_with_the_rest_of_its_chain() {
+    let mut chain = Vec::new();
+    for (expiry, window) in [(500, 2), (500, 2), (900, 3), (4_000, 60)] {
+        for strike in [90, 100, 110] {
+            for right in [OptionRight::Call, OptionRight::Put] {
+                let id = InstrumentId(10 + u32::try_from(chain.len()).unwrap());
+                chain.push(option_at(id, strike, right, sec(expiry), window));
+            }
+        }
+    }
+    let marks_of = |specs: &[ValidatedSpec], t: u64| {
+        let v = book_venue(&[]);
+        let mut p = params(IndexSource::Fundamental);
+        p.r = dec!(0.07);
+        p.vol.beta = dec!(-0.2);
+        let mut e = ReferenceEngine::new(p).unwrap();
+        for spec in specs {
+            e.list(spec, sec(0)).unwrap();
+        }
+        for s in 1..=t {
+            e.update_index(sec(s), Some(dec!(101)), v.ex.router())
+                .unwrap();
+            e.fix(sec(s)).unwrap();
+        }
+        e.marks(sec(t), v.ex.router()).unwrap()
+    };
+    for t in [1, 499, 898] {
+        let all = marks_of(&chain, t);
+        assert!(all.len() >= 12, "{}", all.len());
+        for m in &all {
+            let own = chain.iter().find(|s| s.spec().id == m.instrument).unwrap();
+            assert_eq!(marks_of(std::slice::from_ref(own), t), [*m]);
+        }
+    }
+}
+
 /// ECON 6.3 required tests. The later future `FAR` has its open-part forward
 /// below zero: `(60 * 50.5 - 48 * 100) / 12 < 0`.
 fn excluded_setup(with_near: bool) -> (Vec<MarkEvent>, MarkForward) {
