@@ -28,6 +28,7 @@ pub mod seal_async;
 pub mod serve;
 pub mod stable;
 pub mod takers;
+mod tops;
 
 /// Tape lines, one per input or output.
 pub type Lines = Vec<String>;
