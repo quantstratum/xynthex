@@ -15,7 +15,7 @@ import {
   type AuditPage,
   type RosterChange,
 } from './api';
-import { changedOf, cutText, movedOf, summary } from './changes';
+import { changedOf, cutText, movedOf, partsOf, summary } from './changes';
 import { Drawer } from './Drawer';
 import { LoadError, Loading } from './parts';
 import { TYPES } from './roster';
@@ -55,6 +55,9 @@ function Result({ of }: { of: string }) {
   return <span className={`${ui.badge} ${styles.badgeError}`}>{of}</span>;
 }
 
+const titled = (...parts: readonly (string | undefined)[]) =>
+  parts.filter((s) => s !== undefined && s !== '').join(' · ');
+
 /** Everything a change of the actors changes. */
 function ChangeDrawer({
   of: e,
@@ -67,9 +70,6 @@ function ChangeDrawer({
   openerRef: RefObject<HTMLElement | null>;
   onClose: () => void;
 }) {
-  const configured = changes.actors
-    .map((c) => ({ c, rows: changedOf(c) }))
-    .filter((a) => a.rows.length > 0);
   return (
     <Drawer
       title={e.action}
@@ -82,25 +82,30 @@ function ChangeDrawer({
           className={`${ui.caption} ${styles.warn} ${styles.flat}`}
         >{`${cutText(changes.cut)}.`}</p>
       )}
-      {movedOf(changes).map((g) => (
-        <Fragment key={g.label}>
-          <h3 className={`${ui.heading} ${styles.flat}`}>
-            {`${g.label} · ${grouped(g.names.length)}`}
-          </h3>
-          <p className={`${ui.label} ${ui.secondary} ${styles.flat} ${styles.names}`}>
-            {g.names.join(', ')}
-          </p>
-        </Fragment>
-      ))}
-      {configured.map(({ c, rows }, n) => (
-        // Two of a change may have had the same name.
-        <Fragment key={`${String(n)} ${c.actor}`}>
-          <h3 className={`${ui.heading} ${styles.flat} ${styles.names}`}>
-            {[c.actor, TYPES.find((t) => t.id === c.type)?.label]
-              .filter((s) => s !== undefined)
-              .join(' · ')}
-          </h3>
-          <Facts rows={rows} />
+      {partsOf(changes).map(({ actors, when }) => (
+        <Fragment key={when}>
+          {movedOf(actors).map((g) => (
+            <Fragment key={g.label}>
+              <h3 className={`${ui.heading} ${styles.flat}`}>
+                {titled(g.label, grouped(g.names.length), when)}
+              </h3>
+              <p className={`${ui.label} ${ui.secondary} ${styles.flat} ${styles.names}`}>
+                {g.names.join(', ')}
+              </p>
+            </Fragment>
+          ))}
+          {actors
+            .map((c) => ({ c, rows: changedOf(c) }))
+            .filter((a) => a.rows.length > 0)
+            .map(({ c, rows }, n) => (
+              // Two of a change may have had the same name.
+              <Fragment key={`${String(n)} ${c.actor}`}>
+                <h3 className={`${ui.heading} ${styles.flat} ${styles.names}`}>
+                  {titled(c.actor, TYPES.find((t) => t.id === c.type)?.label, when)}
+                </h3>
+                <Facts rows={rows} />
+              </Fragment>
+            ))}
         </Fragment>
       ))}
     </Drawer>
@@ -304,7 +309,7 @@ export function AuditLog({ onError }: { onError: (e: unknown) => boolean }) {
                         {e.by}
                       </td>
                       <td className={`${ui.text} ${styles.wrap}`} data-label="Action">
-                        {changes !== null && changes.actors.length > 0 ? (
+                        {changes !== null && partsOf(changes).length > 0 ? (
                           <>
                             <button
                               type="button"

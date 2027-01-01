@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The audit log of the admin panel says of "Apply now" what changed in the run, where it said what changed from the
+  saved actors. What such a change only saves is said once and apart, with "next run"; the CSV has it as "configured for
+  the next run".
+
 ## [1.2.123] - 2027-01-01
 
 ### Fixed
