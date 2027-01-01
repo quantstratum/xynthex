@@ -132,7 +132,11 @@ export function AdlNotice({
   const shown = all ? groups : groups.slice(0, NOTICE_POSITIONS);
   const any = account !== null && groups.length > 0;
   return (
-    <div className={any ? `${ui.notice} ${styles.adl}` : undefined}>
+    // Named only while there is one: a region of the page, not an empty one.
+    <section
+      className={any ? `${ui.notice} ${styles.adl}` : undefined}
+      aria-label={any ? 'auto-deleveraging' : undefined}
+    >
       <div className={styles.text}>
         {/* Always mounted and filled later, so a close is announced. Not atomic: of
             a later close only the sentence that changes is read. The list and the
@@ -200,6 +204,6 @@ export function AdlNotice({
           </button>
         </div>
       )}
-    </div>
+    </section>
   );
 }

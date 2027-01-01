@@ -123,6 +123,7 @@ describe('the words of an ADL close', () => {
     const region = live();
     c.emit(adl(1));
     expect(live()).toBe(region);
+    expect(screen.getByRole('region', { name: 'auto-deleveraging' }).contains(region)).toBe(true);
     expect(region.contains(screen.getByRole('button', { name: 'Dismiss' }))).toBe(false);
   });
 
