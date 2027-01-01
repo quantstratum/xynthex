@@ -453,10 +453,10 @@ describe('the page', () => {
     const it = page(roster(factory.slice(1)));
     await screen.findByRole('button', { name: 'Add actor' });
     expect(row('mm-spot-2').getByText('Removed next run')).toBeDefined();
-    await userEvent.click(screen.getByRole('button', { name: 'Keep mm-spot-2' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Keep it: mm-spot-2' }));
     await screen.findByText('mm-spot-2 stays.');
     expect(it.sent[0]?.actors?.map((e) => e.id)).toEqual(['mm-fut-2', 'retail-1', 'mm-spot-2']);
-    expect(screen.queryByRole('button', { name: 'Keep mm-spot-2' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Keep it: mm-spot-2' })).toBeNull();
   });
 
   it('asks before it removes, and says why it was not saved', async () => {

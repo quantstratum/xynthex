@@ -8,7 +8,7 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [1.2.115] - 2026-12-31
+## [1.2.115] - 2027-01-01
 
 ### Added
 
@@ -25,6 +25,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 - The estimate of the orders a second counts those requotes: 4,187 for the actors of the build, of 7,300.
 - Admin panel: a new market maker on the options starts with a skew no larger than its half spread; the hint of "Skew at
   the limits" is shorter, and "Requote move" has one.
+
+### Fixed
+
+- Admin panel: the name of "Keep it" for assistive tools starts with its text (N241).
 
 ## [1.2.114] - 2027-01-01
 

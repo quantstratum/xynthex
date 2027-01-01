@@ -894,7 +894,7 @@ function Row({
         {onKeep !== null && (
           <button
             type="button"
-            aria-label={`Keep ${of.name}`}
+            aria-label={`Keep it: ${of.name}`}
             className={`${ui.button} ${ui.ghostButton} ${ui.small}`}
             onClick={onKeep}
           >
