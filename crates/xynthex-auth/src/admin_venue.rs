@@ -541,8 +541,8 @@ mod tests {
         let of = |v: Value| super::reason_of(&v);
         assert_eq!(of(json!({ "reason": "run\nended" })), "run ended");
         assert_eq!(
-            of(json!({ "error": "levels: 1 to 128", "actor": "mm-spot-2" })),
-            "mm-spot-2: levels: 1 to 128"
+            of(json!({ "error": "levels: 1 to 250", "actor": "mm-spot-2" })),
+            "mm-spot-2: levels: 1 to 250"
         );
         assert_eq!(of(json!({})), "");
         assert_eq!(of(Value::Null), "");

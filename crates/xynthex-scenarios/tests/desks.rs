@@ -404,7 +404,7 @@ fn each_bound_of_a_desk_holds() {
         &|x| l(x).levels = 1,
         &|x| {
             l(x).levels = MAX_LEVELS;
-            l(x).limit = d("20");
+            l(x).limit = d("250");
         },
         &|x| l(x).limit = d("1000"),
         &|x| l(x).skew = Decimal::ZERO,
@@ -440,7 +440,7 @@ fn each_bound_of_a_desk_holds() {
         assert_eq!(x.check(), Ok(()), "good {n}");
         live(1, &[x]).validate().unwrap();
     }
-    let bad: [(Set, &str); 37] = [
+    let bad: [(Set, &str); 38] = [
         (&|x| o(x).own_move = Some(Decimal::ZERO), "move of a series"),
         (&|x| o(x).own_move = Some(d("1.01")), "move of a series"),
         (&|x| x.books = DeskBooks::default(), "at least one"),
@@ -461,7 +461,19 @@ fn each_bound_of_a_desk_holds() {
         (&|x| l(x).size = Decimal::ZERO, "size"),
         (&|x| l(x).size = d("0.5"), "whole lots of 1 XYZ"),
         (&|x| l(x).limit = d("1001"), "size"),
-        (&|x| l(x).limit = d("2"), "ladder"),
+        (
+            &|x| l(x).limit = d("2"),
+            "the ladder: one whole side is 3 XYZ and the inventory limit 2 XYZ: lower the levels or \
+             the size, or raise the limit",
+        ),
+        (
+            &|x| {
+                l(x).levels = MAX_LEVELS;
+                l(x).step = 20;
+                l(x).limit = d("250");
+            },
+            "is 5.07% from the price and the most is 5%: lower the levels to 246, or the step",
+        ),
         (&|x| l(x).half_spread = Decimal::ZERO, "ladder"),
         (&|x| l(x).half_spread = d("0.0001"), "ladder"),
         (&|x| l(x).half_spread = d("0.05"), "ladder"),

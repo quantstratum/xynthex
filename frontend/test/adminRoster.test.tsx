@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Drafts } from '../src/admin/ActorForm';
 import { Actors } from '../src/admin/Actors';
+import { grouped } from '../src/admin/api';
 import {
   conflictsOf,
   FIELDS,
@@ -176,8 +177,13 @@ describe('the fields', () => {
     const [levels] = FIELDS.maker;
     const buys = FIELDS.retail.find((f) => f.key === 'buyPerMille');
     if (levels === undefined || buys === undefined) throw new Error('fields');
-    expect(parse(levels, '129')).toEqual({ problem: 'From 1 to 128' });
-    expect(parse(levels, 'x')).toEqual({ problem: 'From 1 to 128' });
+    const [several] = FIELDS.desk;
+    if (several === undefined) throw new Error('fields');
+    for (const f of [levels, several]) {
+      expect(parse(f, '250')).toEqual({ value: 250 });
+      expect(parse(f, '251')).toEqual({ problem: 'From 1 to 250' });
+      expect(parse(f, 'x')).toEqual({ problem: 'From 1 to 250' });
+    }
     expect(parse(levels, '1.5')).toEqual({ problem: 'Fewer decimals' });
     expect(parse(buys, '52.5')).toEqual({ value: 525 });
   });
@@ -199,7 +205,7 @@ describe('the fields', () => {
     expect(Object.keys(of(maker('spot')))).toEqual(['halfSpread']);
     expect(Object.keys(of(maker('perpetual', '0.0001')))).toEqual(['halfSpread']);
     expect(of({ ...maker('spot', '0.0009'), limit: 999 })).toEqual({
-      limit: 'At least one whole side: 1,000 lots',
+      limit: 'At least one whole side: 1,000 lots. Or lower the levels or the size',
     });
     expect(Object.keys(of({ ...maker('spot', '0.0009'), refillNs: 5_500_000 }))).toEqual([
       'refillNs',
@@ -247,12 +253,12 @@ describe('the fields', () => {
       'linear.size': 'In steps of 1 XYZ on its books',
     });
     expect(of(desk, 'linear.limit', '4.99')).toEqual({
-      'linear.limit': 'At least one whole side: 5 XYZ',
+      'linear.limit': 'At least one whole side: 5 XYZ. Or lower the levels or the size',
     });
     // Past a thousand too.
     const wide = withValue(withValue(desk, 'linear.levels', 20), 'linear.size', '60');
     expect(of(wide, 'hedge.limit', '1000')).toEqual({
-      'linear.limit': 'At least one whole side: 1,200 XYZ',
+      'linear.limit': 'At least one whole side: 1,200 XYZ. Or lower the levels or the size',
     });
     expect(Object.keys(of(desk, 'linear.requoteMove', '0.00035'))).toEqual(['linear.requoteMove']);
     expect(Object.keys(of(desk, 'linear.refillNs', 1_500_000))).toEqual(['linear.refillNs']);
@@ -342,6 +348,53 @@ describe('the fields', () => {
     expect(conflictsOf(off, fast, 'd').size).toBe(0);
   });
 
+  it('say how many levels fit in the price band and in the orders a second', () => {
+    const of = (c: Config, at = roster()) => Object.fromEntries(conflictsOf(at, c, null));
+    // The same numbers as the service's test (tests/roster.rs).
+    const deep: Config = {
+      ...maker('spot', '0.0008'),
+      levels: 250,
+      step: 20,
+      size: 10,
+      sizeStep: 0,
+      skew: '0.0005',
+      limit: 2500,
+    };
+    expect(of(deep)).toEqual({
+      levels: 'The farthest passes 5% from the price: at most 244 with this step',
+    });
+    expect(of({ ...deep, levels: 244 })).toEqual({});
+    expect(of({ ...deep, levels: 245 })).not.toEqual({});
+    expect(of({ ...deep, step: 10 })).toEqual({});
+    // A part of a tick more is past it.
+    expect(of({ ...deep, levels: 244, step: 20, skew: '0.000601' })).toEqual({
+      levels: 'The farthest passes 5% from the price: at most 243 with this step',
+    });
+    expect(of({ ...deep, skew: '0.0493' }).skew).toBe('With the half spread, at most 500 bps');
+    const several = withValue(
+      withValue(withValue(newDesk(['spot', 'future']), 'linear.levels', 250), 'linear.step', 30),
+      'linear.limit',
+      '1000',
+    );
+    expect(of(several)['linear.levels']).toMatch(/^The farthest passes 5% from the price: at most/);
+    // 1,420 of the base and 120 of the makers; 500 of this one, 2 a level.
+    const room = (most: number) => roster(factory, { limits: { ordersPerSecond: most } });
+    const ok = { ...deep, step: 10 };
+    const said = (n: string, most: string, way: string) => ({
+      levels: `All active actors together would send about ${n} orders a second: the most is ${most}. ${way}`,
+    });
+    const now = ordersASecond(roster(), factory);
+    expect(of(ok, room(now + 500))).toEqual({});
+    const text = grouped;
+    expect(of(ok, room(now + 301))).toEqual(
+      said(text(now + 500), text(now + 301), 'At most 150 levels fit'),
+    );
+    expect(of({ ...ok, levels: 150 }, room(now + 301))).toEqual({});
+    expect(of(ok, room(now))).toEqual(
+      said(text(now + 500), text(now), 'It sends 500: deactivate others first'),
+    );
+  });
+
   it('have the quoting of the chosen books only', () => {
     const c = withBooks(newDesk(['spot', 'option']), ['option']);
     expect([c.books, c.linear]).toEqual([['option'], null]);
@@ -396,7 +449,7 @@ describe('the page', () => {
     await userEvent.type(levels, '500');
     await userEvent.click(screen.getByRole('button', { name: 'Save for next run' }));
     expect(it.sent).toEqual([]);
-    expect(screen.getByText('From 1 to 128')).toBeDefined();
+    expect(screen.getByText('From 1 to 250')).toBeDefined();
     expect(document.activeElement).toBe(levels);
     await userEvent.clear(levels);
     await userEvent.type(levels, '48');

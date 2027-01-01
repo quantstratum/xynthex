@@ -219,9 +219,12 @@ const signal = [
   position,
 ];
 
+/** The most levels a side of a market maker (rfull.rs `MAX_MAKER_LEVELS`). */
+const LEVELS = '250';
+
 /** The fields of a market maker of several books, by the part they set. */
 const LINEAR = [
-  field('linear.levels', 'Levels a side', '', '1', '20'),
+  field('linear.levels', 'Levels a side', '', '1', LEVELS),
   field('linear.step', 'Step', 'ticks', '1', '10000'),
   field('linear.size', 'Size of a level', 'XYZ', '0.001', '1000', 0, true),
   field('linear.limit', 'Inventory limit a book', 'XYZ', '0.001', '1000', 0, true),
@@ -256,7 +259,7 @@ const HEDGE = [
 export const FIELDS: Readonly<Record<ActorType, readonly Field[]>> = {
   desk: [...LINEAR, ...OPTIONS, ...DELTA, ...HEDGE],
   maker: [
-    field('levels', 'Levels a side', '', '1', '128'),
+    field('levels', 'Levels a side', '', '1', LEVELS),
     field('step', 'Step', 'ticks', '1', '10000'),
     field('size', 'Size', 'lots', '1', '1000000'),
     field('sizeStep', 'Size step', 'lots', '0', '1000'),
@@ -578,6 +581,29 @@ const times = (a: string, b: string) =>
   plain(exactMul(exact(publishedFromWire(a)), exact(publishedFromWire(b))));
 const TURNS = 'One fill would move the quotes past the half spread: lower it, or raise the limit';
 
+/**
+ * What is wrong with a ladder that passes the 5 % price band of the venue at
+ * the nominal price of 1,000, by the field to change: the farthest level
+ * counts from the half spread and the skew (rfull.rs `MakerLayout::check`).
+ */
+function bandConflict(c: Config, part: '' | 'linear.', out: Map<string, string>): void {
+  const quotes = sum(textAt(c, `${part}halfSpread`), textAt(c, `${part}skew`));
+  if (over(quotes, '0.05')) {
+    out.set(`${part}skew`, 'With the half spread, at most 500 bps');
+    return;
+  }
+  // In ticks: one is a hundred thousandth of the nominal price.
+  const room = wholeNumber(shiftPoint(quotes, 5).split('.')[0] ?? '') ?? 0;
+  const rest = shiftPoint(quotes, 5).includes('.') ? 1 : 0;
+  const step = numberAt(c, `${part}step`);
+  const fit = Math.floor((5000 - room - rest) / step) + 1;
+  if (numberAt(c, `${part}levels`) > fit)
+    out.set(
+      `${part}levels`,
+      `The farthest passes 5% from the price: at most ${String(fit)} with this step`,
+    );
+}
+
 /** The rules between the fields of a market maker of several books (desks.rs). */
 function deskConflicts(c: Config, out: Map<string, string>): void {
   const books = booksOf(c);
@@ -592,7 +618,10 @@ function deskConflicts(c: Config, out: Map<string, string>): void {
     const size = textAt(c, 'linear.size');
     const side = times(size, String(numberAt(c, 'linear.levels')));
     if (over(side, textAt(c, 'linear.limit')))
-      out.set('linear.limit', `At least one whole side: ${grouped(shiftPoint(side, 0))} XYZ`);
+      out.set(
+        'linear.limit',
+        `At least one whole side: ${grouped(shiftPoint(side, 0))} XYZ. Or lower the levels or the size`,
+      );
     for (const key of ['linear.size', 'linear.limit'])
       if (!within(textAt(c, key), places)) out.set(key, `In steps of ${step} XYZ on its books`);
     if (numberAt(c, 'linear.refillNs') % 1_000_000 !== 0)
@@ -600,6 +629,7 @@ function deskConflicts(c: Config, out: Map<string, string>): void {
     if (!over(textAt(c, 'linear.halfSpread'), textAt(c, 'linear.requoteMove')))
       out.set('linear.requoteMove', 'Under the half spread');
     if (over(size, limit)) out.set('hedge.limit', 'At least the size of a level');
+    bandConflict(c, 'linear.', out);
     const filled = times(
       size,
       String(books.reduce((n, b) => n + (b === 'option' ? 0 : b === 'future' ? FUTURES : 1), 0)),
@@ -630,8 +660,13 @@ function deskConflicts(c: Config, out: Map<string, string>): void {
 }
 
 /** The orders a second of an actor, as the service counts them (roster.rs
-    `orders_of`), and the field that sets them. */
-function ordersOf(c: Config): { readonly key: string; readonly rate: number } {
+    `orders_of`, in thousandths), and the field that sets them. */
+function ordersOf(c: Config): {
+  readonly key: string;
+  readonly rate: number;
+  /** Those of one level, where the levels set them. */
+  readonly aLevel?: number;
+} {
   // In thousandths, rounded down, as there.
   const every = (orders: number, gapNs: number) => Math.floor((orders * 1e12) / gapNs);
   // Every series at its interval, and those that follow their own marks in
@@ -657,6 +692,7 @@ function ordersOf(c: Config): { readonly key: string; readonly rate: number } {
       return {
         key: 'levels',
         rate: every(2 * numberAt(c, 'levels') * booksIn([textAt(c, 'book')]), 1e9),
+        aLevel: every(2 * booksIn([textAt(c, 'book')]), 1e9),
       };
     case 'desk': {
       const books = booksOf(c);
@@ -667,7 +703,7 @@ function ordersOf(c: Config): { readonly key: string; readonly rate: number } {
         ? optionsOfDesk(numberAt(c, 'options.requoteNs'), textAt(c, 'options.halfSpread'))
         : 0;
       return linear > options
-        ? { key: 'linear.levels', rate: linear + options }
+        ? { key: 'linear.levels', rate: linear + options, aLevel: every(2 * booksIn(books), 1e9) }
         : { key: 'options.requoteNs', rate: linear + options };
     }
     case 'retail':
@@ -791,10 +827,14 @@ export function conflictsOf(
     const n = numberAt(c, 'levels');
     const side = n * numberAt(c, 'size') + (numberAt(c, 'sizeStep') * n * (n - 1)) / 2;
     if (side > numberAt(c, 'limit'))
-      out.set('limit', `At least one whole side: ${grouped(String(side))} lots`);
+      out.set(
+        'limit',
+        `At least one whole side: ${grouped(String(side))} lots. Or lower the levels or the size`,
+      );
     if (numberAt(c, 'refillNs') % 1_000_000 !== 0) out.set('refillNs', 'Whole milliseconds');
     if (byValue(textAt(c, 'requoteMove'), textAt(c, 'halfSpread')) <= 0)
       out.set('requoteMove', 'Under the half spread');
+    bandConflict(c, '', out);
   }
   if (c.type === 'desk') deskConflicts(c, out);
   // One that is off is in no book, and sends nothing.
@@ -807,12 +847,24 @@ export function conflictsOf(
   }));
   const orders = ordersASecond(roster, [...roster.actors.filter((e) => e.id !== but), ...mine]);
   const most = roster.limits.ordersPerSecond;
-  const { key: sets } = ordersOf(c);
-  if (orders > most && !out.has(sets))
+  const { key: sets, rate, aLevel = 0 } = ordersOf(c);
+  if (orders > most && !out.has(sets)) {
+    // What the others leave, in levels: what to lower to.
+    const fit =
+      aLevel === 0
+        ? 0
+        : numberAt(c, sets) - Math.ceil(((orders - most) * 1000) / (aLevel * copies));
+    const way =
+      aLevel === 0
+        ? ''
+        : fit < 1
+          ? `. ${copies > 1 ? 'They send' : 'It sends'} ${grouped(String(Math.ceil((rate * copies) / 1000)))}: deactivate others first`
+          : `. At most ${String(fit)} levels fit`;
     out.set(
       sets,
-      `All active actors together would send about ${grouped(String(orders))} orders a second: the most is ${grouped(String(most))}`,
+      `All active actors together would send about ${grouped(String(orders))} orders a second: the most is ${grouped(String(most))}${way}`,
     );
+  }
   for (const { key, books } of spreadKeys(c)) {
     const spread = textAt(c, key);
     const who = whoHas(roster, books, spread, but);
