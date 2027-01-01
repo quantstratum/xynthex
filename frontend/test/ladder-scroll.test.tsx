@@ -38,47 +38,65 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const welcome = {
+  type: 'welcome',
+  protocol: 1,
+  feed: 1,
+  heartbeatMs: 1000,
+  account: 7,
+  runId: 'r',
+  cashDecimals: 6,
+  xyzQuantum: '0.001',
+};
+
 /** A book of `deep` levels a side: bids from 2999 down, asks from 3001 up, 100 lots each. */
 function book(deep = DEEP) {
   const net = new FakeNet();
+  const timers = new FakeTimers();
   const client = new MarketClient({
     url: 'u',
     token: 't',
     socket: net.factory,
-    timers: new FakeTimers(),
+    timers,
   });
   client.start();
-  const ms = net.last();
+  let ms = net.last();
   ms.open();
-  ms.emit({
-    type: 'welcome',
-    protocol: 1,
-    feed: 1,
-    heartbeatMs: 1000,
-    account: 7,
-    runId: 'r',
-    cashDecimals: 6,
-    xyzQuantum: '0.001',
-  });
-  ms.emit(definition(42, 'XYZ-PERP', 'Perpetual', 1));
-  client.watchInstrument(42);
-  const levels = [];
+  ms.emit(welcome);
+  const levels: object[] = [];
   for (let k = 1; k <= deep; k++) {
     levels.push({ side: 'bid', price: String(3000 - k), qty: '100' });
     levels.push({ side: 'ask', price: String(3000 + k), qty: '100' });
   }
-  ms.emit({
-    type: 'bookSnapshot',
-    ...released(2),
-    instrument: 42,
-    instSeq: '1',
-    part: 0,
-    lastPart: true,
-    levels,
-  });
+  const fill = () => {
+    ms.emit(definition(42, 'XYZ-PERP', 'Perpetual', 1));
+    client.watchInstrument(42);
+    ms.emit({
+      type: 'bookSnapshot',
+      ...released(2),
+      instrument: 42,
+      instSeq: '1',
+      part: 0,
+      lastPart: true,
+      levels,
+    });
+  };
+  fill();
   let seq = 1;
   return {
     store: client.store,
+    /** Another run: its welcome drops the book, and the same one comes again. */
+    newRun: (between: () => void) => {
+      act(() => {
+        ms.drop();
+        timers.advance(30_000);
+        ms = net.last();
+        ms.open();
+        ms.emit({ ...welcome, runId: 'r2' });
+      });
+      between();
+      act(fill);
+    },
     delta: (side: string, price: number, qty: number) => {
       seq += 1;
       act(() => {
@@ -185,6 +203,35 @@ describe('the fitted ladder', () => {
     scroll('bids', 100);
     rerender(at({ show: 'bids', group: 5n }));
     expect(drawn('bids')[0]).toBe('2995');
+  });
+
+  it('starts at the best levels of a view left scrolled, with no scroll in between', () => {
+    const b = book();
+    const at = (props: object) => (
+      <Ladder store={b.store} id={42} fit onPick={() => undefined} {...props} />
+    );
+    const { rerender } = render(at({}));
+    scroll('bids', 100);
+    scroll('asks', 100);
+    rerender(at({ group: 5n }));
+    rerender(at({}));
+    expect(scroller('bids').scrollTop).toBe(0);
+    expect(drawn('bids')[0]).toBe('2999');
+    expect(drawn('asks').at(-1)).toBe('3001');
+    expect(screen.queryByRole('button', { name: 'Best bid' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Best ask' })).toBeNull();
+  });
+
+  it('starts at the best levels of the book of a new run', () => {
+    const b = book();
+    show(b);
+    scroll('bids', 100);
+    b.newRun(() => {
+      expect(screen.getByText(/^No book yet/)).toBeDefined();
+    });
+    expect(scroller('bids').scrollTop).toBe(0);
+    expect(drawn('bids')[0]).toBe('2999');
+    expect(screen.queryByRole('button', { name: 'Best bid' })).toBeNull();
   });
 
   it('keeps to the levels there are when the book gets thinner than the scroll', () => {
