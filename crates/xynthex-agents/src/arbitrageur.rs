@@ -191,6 +191,12 @@ impl Arbitrageur {
         self
     }
 
+    /// Starts no more packages: it only works the one under way to its end
+    /// (ADR 0033, an actor about to be changed or removed).
+    pub const fn wind_down(&mut self) {
+        self.max_packages = Some(self.started);
+    }
+
     /// Moves to the chain of `strikes` after a roll (XM9-M4): the chain it
     /// traded settled, so the venue cancelled its resting orders and closed
     /// its positions there. A package still working is dropped; its

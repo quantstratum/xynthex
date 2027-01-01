@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,13 +24,14 @@ use xynthex_agents::value_taker::ValueConfig;
 use xynthex_driver::feed::LatencyModel;
 use xynthex_types::{Decimal, InstrumentId, Lots, SimDuration};
 use xynthex_ws::RosterRefused;
-use xynthex_ws::venue_state::Actor;
+use xynthex_ws::venue_state::{Actor, VenueState};
 
 use crate::desks::{
     DESK_FIRST, DeskBooks, DeskHedge, DeskLayout, DeskLinear, DeskOptions, MAX_DESKS,
 };
+use crate::live_actors::{ActorSpec, Ask, Change, LiveActors, Stage, Standing};
 use crate::rfull::{
-    LinearMakers, MAX_BOOK_MAKERS, MakerLayout, MakerSet, NOISE_FIRST, PERP, RFullConfig,
+    LinearMakers, MAX_BOOK_MAKERS, MakerLayout, MakerSet, NOISE_FIRST, PERP, RFullConfig, Reserves,
     extra_makers, xyz_per_lot,
 };
 use crate::takers::{
@@ -1540,12 +1541,14 @@ fn is_live(cfg: &RFullConfig) -> bool {
 }
 
 /// Starts the run of `cfg` with the stored roster of `runs`, when its
-/// preset is the live market. A roster that cannot be used leaves the
-/// scenario as it was. Returns what to log.
+/// preset is the live market, and with the reserve accounts of the actors
+/// added while it goes on, whichever roster it has. A roster that cannot be
+/// used leaves the population as it was. Returns what to log.
 pub fn restore_roster(cfg: &mut RFullConfig, runs: &Path) -> Option<String> {
     if !is_live(cfg) {
         return None;
     }
+    cfg.reserves = Reserves::LIVE;
     let actors = match stored(&runs.join(ROSTER_FILE)) {
         Ok(Stored { actors: None, .. }) => return None,
         Ok(Stored {
@@ -1610,7 +1613,306 @@ pub fn keep_speed(runs: &Path, k: Decimal) {
     }
 }
 
-/// The roster of `serve`: its file and what the run under way started with.
+/// The agents of `kind`, each with its parameters: five for a maker of the
+/// futures, by the rank of its future, and one for any other.
+fn specs(kind: &Kind) -> Vec<ActorSpec> {
+    let mut p = Population::default();
+    p.add(kind);
+    let of = |book: LinearBook| match book {
+        LinearBook::Spot => MakerBook::Spot,
+        LinearBook::Perpetual => MakerBook::Perpetual,
+        LinearBook::Future { .. } => MakerBook::Future,
+    };
+    let makers = crate::rfull::linear_books().into_iter().filter_map(|b| {
+        let layout = p.makers.get(&of(b))?.first()?;
+        Some(ActorSpec::Maker(b, *layout))
+    });
+    makers
+        .chain(p.desks.into_iter().map(ActorSpec::Desk))
+        .chain(p.noise.into_iter().map(ActorSpec::Noise))
+        .chain(p.signal.into_iter().map(ActorSpec::Signal))
+        .chain(p.limit.into_iter().map(ActorSpec::Limit))
+        .chain(p.value.into_iter().map(ActorSpec::Value))
+        .chain(p.parity.into_iter().map(ActorSpec::Parity))
+        .chain(p.relation.into_iter().map(ActorSpec::Relation))
+        .collect()
+}
+
+/// Which of the reserve accounts an actor of `kind` takes
+/// ([`Reserves::ids`]).
+const fn reserve_of(kind: &Kind) -> usize {
+    match kind {
+        Kind::Maker { .. } => 0,
+        Kind::Parity { .. } | Kind::Relation { .. } => 2,
+        Kind::Desk { .. } => 3,
+        _ => 1,
+    }
+}
+
+/// Whether the agents of an actor of `old` can go on with `new`: the same
+/// type and, for one that keeps a position in a book, the same books.
+fn same_seat(old: &Kind, new: &Kind) -> bool {
+    match (old, new) {
+        (Kind::Maker { book: a, .. }, Kind::Maker { book: b, .. }) => a == b,
+        (Kind::Desk { books: a, .. }, Kind::Desk { books: b, .. }) => a == b,
+        (Kind::Retail { .. }, Kind::Retail { .. })
+        | (Kind::Relation { .. }, Kind::Relation { .. }) => true,
+        (
+            Kind::Momentum(a) | Kind::MeanReversion(a),
+            Kind::Momentum(b) | Kind::MeanReversion(b),
+        ) => a.book == b.book && core::mem::discriminant(old) == core::mem::discriminant(new),
+        (Kind::Limit { book: a, .. }, Kind::Limit { book: b, .. })
+        | (Kind::Value { book: a, .. }, Kind::Value { book: b, .. }) => a == b,
+        (Kind::Parity { rank: a, .. }, Kind::Parity { rank: b, .. }) => a == b,
+        _ => false,
+    }
+}
+
+/// The agents an actor has in the run under way.
+#[derive(Debug, Clone)]
+struct Seated {
+    /// As it was first there: a change keeps its type and its books.
+    kind: Kind,
+    name: String,
+    agents: Vec<u32>,
+}
+
+/// The run under way, as its changes leave it (ADR 0033 section 4).
+#[derive(Debug)]
+struct Live {
+    changes: Arc<LiveActors>,
+    venue: Arc<VenueState>,
+    /// The roster it runs now.
+    running: Vec<Entry>,
+    /// Every actor it had, by entry.
+    seats: BTreeMap<String, Seated>,
+    /// The reserve accounts nobody took.
+    free: [Vec<u32>; 4],
+    reserves: Reserves,
+    /// Changes that were asked for now and wait for the next run, each with
+    /// why.
+    waiting: BTreeMap<String, String>,
+}
+
+fn entry<'a>(list: &'a [Entry], id: &str) -> Option<&'a Entry> {
+    list.iter().find(|e| e.id == id)
+}
+
+/// `list` with `id` as it is in `next`.
+fn with_one(list: &[Entry], next: &[Entry], id: &str) -> Vec<Entry> {
+    let mut out = list.to_vec();
+    match (out.iter().position(|e| e.id == id), entry(next, id)) {
+        (Some(n), Some(e)) => out[n] = e.clone(),
+        (Some(n), None) => {
+            out.remove(n);
+        }
+        (None, Some(e)) => out.push(e.clone()),
+        (None, None) => {}
+    }
+    out
+}
+
+const NO_RESERVE: &str = "this run has no account left for another actor of its type";
+const OTHER_SEAT: &str = "another type or another book: only a new run can change it";
+const RUN_OVER: &str = "the run ended before it";
+
+impl Live {
+    /// Makes the actors of `ids` what they are in `next`, those that can be;
+    /// the others wait, with why.
+    fn take(&mut self, ids: &[String], next: &[Entry], base: &RFullConfig) {
+        let on = |list: &[Entry], id: &str| entry(list, id).is_some_and(|e| e.enabled);
+        // First what frees room for the rest.
+        let mut ids: Vec<&String> = ids.iter().collect::<BTreeSet<_>>().into_iter().collect();
+        ids.sort_by_key(|id| on(next, id));
+        for id in &ids {
+            self.waiting.remove(*id);
+        }
+        let all = |running: &[Entry]| {
+            ids.iter()
+                .fold(running.to_vec(), |list, id| with_one(&list, next, id))
+        };
+        // Together when they fit together: two may trade places.
+        let together = apply(&all(&self.running), base).is_ok();
+        let mut changes = Vec::new();
+        for id in ids {
+            let running = with_one(&self.running, next, id);
+            let taken = if together {
+                Ok(())
+            } else {
+                apply(&running, base).map(|_| ()).map_err(|e| reason(&e))
+            };
+            let asked = taken.and_then(|()| self.asked(id, next));
+            match asked {
+                Ok(more) => {
+                    self.running = running;
+                    changes.extend(more);
+                }
+                Err(why) => {
+                    self.waiting.insert(id.clone(), why);
+                }
+            }
+        }
+        if !changes.is_empty() {
+            let asked: BTreeSet<String> = changes.iter().map(|c| c.entry.clone()).collect();
+            if !self.changes.ask(changes) {
+                for id in asked {
+                    self.waiting.insert(id, RUN_OVER.to_owned());
+                }
+            }
+        }
+        self.name_rows(base);
+    }
+
+    /// What the run is asked for `id` to be as in `next`; nothing when it is
+    /// so already.
+    fn asked(&mut self, id: &str, next: &[Entry]) -> Result<Vec<Change>, String> {
+        if self.changes.is_over() {
+            return Err(RUN_OVER.to_owned());
+        }
+        let old = entry(&self.running, id).filter(|e| e.enabled);
+        let new = entry(next, id).filter(|e| e.enabled);
+        let change = |agent: u32, ask: Ask| Change {
+            agent,
+            entry: id.to_owned(),
+            ask,
+        };
+        let Some(new) = new else {
+            let seat = self.seats.get(id).filter(|_| old.is_some());
+            let agents = seat.map_or(&[][..], |s| s.agents.as_slice());
+            return Ok(agents.iter().map(|a| change(*a, Ask::Stop)).collect());
+        };
+        let specs = specs(&new.actor);
+        let agents = match self.seats.get_mut(id) {
+            Some(s) if !same_seat(&s.kind, &new.actor) => return Err(OTHER_SEAT.to_owned()),
+            Some(s) => {
+                s.name.clone_from(&new.name);
+                if old.is_some_and(|o| o.actor == new.actor) {
+                    // Another name at most.
+                    return Ok(Vec::new());
+                }
+                s.agents.clone()
+            }
+            None => {
+                let free = &mut self.free[reserve_of(&new.actor)];
+                if free.len() < specs.len() {
+                    return Err(NO_RESERVE.to_owned());
+                }
+                let agents: Vec<u32> = free.drain(..specs.len()).collect();
+                let seat = Seated {
+                    kind: new.actor.clone(),
+                    name: new.name.clone(),
+                    agents: agents.clone(),
+                };
+                self.seats.insert(id.to_owned(), seat);
+                agents
+            }
+        };
+        let run = |spec| Ask::Run(Box::new(spec));
+        let each = agents.into_iter().zip(specs);
+        Ok(each.map(|(a, spec)| change(a, run(spec))).collect())
+    }
+
+    /// The rows of the board after a change: each actor that runs as it runs
+    /// now, and those that stopped as they were.
+    fn name_rows(&self, base: &RFullConfig) {
+        let Ok(cfg) = apply(&self.running, base) else {
+            return;
+        };
+        let known = agents(&self.running, &cfg);
+        let mut rows: BTreeMap<u32, Actor> = self
+            .venue
+            .actors()
+            .iter()
+            .map(|a| (a.id, a.clone()))
+            .collect();
+        for mut a in crate::board::actors(&cfg) {
+            let Some((e, rank)) = known.get(&a.id) else {
+                continue;
+            };
+            let seat = self.seats.get(&e.id);
+            let Some(id) = seat.and_then(|s| s.agents.get(rank.unwrap_or(0))) else {
+                continue;
+            };
+            a.id = *id;
+            name_row(&mut a, e, *rank);
+            rows.insert(*id, a);
+        }
+        self.venue.set_actors(rows.into_values().collect());
+    }
+
+    /// How the actor of `id` stands, its agents together; `None` when no
+    /// change touched it.
+    fn standing(&self, id: &str) -> Option<Standing> {
+        let agents = &self.seats.get(id)?.agents;
+        let each = agents.iter().filter_map(|a| self.changes.standing(*a));
+        each.reduce(|a, b| Standing {
+            stage: a.stage.max(b.stage),
+            left: a.left + b.left,
+            of: a.of + b.of,
+            at_once: a.at_once || b.at_once,
+        })
+    }
+
+    fn show(&self, kept: &[Entry], base: &RFullConfig) -> Value {
+        let actors: Vec<Value> = self
+            .seats
+            .iter()
+            .filter_map(|(id, seat)| {
+                let s = self.standing(id)?;
+                Some(json!({
+                    "id": id,
+                    "name": seat.name,
+                    "state": s.stage.name(),
+                    "left": s.left.normalize().to_string(),
+                    "of": s.of.normalize().to_string(),
+                    "atOnce": s.at_once,
+                }))
+            })
+            .collect();
+        // One that was changed back since waits for nothing.
+        let waiting: Vec<Value> = self
+            .waiting
+            .iter()
+            .filter(|(id, _)| entry(kept, id) != entry(&self.running, id))
+            .map(|(id, why)| {
+                let of = entry(kept, id).or_else(|| entry(&self.running, id));
+                json!({ "id": id, "name": of.map(|e| &e.name), "reason": why })
+            })
+            .collect();
+        let all = [
+            self.reserves.makers,
+            self.reserves.takers,
+            self.reserves.arbitrageurs,
+            self.reserves.desks,
+        ];
+        let reserve = |n: usize| json!({ "free": self.free[n].len(), "all": all[n] });
+        json!({
+            "over": self.changes.is_over(),
+            "changes": self.changes.taken().len(),
+            "actors": actors,
+            "waiting": waiting,
+            "ordersPerSecond": orders_a_second(&self.running, base),
+            "reserves": {
+                "makers": reserve(0),
+                "takers": reserve(1),
+                "arbitrageurs": reserve(2),
+                "desks": reserve(3),
+            },
+        })
+    }
+}
+
+/// Names a row of the board after its entry.
+fn name_row(a: &mut Actor, e: &Entry, rank: Option<usize>) {
+    a.entry = Some(e.id.clone());
+    a.name = match rank {
+        Some(r) => format!("{}.f{}", e.name, r + 1),
+        None => e.name.clone(),
+    };
+}
+
+/// The roster of `serve`: its file, what the run under way started with and
+/// what it runs now.
 #[derive(Debug)]
 pub struct RosterStore {
     path: PathBuf,
@@ -1623,6 +1925,9 @@ pub struct RosterStore {
     problem: Mutex<Option<Value>>,
     /// What the run started with.
     running: Stored,
+    /// What it runs now; `None` for a run that takes no change. Locked after
+    /// `kept`, never before.
+    live: Option<Mutex<Live>>,
 }
 
 impl RosterStore {
@@ -1685,7 +1990,46 @@ impl RosterStore {
             kept: Mutex::new(kept),
             problem: Mutex::new(problem),
             running,
+            live: None,
         })
+    }
+
+    /// Lets the run of `cfg` take changes while it goes on: through
+    /// `changes`, which its host reads, with the rows of its actors in
+    /// `venue`.
+    pub fn attach(&mut self, cfg: &RFullConfig, changes: Arc<LiveActors>, venue: Arc<VenueState>) {
+        let running = self.running.actors.as_deref().unwrap_or(&self.factory);
+        let mut of: BTreeMap<&str, Vec<(Option<usize>, u32)>> = BTreeMap::new();
+        for (agent, (e, rank)) in agents(running, cfg) {
+            of.entry(&e.id).or_default().push((rank, agent));
+        }
+        let seats = running
+            .iter()
+            .filter_map(|e| {
+                let mut agents = of.remove(e.id.as_str())?;
+                agents.sort_unstable();
+                let seat = Seated {
+                    kind: e.actor.clone(),
+                    name: e.name.clone(),
+                    agents: agents.into_iter().map(|(_, a)| a).collect(),
+                };
+                Some((e.id.clone(), seat))
+            })
+            .collect();
+        self.live = Some(Mutex::new(Live {
+            changes,
+            venue,
+            running: running.to_vec(),
+            seats,
+            free: cfg.reserves.ids().map(Iterator::collect),
+            reserves: cfg.reserves,
+            waiting: BTreeMap::new(),
+        }));
+    }
+
+    fn live(&self) -> Option<MutexGuard<'_, Live>> {
+        let live = self.live.as_ref()?;
+        Some(live.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// Names the actors of the board after the roster the run started with,
@@ -1695,26 +2039,28 @@ impl RosterStore {
         let known = agents(entries, cfg);
         for a in actors {
             if let Some((e, rank)) = known.get(&a.id) {
-                a.entry = Some(e.id.clone());
-                a.name = match rank {
-                    Some(r) => format!("{}.f{}", e.name, r + 1),
-                    None => e.name.clone(),
-                };
+                name_row(a, e, *rank);
             }
         }
     }
 
     fn document(&self, kept: &Stored) -> Value {
+        let next = kept.actors.as_deref().unwrap_or(&self.factory);
+        let started = self.running.actors.as_deref().unwrap_or(&self.factory);
+        let live = self.live();
         json!({
             "revision": kept.revision.to_string(),
             "source": if kept.actors.is_some() { "stored" } else { "factory" },
-            "actors": kept.actors.as_deref().unwrap_or(&self.factory),
+            "actors": next,
             "factory": self.factory,
             "running": {
                 "revision": self.running.revision.to_string(),
                 "source": if self.running.actors.is_some() { "stored" } else { "factory" },
-                "actors": self.running.actors.as_deref().unwrap_or(&self.factory),
+                "actors": live.as_ref().map_or(started, |l| &l.running),
             },
+            // What changed while the run goes on; null for one that takes no
+            // change.
+            "live": live.as_ref().map(|l| l.show(next, &self.base)),
             "problem": self.problem(),
             "limits": {
                 "activeMakersPerBook": MAX_BOOK_MAKERS,
@@ -1728,10 +2074,7 @@ impl RosterStore {
             // An estimate, of the next run; `base` is the part of the
             // makers every run has.
             "ordersPerSecond": {
-                "all": orders_a_second(
-                    kept.actors.as_deref().unwrap_or(&self.factory),
-                    &self.base,
-                ),
+                "all": orders_a_second(next, &self.base),
                 "base": orders_of_base(&self.base),
             },
         })
@@ -1760,6 +2103,57 @@ impl RosterStore {
     ///
     /// Another revision, an invalid roster, or a file that was not written.
     pub fn keep(&self, revision: u64, actors: Option<Value>) -> Result<Value, RosterRefused> {
+        self.keep_and_take(revision, actors, &[])
+    }
+
+    /// Closes at once what is left of the position of `actor`, which closes
+    /// it little by little.
+    ///
+    /// # Errors
+    ///
+    /// Another revision, or an actor that is not closing.
+    pub fn close(&self, revision: u64, actor: &str) -> Result<Value, RosterRefused> {
+        let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        if kept.revision != revision {
+            return Err(RosterRefused::Stale);
+        }
+        let live = self.live().ok_or(RosterRefused::Unsupported)?;
+        let off = entry(&live.running, actor).is_none_or(|e| !e.enabled);
+        let going = live.standing(actor).is_some_and(|s| s.stage > Stage::Off);
+        let asked = off && going && {
+            let agents = live.seats.get(actor).map_or(&[][..], |s| &s.agents);
+            let changes = agents.iter().map(|a| Change {
+                agent: *a,
+                entry: actor.to_owned(),
+                ask: Ask::CloseNow,
+            });
+            live.changes.ask(changes.collect())
+        };
+        drop(live);
+        if asked {
+            Ok(self.document(&kept))
+        } else {
+            Err(RosterRefused::Invalid {
+                actor: Some(actor.to_owned()),
+                reason: "it is not closing a position in this run".to_owned(),
+            })
+        }
+    }
+
+    /// As [`RosterStore::keep`], and the actors whose ids `now` names change
+    /// in the run under way too, those that can: why any other waits for the
+    /// next run is in the roster returned.
+    ///
+    /// # Errors
+    ///
+    /// As [`RosterStore::keep`], and an id in `now` that is of no actor.
+    /// Nothing changed then.
+    pub fn keep_and_take(
+        &self,
+        revision: u64,
+        actors: Option<Value>,
+        now: &[String],
+    ) -> Result<Value, RosterRefused> {
         let actors = match actors {
             None => None,
             Some(v) => {
@@ -1786,6 +2180,18 @@ impl RosterStore {
             });
         }
         drop(new);
+        {
+            let live = self.live();
+            let running = live.as_ref().map_or(&[][..], |l| &l.running);
+            let next = actors.as_deref().unwrap_or(&self.factory);
+            let gone = |id: &&String| entry(next, id).is_none() && entry(running, id).is_none();
+            if let Some(id) = now.iter().find(gone) {
+                return Err(RosterRefused::Invalid {
+                    actor: Some(id.clone()),
+                    reason: "no such actor".to_owned(),
+                });
+            }
+        }
         let next = Stored {
             revision: revision.saturating_add(1),
             actors,
@@ -1800,6 +2206,13 @@ impl RosterStore {
         *kept = next;
         // It passed the rules of a run: the next one takes it.
         *self.problem.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        // Kept first: what the run does now is what every later one does.
+        if !now.is_empty()
+            && let Some(mut live) = self.live()
+        {
+            let next = kept.actors.as_deref().unwrap_or(&self.factory);
+            live.take(now, next, &self.base);
+        }
         Ok(self.document(&kept))
     }
 }

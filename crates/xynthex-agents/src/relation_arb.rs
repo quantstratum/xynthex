@@ -577,6 +577,12 @@ impl RelationArbitrageur {
         self
     }
 
+    /// Starts no more packages: it only works those it has (ADR 0033, an
+    /// actor about to be changed or removed).
+    pub fn wind_down(&mut self) {
+        self.max_packages = Some(self.records.len());
+    }
+
     /// Every package started, in order.
     #[must_use]
     pub fn records(&self) -> &[PackageRecord] {

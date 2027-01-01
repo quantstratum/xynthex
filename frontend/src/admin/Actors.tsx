@@ -8,22 +8,32 @@ import { Dialog } from './parts';
 import {
   actorsOf,
   bookOf,
+  closeNow,
   cutBy,
   differences,
   freeNames,
+  GONE,
+  isMoving,
   linesOf,
   newDesk,
   problemText,
   readRoster,
   saveRoster,
+  standingOf,
+  takenText,
+  takesChanges,
   toCut,
   TYPES,
+  unlike,
+  waitsOf,
   type Entry,
   type Line,
   type Roster,
+  type Standing,
 } from './roster';
 import {
   accountsOf,
+  byValue,
   count,
   hedgeFacts,
   hedgesIn,
@@ -115,6 +125,8 @@ type Open =
       readonly from: string | null;
     }
   | { readonly kind: 'remove'; readonly ids: readonly string[] }
+  | { readonly kind: 'turn'; readonly on: boolean; readonly ids: readonly string[] }
+  | { readonly kind: 'close'; readonly id: string; readonly name: string }
   | { readonly kind: 'factory' };
 
 /** The entry of the roster a line is of, also once it is removed. */
@@ -191,7 +203,9 @@ function Body({
       readRoster().then(
         (of) => {
           // One saved in the meantime is newer.
-          setKept((was) => (was?.runId === runId ? was : { runId, of }));
+          setKept((was) =>
+            was?.runId === runId && byValue(was.of.revision, of.revision) < 0 ? was : { runId, of },
+          );
           setFailed(null);
           const gone = goneOf(latest.current, of);
           if (gone.length === 0) return;
@@ -207,16 +221,19 @@ function Body({
       ),
     [onError, onDrafts, runId],
   );
-  // Again with each reading, until it answers.
+  // Again with each reading, until it answers, and while an actor closes.
+  const moving = isMoving(kept?.of ?? null);
   useEffect(() => {
-    if (stale && !over) void load();
-  }, [load, stale, over, at]);
+    if ((stale || moving) && !over) void load();
+  }, [load, stale, moving, over, at]);
   // The button that did it may be gone, and the focus with it.
   useEffect(() => {
     if (notice !== null && document.activeElement === document.body) said.current?.focus();
   }, [notice]);
 
   const roster = kept?.of ?? null;
+  /** Whether this run takes changes: what an older roster says of it is not so. */
+  const takes = takesChanges(roster) && !stale && !over;
   const accounts = accountsOf(venue);
   // What an older roster says of this run's changes is not so.
   const lines = linesOf(venue.actors, roster).map((a) => (stale ? { ...a, change: null } : a));
@@ -230,8 +247,9 @@ function Body({
       ? (same.find((a) => a.key === open.key) ?? (open.entry === null ? undefined : same[0]))
       : undefined;
   const entries = (roster?.actors ?? []).filter((e) => picked.has(e.id));
-  const changes = new Set(lines.filter((a) => a.change !== null).map((a) => entryOf(a) ?? a.key))
-    .size;
+  const changes = new Set(
+    lines.filter((a) => a.change !== null && a.change !== GONE).map((a) => entryOf(a) ?? a.key),
+  ).size;
   /** The orders a second too many of the saved actors, and those of the selection. */
   const cut = roster === null ? 0 : toCut(roster);
   const cuts = roster === null ? 0 : cutBy(roster, (e) => picked.has(e.id));
@@ -280,11 +298,13 @@ function Body({
 
   /** Keeps `actors`; throws what went wrong. */
   const save = useCallback(
-    async (actors: readonly Entry[] | null, said: string) => {
+    async (actors: readonly Entry[] | null, said: string, now: readonly string[] = []) => {
       if (roster === null) return;
       setNotice(null);
+      let after: Roster;
       try {
-        const of = await saveRoster(roster.revision, actors);
+        const of = await saveRoster(roster.revision, actors, now);
+        after = of;
         setKept({ runId, of });
         // A new actor may get the id of one removed: not what was typed of it.
         // The others go on over what this one saved.
@@ -321,7 +341,7 @@ function Body({
       setOpen(null);
       const fixed = roster.problem !== null && actors !== null;
       setNotice({
-        text: fixed ? `${said} The next run starts with the saved actors.` : said,
+        text: `${now.length === 0 ? said : takenText(after, now)}${fixed ? ' The next run starts with the saved actors.' : ''}`,
         error: false,
       });
     },
@@ -329,20 +349,20 @@ function Body({
   );
   /** What was typed of an actor: over the roster it was typed over only. */
   const saveDraft = useCallback(
-    async (actors: readonly Entry[], said: string) => {
+    async (actors: readonly Entry[], said: string, now: readonly string[]) => {
       const over = editing === null ? undefined : latest.current.get(editing)?.revision;
       if (roster !== null && over !== undefined && over !== roster.revision) {
         rebase(editing, roster.revision);
         throw changedMeanwhile();
       }
-      await save(actors, said);
+      await save(actors, said, now);
     },
     [roster, editing, rebase, save],
   );
   /** Adds actors, and shows them. */
   const add = useCallback(
-    async (actors: readonly Entry[], text: string) => {
-      await save(actors, text);
+    async (actors: readonly Entry[], text: string, now: readonly string[]) => {
+      await save(actors, text, now);
       const made = actors.at(-1)?.actor;
       const type = TYPES.find((t) => t.id === made?.type);
       if (made === undefined || type === undefined) return;
@@ -352,11 +372,15 @@ function Body({
     [save],
   );
   /** A change from a button of the page: its failure goes to the notice. */
-  const change = async (actors: readonly Entry[] | null, said: string) => {
+  const change = async (
+    actors: readonly Entry[] | null,
+    said: string,
+    now: readonly string[] = [],
+  ) => {
     if (busy) return;
     setBusy(true);
     try {
-      await save(actors, said);
+      await save(actors, said, now);
     } catch (e) {
       close();
       if (!onError(e)) setNotice({ text: `Not saved. ${messageOf(e)}`, error: true });
@@ -364,13 +388,40 @@ function Body({
       setBusy(false);
     }
   };
+  /** Closes at once the rest of an actor that is closing. */
+  const closeRest = async (id: string, name: string) => {
+    if (busy || roster === null) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const of = await closeNow(roster.revision, id);
+      setKept({ runId, of });
+      setNotice({ text: `${name}: closing the rest with market orders.`, error: false });
+    } catch (e) {
+      if (!onError(e)) setNotice({ text: `Not closed. ${messageOf(e)}`, error: true });
+      void load();
+    } finally {
+      setBusy(false);
+      close();
+    }
+  };
   const named = (list: readonly Entry[]) =>
     list.length === 1 ? (list[0]?.name ?? '') : `${String(list.length)} actors`;
-  const turn = (on: boolean) =>
+  const turn = (ids: readonly string[], on: boolean, now: boolean) => {
+    const all = roster?.actors ?? [];
+    const of = all.filter((e) => ids.includes(e.id) && e.enabled !== on);
     void change(
-      (roster?.actors ?? []).map((e) => (picked.has(e.id) ? { ...e, enabled: on } : e)),
-      `${named(entries)} ${on ? 'on' : 'off'} from the next run.`,
+      all.map((e) => (of.includes(e) ? { ...e, enabled: on } : e)),
+      `${named(of)} ${on ? 'on' : 'off'} from the next run.`,
+      now ? of.map((e) => e.id) : [],
     );
+  };
+  /** Turned at once where only the next run can take it; else it asks when. */
+  const onTurn = (on: boolean) => {
+    const ids = entries.filter((e) => e.enabled !== on).map((e) => e.id);
+    if (takes) setOpen({ kind: 'turn', on, ids });
+    else turn(ids, on, false);
+  };
   const pick = (ids: readonly string[], on: boolean) => {
     setPicked((was) => {
       const now = new Set(was);
@@ -524,6 +575,11 @@ function Body({
                 {`${String(changes)} ${changes === 1 ? 'change starts' : 'changes start'} with the next run${left === null ? '' : `, in ${left}`}.`}
               </p>
             )}
+            {takes && (roster?.live?.changes ?? 0) > 0 && (
+              <p className={`${ui.caption} ${ui.secondary} ${styles.note}`}>
+                This run was changed while live, so the registry will not accept it.
+              </p>
+            )}
             {shown.length === 0 ? (
               <div className={styles.state}>
                 <div className={ui.heading}>No actors here</div>
@@ -566,6 +622,8 @@ function Body({
                       key={a.key}
                       of={a}
                       account={a.actor === null ? undefined : accounts.get(a.actor.id)}
+                      standing={stale ? null : standingOf(roster, entryOf(a))}
+                      several={lines.filter((l) => entryOf(l) === entryOf(a)).length > 1}
                       unsaved={
                         a.entry === null
                           ? null
@@ -578,7 +636,12 @@ function Body({
                       open={a === chosen}
                       picked={a.entry !== null && picked.has(a.entry.id)}
                       onKeep={
-                        a.actor?.entry === undefined || a.entry !== null || stale || roster === null
+                        a.actor?.entry === undefined ||
+                        a.entry !== null ||
+                        stale ||
+                        roster === null ||
+                        // Gone from this run too, there is nothing to keep.
+                        !roster.running.actors.some((e) => e.id === a.actor?.entry)
                           ? null
                           : () => {
                               const was = roster.running.actors.find(
@@ -619,10 +682,10 @@ function Body({
                     aria-disabled={busy}
                     data-shut={busy || undefined}
                     onClick={() => {
-                      turn(true);
+                      onTurn(true);
                     }}
                   >
-                    Activate
+                    {takes ? 'Activate…' : 'Activate'}
                   </button>
                 )}
                 {entries.some((e) => e.enabled) && (
@@ -632,10 +695,10 @@ function Body({
                     aria-disabled={busy}
                     data-shut={busy || undefined}
                     onClick={() => {
-                      turn(false);
+                      onTurn(false);
                     }}
                   >
-                    Deactivate
+                    {takes ? 'Deactivate…' : 'Deactivate'}
                   </button>
                 )}
                 {entries.length === 1 && (
@@ -680,6 +743,17 @@ function Body({
             account={chosen.actor === null ? undefined : accounts.get(chosen.actor.id)}
             draft={drafts.get(chosen.entry?.id ?? '') ?? null}
             roster={roster}
+            standing={stale ? null : standingOf(roster, entryOf(chosen))}
+            takes={takes}
+            busy={busy}
+            onStop={(id) => {
+              if (roster !== null)
+                void change(roster.source === 'factory' ? null : roster.actors, '', [id]);
+            }}
+            onCloseNow={(id) => {
+              // All its agents close, not the line's only.
+              setOpen({ kind: 'close', id, name: standingOf(roster, id)?.name ?? chosen.name });
+            }}
             onDraft={onDraft}
             onSave={saveDraft}
             onClose={close}
@@ -717,13 +791,35 @@ function Body({
         >
           <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
             {removalText(
-              open.ids.filter((id) => venue.actors.some((a) => a.entry === id)).length,
+              open.ids.filter((id) =>
+                roster.running.actors.some(
+                  (e) => e.id === id && e.enabled && venue.actors.some((a) => a.entry === id),
+                ),
+              ).length,
               open.ids.length,
             )}
           </p>
+          {takes && open.ids.some((id) => isOn(roster, id)) && (
+            <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
+              {`Removed now, ${stopText(open.ids.length)}`}
+            </p>
+          )}
           <Confirm
-            label="Remove"
+            label={takes && open.ids.some((id) => isOn(roster, id)) ? 'From next run' : 'Remove'}
             busy={busy}
+            now={
+              takes && open.ids.some((id) => isOn(roster, id))
+                ? {
+                    label: 'Remove now',
+                    onConfirm: () =>
+                      void change(
+                        roster.actors.filter((e) => !open.ids.includes(e.id)),
+                        '',
+                        open.ids,
+                      ),
+                  }
+                : null
+            }
             onCancel={close}
             onConfirm={() => {
               const gone = roster.actors.filter((e) => open.ids.includes(e.id));
@@ -732,6 +828,46 @@ function Body({
                 `${named(gone)} removed from the next run on.`,
               );
             }}
+          />
+        </Dialog>
+      )}
+      {open?.kind === 'turn' && roster !== null && (
+        <Dialog
+          title={`${open.on ? 'Activate' : 'Deactivate'} ${named(roster.actors.filter((e) => open.ids.includes(e.id)))}?`}
+          onClose={close}
+        >
+          <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
+            {open.on
+              ? `Now, ${open.ids.length === 1 ? 'it starts' : 'they start'} in this run within seconds, or ${open.ids.length === 1 ? 'waits' : 'wait'} for the next one if this one has no room. Later runs have ${open.ids.length === 1 ? 'it' : 'them'} too.`
+              : `Now, ${stopText(open.ids.length)} Later runs start without ${open.ids.length === 1 ? 'it' : 'them'}, until you activate ${open.ids.length === 1 ? 'it' : 'them'} again.`}
+          </p>
+          <Confirm
+            label="From next run"
+            busy={busy}
+            danger={false}
+            now={{
+              label: `${open.on ? 'Activate' : 'Deactivate'} now`,
+              onConfirm: () => {
+                turn(open.ids, open.on, true);
+              },
+            }}
+            onCancel={close}
+            onConfirm={() => {
+              turn(open.ids, open.on, false);
+            }}
+          />
+        </Dialog>
+      )}
+      {open?.kind === 'close' && (
+        <Dialog title={`Close the rest of ${open.name} now?`} onClose={close}>
+          <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
+            {`${leftText(standingOf(roster, open.id))} It is closed with market orders, at whatever price the books have, and the price can move. This cannot be undone.`}
+          </p>
+          <Confirm
+            label="Close now"
+            busy={busy}
+            onCancel={close}
+            onConfirm={() => void closeRest(open.id, open.name)}
           />
         </Dialog>
       )}
@@ -759,9 +895,27 @@ function Body({
           {differences(roster.actors, roster.factory).length > 0 && (
             <Facts rows={differences(roster.actors, roster.factory)} />
           )}
+          {takes && unlike(roster, roster.factory).length > 0 && (
+            <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
+              Returned now, this run changes too: the actors that go cancel their orders and close
+              their positions in the market, in about two minutes.
+            </p>
+          )}
           <Confirm
-            label="Return to factory settings"
+            label={
+              takes && unlike(roster, roster.factory).length > 0
+                ? 'From next run'
+                : 'Return to factory settings'
+            }
             busy={busy}
+            now={
+              takes && unlike(roster, roster.factory).length > 0
+                ? {
+                    label: 'Return now',
+                    onConfirm: () => void change(null, '', unlike(roster, roster.factory)),
+                  }
+                : null
+            }
             onCancel={close}
             onConfirm={() => {
               void change(null, 'Factory settings from the next run on.');
@@ -772,6 +926,19 @@ function Body({
     </>
   );
 }
+
+const isOn = (roster: Roster, id: string) =>
+  roster.running.actors.some((e) => e.id === id && e.enabled);
+/** What stopping `n` actors in this run does. */
+const stopText = (n: number) =>
+  n === 1
+    ? 'its orders are cancelled and its position closes in the market, in about two minutes.'
+    : 'their orders are cancelled and their positions close in the market, in about two minutes.';
+/** What is left of one that is closing. */
+const leftText = (of: Standing | null) =>
+  of === null || of.state !== 'closing'
+    ? 'Nothing is left to close.'
+    : `${xyz(of.left)} of ${xyz(of.of)} XYZ are left to close.`;
 
 /** What a removal does to `all` actors, of which this run started `started`. */
 function removalText(started: number, all: number): string {
@@ -788,11 +955,16 @@ function removalText(started: number, all: number): string {
 function Confirm({
   label,
   busy,
+  now = null,
+  danger = true,
   onCancel,
   onConfirm,
 }: {
   label: string;
   busy: boolean;
+  /** The same in the run under way, where it can be. */
+  now?: { readonly label: string; readonly onConfirm: () => void } | null;
+  danger?: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -801,14 +973,25 @@ function Confirm({
       <button
         type="button"
         data-first
-        className={`${ui.button} ${ui.secondaryButton}`}
+        className={`${ui.button} ${now === null ? ui.secondaryButton : ui.ghostButton}`}
         onClick={onCancel}
       >
         Cancel
       </button>
+      {now !== null && (
+        <button
+          type="button"
+          className={`${ui.button} ${danger ? ui.dangerOutline : ui.secondaryButton}`}
+          aria-disabled={busy}
+          data-shut={busy || undefined}
+          onClick={now.onConfirm}
+        >
+          {now.label}
+        </button>
+      )}
       <button
         type="button"
-        className={`${ui.button} ${ui.dangerButton}`}
+        className={`${ui.button} ${danger ? ui.dangerButton : ''}`}
         aria-disabled={busy}
         data-shut={busy || undefined}
         onClick={onConfirm}
@@ -822,10 +1005,16 @@ function Confirm({
 function Status({
   of,
   account,
+  standing,
+  several,
   unsaved,
 }: {
   of: Line;
   account: Account | undefined;
+  /** What a change of this run made of it; `null` when none touched it. */
+  standing: Standing | null;
+  /** One of some lines of the same actor. */
+  several: boolean;
   /** What is typed and not saved of it, in words. */
   unsaved: string | null;
 }) {
@@ -833,6 +1022,17 @@ function Status({
     <span className={styles.status}>
       {of.actor === null ? (
         <span className={ui.badge}>{of.entry?.enabled === true ? 'Pending' : 'Off'}</span>
+      ) : standing?.state === 'closing' ? (
+        <>
+          <span className={`${ui.badge} ${styles.badgeWarn}`}>Closing</span>
+          <span className={`${ui.caption} ${ui.secondary}`}>
+            {`${xyz(standing.left)} XYZ left${several ? ' in all' : ''}`}
+          </span>
+        </>
+      ) : standing?.state === 'changing' ? (
+        <span className={`${ui.badge} ${styles.badgeWarn}`}>Changing</span>
+      ) : standing?.state === 'off' ? (
+        <span className={ui.badge}>Off</span>
       ) : account?.state === 'healthy' ? (
         <span className={`${ui.badge} ${styles.badgeOk}`}>Active</span>
       ) : (
@@ -847,6 +1047,8 @@ function Status({
 function Row({
   of,
   account,
+  standing,
+  several,
   unsaved,
   open,
   picked,
@@ -856,6 +1058,8 @@ function Row({
 }: {
   of: Line;
   account: Account | undefined;
+  standing: Standing | null;
+  several: boolean;
   /** What is typed and not saved of it, in words. */
   unsaved: string | null;
   open: boolean;
@@ -890,7 +1094,7 @@ function Row({
         {of.book}
       </td>
       <td className={ui.text}>
-        <Status of={of} account={account} unsaved={unsaved} />
+        <Status of={of} account={account} standing={standing} several={several} unsaved={unsaved} />
         {onKeep !== null && (
           <button
             type="button"
@@ -915,6 +1119,11 @@ function LineDrawer({
   account,
   draft,
   roster,
+  standing,
+  takes,
+  busy,
+  onStop,
+  onCloseNow,
   onDraft,
   onSave,
   onClose,
@@ -924,14 +1133,25 @@ function LineDrawer({
   account: Account | undefined;
   draft: Draft | null;
   roster: Roster | null;
+  standing: Standing | null;
+  /** Whether this run takes changes. */
+  takes: boolean;
+  busy: boolean;
+  /** Stops in this run one that the next ones do not have, or have off. */
+  onStop: (id: string) => void;
+  onCloseNow: (id: string) => void;
   onDraft: (id: string, draft: Draft | null) => void;
-  onSave: (actors: readonly Entry[], said: string) => Promise<void>;
+  onSave: (actors: readonly Entry[], said: string, now: readonly string[]) => Promise<void>;
   onClose: () => void;
   onError: (e: unknown) => boolean;
 }) {
   const { actor, entry } = of;
   const hedges = hedgesIn(actor);
   const everyFuture = entry?.actor.type === 'maker' && entry.actor.book === 'future';
+  const id = entryOf(of);
+  const waits = of.change === null ? null : waitsOf(roster, id);
+  /** It runs, and no later run has it on. */
+  const ends = takes && roster !== null && id !== null && isOn(roster, id) && !entry?.enabled;
   return (
     <Drawer
       title={of.name}
@@ -961,6 +1181,55 @@ function LineDrawer({
           }
         />
       )}
+      {standing?.state === 'closing' && id !== null && (
+        <div className={styles.form}>
+          <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
+            {standing.atOnce
+              ? `Closing with market orders. ${leftText(standing)}`
+              : `Closing. ${leftText(standing)} A tenth goes to the market every 12 s.`}
+          </p>
+          {takes && !standing.atOnce && (
+            <div className={ui.dialogActions}>
+              <button
+                type="button"
+                className={`${ui.button} ${ui.dangerOutline}`}
+                aria-disabled={busy}
+                data-shut={busy || undefined}
+                onClick={() => {
+                  if (!busy) onCloseNow(id);
+                }}
+              >
+                Close now…
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      {waits !== null && (
+        <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
+          {`This change waits for the next run. ${waits}`}
+        </p>
+      )}
+      {ends && (
+        <div className={styles.form}>
+          <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
+            {`It runs until this run ends. Stopped now, ${stopText(1)}`}
+          </p>
+          <div className={ui.dialogActions}>
+            <button
+              type="button"
+              className={`${ui.button} ${ui.secondaryButton}`}
+              aria-disabled={busy}
+              data-shut={busy || undefined}
+              onClick={() => {
+                onStop(id);
+              }}
+            >
+              Stop now
+            </button>
+          </div>
+        </div>
+      )}
       <h3 className={`${ui.overline} ${ui.muted} ${styles.flat}`}>Parameters</h3>
       {entry !== null && roster !== null ? (
         <>
@@ -975,6 +1244,7 @@ function LineDrawer({
             isNew={false}
             draft={draft}
             roster={roster}
+            pending={of.change !== null}
             onDraft={onDraft}
             onSave={onSave}
             onCancel={onClose}
@@ -991,13 +1261,15 @@ function LineDrawer({
             <Facts rows={actor.params.map((p) => [p.name, paramText(p)] as const)} />
           )}
           <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
-            {of.change !== null
-              ? (roster?.problem ?? null) === null
-                ? 'Removed: it stays until this run ends.'
-                : 'Removed: it stays until a run uses the saved actors.'
-              : roster === null || actor?.entry !== undefined
-                ? 'The parameters of this run, as it started.'
-                : 'Every run has it: it keeps its book open, and cannot be changed or removed.'}
+            {of.change === GONE
+              ? 'Removed, from this run too.'
+              : of.change !== null
+                ? (roster?.problem ?? null) === null
+                  ? 'Removed: it stays until this run ends.'
+                  : 'Removed: it stays until a run uses the saved actors.'
+                : roster === null || actor?.entry !== undefined
+                  ? 'The parameters of this run, as it started.'
+                  : 'Every run has it: it keeps its book open, and cannot be changed or removed.'}
           </p>
         </>
       )}

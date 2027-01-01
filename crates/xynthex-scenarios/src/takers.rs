@@ -83,7 +83,8 @@
 //! | 4,501 to 10,000 | free |
 //! | 10,001 to 10,056 | extra linear makers of a roster ([`crate::rfull::LMM_EXTRA_FIRST`]; 10,057 to 10,999 kept for more) |
 //! | 11,001 to 11,008 | market makers of several books ([`crate::desks::DESK_FIRST`]; 11,009 to 11,999 kept for more) |
-//! | 12,000 to 99,999 | free |
+//! | 12,001 to 13,000 | reserve accounts, for actors added while a run goes on ([`crate::rfull::RESERVE_FIRST`]) |
+//! | 13,001 to 99,999 | free |
 //! | from 100,000 | external (guest) accounts (`xynthex_auth::db::FIRST_PUBLIC_ACCOUNT_ID`) |
 //!
 //! Feed ids: 0 to 256 for the run's feeds, 1,000 to 1,999 for the latency
@@ -102,6 +103,7 @@
 //! its 100 XYZ is refused by the gate.
 
 use crate::live::Arrival;
+use crate::live_actors::ActorSpec;
 use crate::rfull::Delivery;
 use crate::rm2::Control;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -984,6 +986,41 @@ pub struct TakerCounts {
     pub value_filled: u64,
 }
 
+impl TakerCounts {
+    const fn signal(&mut self, t: &SignalTaker) {
+        self.signal_sent += t.sent();
+        self.signal_rejected += t.rejected();
+    }
+
+    fn limit(&mut self, t: &LimitTaker) {
+        let l = t.counts();
+        self.limit.gtc += l.gtc;
+        self.limit.ioc += l.ioc;
+        self.limit.skipped += l.skipped;
+        self.limit.timeouts += l.timeouts;
+        self.limit.rejected += l.rejected;
+        self.limit.filled += l.filled;
+    }
+
+    fn value(&mut self, t: &ValueTaker) {
+        let v = t.counts();
+        self.value_sent += v.sent;
+        self.value_buys += v.buys;
+        self.value_rejected += v.rejected;
+        self.value_filled += v.filled;
+    }
+
+    fn parity(&mut self, a: &Arbitrageur) {
+        self.parity_started += a.started();
+        self.parity_executed += a.executed();
+    }
+
+    fn relation(&mut self, a: &RelationArbitrageur) {
+        self.relation_started += u64::try_from(a.records().len()).unwrap_or(u64::MAX);
+        self.relation_executed += a.executed_by_relation().values().sum::<u64>();
+    }
+}
+
 /// A parity arbitrageur of the profile: built at the first listing on the
 /// chain of its rank, moved to the chain of that rank when its own retires.
 struct ParityArb {
@@ -1064,6 +1101,31 @@ pub(crate) struct TakerHost {
     /// The relation arbitrageurs read the tops a package sweeps
     /// (feat/arb-packages), not the best levels alone.
     sweep: bool,
+    /// The last funding rate and its mark, for a relation arbitrageur that
+    /// starts while the run goes on (ADR 0033).
+    funding: Option<(Decimal, Decimal)>,
+    /// Takers a change stopped: nothing reaches them.
+    off: BTreeSet<AgentId>,
+    /// What those a change replaced had done.
+    past: TakerCounts,
+}
+
+/// What a taker that starts while the run goes on needs of it (ADR 0033).
+pub(crate) struct Seat<'a> {
+    pub(crate) agent: AgentId,
+    /// Of its own streams.
+    pub(crate) seed: u64,
+    pub(crate) inbound: SimDuration,
+    pub(crate) rate: Option<u32>,
+    /// The positions of its account in lots.
+    pub(crate) nets: &'a [(InstrumentId, i64, Decimal)],
+    /// The run's feed 0.
+    pub(crate) feed: &'a Feed,
+    /// Every instrument listed.
+    pub(crate) listed: &'a [ValidatedSpec],
+    /// Of them, those not retired for the takers.
+    pub(crate) live: &'a [ValidatedSpec],
+    pub(crate) funding: SimDuration,
 }
 
 impl TakerHost {
@@ -1192,6 +1254,236 @@ impl TakerHost {
             end,
             funding_prior: terms.funding_prior.filter(|_| profile.arbitrage.is_some()),
             sweep: profile.arbitrage.is_some(),
+            funding: None,
+            off: BTreeSet::new(),
+            past: TakerCounts::default(),
+        }
+    }
+
+    pub(crate) fn has(&self, agent: AgentId) -> bool {
+        self.who.contains_key(&agent)
+    }
+
+    pub(crate) fn slot(&mut self, agent: AgentId) -> Option<&mut AgentSlot> {
+        match self.who.get(&agent).copied()? {
+            Who::Signal(n) => self.signal.get_mut(n).map(|(_, s)| s),
+            Who::Limit(n) => self.limit.get_mut(n).map(|(_, s, _)| s),
+            Who::Value(n) => self.value.get_mut(n).map(|(_, s, _)| s),
+            Who::Parity(n) => self.parity.get_mut(n).map(|p| &mut p.slot),
+            Who::Relation(n) => self.relation.get_mut(n).map(|r| &mut r.slot),
+        }
+    }
+
+    /// Nothing reaches `agent` from now on.
+    pub(crate) fn mute(&mut self, agent: AgentId) {
+        self.off.insert(agent);
+    }
+
+    /// An arbitrageur only ends what it has under way; false for any other.
+    pub(crate) fn wind_down(&mut self, agent: AgentId) -> bool {
+        match self.who.get(&agent).copied() {
+            Some(Who::Parity(n)) => {
+                if let Some((a, _, _)) = self.parity.get_mut(n).and_then(|p| p.arb.as_mut()) {
+                    a.wind_down();
+                }
+                true
+            }
+            Some(Who::Relation(n)) => {
+                if let Some(r) = self.relation.get_mut(n) {
+                    r.arb.wind_down();
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `agent` is an arbitrageur with a package under way.
+    pub(crate) fn is_working(&self, agent: AgentId) -> bool {
+        match self.who.get(&agent).copied() {
+            Some(Who::Parity(n)) => self
+                .parity
+                .get(n)
+                .and_then(|p| p.arb.as_ref())
+                .is_some_and(|(a, _, _)| a.is_working()),
+            Some(Who::Relation(n)) => self.relation.get(n).is_some_and(|r| r.arb.is_working()),
+            _ => false,
+        }
+    }
+
+    /// Starts the taker of `spec` in the place of the one `seat` names, or
+    /// after the others of its type when the run never had it. False when
+    /// the one there is of another type, or `spec` is not a taker's.
+    pub(crate) fn seat(&mut self, cx: &mut Cx<'_>, seat: &Seat<'_>, spec: &ActorSpec) -> bool {
+        let Seat { agent, seed, .. } = *seat;
+        let who = self.who.get(&agent).copied();
+        let held = |i: InstrumentId| {
+            let of = seat.nets.iter().find(|(n, _, _)| *n == i);
+            of.map_or(0, |(_, q, _)| *q)
+        };
+        let slot = |d: xynthex_driver::agent::AgentDescriptor, l: SimDuration| {
+            AgentSlot::new(agent, AccountId(agent.0), d, l)
+        };
+        match (spec, who) {
+            (ActorSpec::Signal(c), None | Some(Who::Signal(_))) => {
+                let Ok(t) = SignalTaker::new(seed, agent, *c) else {
+                    return false;
+                };
+                let t = t.with_position(held(c.instrument));
+                if let Some(Who::Signal(n)) = who {
+                    let gone = std::mem::replace(&mut self.signal[n].0, t);
+                    self.past.signal(&gone);
+                } else {
+                    let s = slot(t.descriptor(), seat.inbound);
+                    self.who.insert(agent, Who::Signal(self.signal.len()));
+                    self.signal.push((t, s));
+                }
+            }
+            (ActorSpec::Limit(c), None | Some(Who::Limit(_))) => {
+                let Ok(t) = LimitTaker::new(seed, agent, *c) else {
+                    return false;
+                };
+                let mut t = t.with_position(held(c.instrument));
+                t.set_rate(seat.rate);
+                let n = if let Some(Who::Limit(n)) = who {
+                    self.limit[n].2 = None;
+                    let gone = std::mem::replace(&mut self.limit[n].0, t);
+                    self.past.limit(&gone);
+                    n
+                } else {
+                    let s = slot(t.descriptor(), seat.inbound);
+                    self.who.insert(agent, Who::Limit(self.limit.len()));
+                    self.limit.push((t, s, None));
+                    self.limit.len() - 1
+                };
+                let (t, s, _) = &mut self.limit[n];
+                t.on_start(&mut AgentApi::new(s, cx));
+                let _ = self.arm(cx, n);
+            }
+            (ActorSpec::Value(v), None | Some(Who::Value(_))) => {
+                let Ok(t) = ValueTaker::new(seed, agent, v.config) else {
+                    return false;
+                };
+                let t = t.with_position(held(v.config.instrument));
+                let n = if let Some(Who::Value(n)) = who {
+                    self.value[n].2 = v.delay;
+                    let gone = std::mem::replace(&mut self.value[n].0, t);
+                    self.past.value(&gone);
+                    n
+                } else {
+                    let s = slot(t.descriptor(), seat.inbound);
+                    self.who.insert(agent, Who::Value(self.value.len()));
+                    self.value.push((t, s, v.delay));
+                    self.value.len() - 1
+                };
+                let (t, s, _) = &mut self.value[n];
+                t.on_start(&mut AgentApi::new(s, cx));
+                let _ = self.arm_value(cx, n);
+            }
+            (ActorSpec::Parity(p), None | Some(Who::Parity(_))) => {
+                if let Some(Who::Parity(n)) = who {
+                    let old = &mut self.parity[n];
+                    if let Some((gone, _, _)) = old.arb.take() {
+                        self.past.parity(&gone);
+                    }
+                    (old.spec, old.last) = (*p, None);
+                    old.slot.inbound = p.latency.orders;
+                    old.feed.set_latency(agent.0, p.latency.market_data, seed);
+                } else {
+                    let d = Arbitrageur::new(ArbParams {
+                        tau: p.tau,
+                        package: p.package,
+                        deadline: p.deadline,
+                        strikes: Vec::new(),
+                    })
+                    .descriptor();
+                    let dated = seat.listed.iter().map(ValidatedSpec::spec);
+                    let ids = dated.filter(|s| s.dated.is_some()).map(|s| s.id);
+                    let feed = seat.feed.fork(agent.0, ids, p.latency.market_data, seed);
+                    self.who.insert(agent, Who::Parity(self.parity.len()));
+                    self.parity.push(ParityArb {
+                        agent,
+                        spec: *p,
+                        slot: slot(d, p.latency.orders),
+                        feed,
+                        arb: None,
+                        last: None,
+                        rolls: 0,
+                        scans: 0,
+                    });
+                }
+                self.off.remove(&agent);
+                self.follow(seat.live);
+            }
+            (ActorSpec::Relation(r), None | Some(Who::Relation(_))) => {
+                self.seat_relation(cx, seat, r, who);
+            }
+            _ => return false,
+        }
+        self.off.remove(&agent);
+        true
+    }
+
+    fn seat_relation(
+        &mut self,
+        cx: &mut Cx<'_>,
+        seat: &Seat<'_>,
+        r: &RelationSpec,
+        who: Option<Who>,
+    ) {
+        let Seat { agent, seed, .. } = *seat;
+        let most = usize::try_from(r.max_packages).unwrap_or(usize::MAX);
+        let mut arb =
+            RelationArbitrageur::new(relation_params(r, seat.funding)).with_max_packages(most);
+        if self.sweep {
+            arb = arb.with_lot_contracts();
+        }
+        let linear = |s: &&ValidatedSpec| !matches!(s.spec().kind, InstrumentKind::Option { .. });
+        let n = if let Some(Who::Relation(n)) = who {
+            let old = &mut self.relation[n];
+            let gone = std::mem::replace(&mut old.arb, arb);
+            self.past.relation(&gone);
+            (old.scan, old.last) = (r.scan, None);
+            old.slot.inbound = r.latency.orders;
+            old.feed.set_latency(agent.0, r.latency.market_data, seed);
+            n
+        } else {
+            let ids = seat.listed.iter().filter(linear).map(|s| s.spec().id);
+            let feed = seat.feed.fork(agent.0, ids, r.latency.market_data, seed);
+            let d = arb.descriptor();
+            self.who.insert(agent, Who::Relation(self.relation.len()));
+            self.relation.push(RelArb {
+                agent,
+                arb,
+                slot: AgentSlot::new(agent, AccountId(agent.0), d, r.latency.orders),
+                feed,
+                scan: r.scan,
+                last: None,
+                scans: 0,
+            });
+            self.relation.len() - 1
+        };
+        let prior = self.terms.funding_prior.filter(|_| self.sweep);
+        let mark = self.prices.get(&crate::rfull::PERP).copied();
+        let funding = self.funding.or_else(|| Some((prior?, mark?)));
+        let now = cx.now();
+        for spec in seat.live.iter().filter(linear) {
+            if let Some(d) = spec.spec().dated.filter(|d| d.expiry > now) {
+                self.expiries.insert(d.expiry);
+            }
+        }
+        let a = &mut self.relation[n];
+        let listed = seat
+            .live
+            .iter()
+            .filter(linear)
+            .map(|spec| RelEvent::Listed {
+                spec: spec.clone(),
+                taker_bps: self.terms.linear_bps,
+            });
+        let funding = funding.map(|(rate, mark)| RelEvent::Funding { rate, mark });
+        for event in listed.chain(funding) {
+            a.arb.on_event(&mut AgentApi::new(&mut a.slot, cx), &event);
         }
     }
 
@@ -1330,7 +1622,9 @@ impl TakerHost {
             if let Some(d) = spec.spec().dated {
                 self.expiries.insert(d.expiry);
             }
-            for r in &mut self.relation {
+            let off = &self.off;
+            let on = |r: &&mut RelArb| !off.contains(&r.agent);
+            for r in self.relation.iter_mut().filter(on) {
                 r.arb.on_event(
                     &mut AgentApi::new(&mut r.slot, cx),
                     &RelEvent::Listed {
@@ -1352,6 +1646,9 @@ impl TakerHost {
             .collect();
         futures.sort_by_key(|s| s.spec().dated.map(|d| d.expiry));
         for p in &mut self.parity {
+            if self.off.contains(&p.agent) {
+                continue;
+            }
             if let Some((_, expiry, _)) = &p.arb
                 && futures
                     .iter()
@@ -1398,7 +1695,9 @@ impl TakerHost {
         let now = cx.now();
         self.expiries.retain(|e| *e > now);
         for id in ids {
-            for r in &mut self.relation {
+            let off = &self.off;
+            let on = |r: &&mut RelArb| !off.contains(&r.agent);
+            for r in self.relation.iter_mut().filter(on) {
                 r.arb
                     .on_event(&mut AgentApi::new(&mut r.slot, cx), &RelEvent::Expired(*id));
             }
@@ -1413,6 +1712,7 @@ impl TakerHost {
             if m.instrument == crate::rfull::PERP {
                 self.prices.insert(m.instrument, m.value);
                 if let Some(rate) = self.funding_prior.take() {
+                    self.funding = Some((rate, m.value));
                     for r in &mut self.relation {
                         r.arb.on_event(
                             &mut AgentApi::new(&mut r.slot, cx),
@@ -1426,12 +1726,18 @@ impl TakerHost {
             }
         }
         for (t, slot) in &mut self.signal {
+            if self.off.contains(&slot.agent) {
+                continue;
+            }
             if let Some(p) = self.prices.get(&t.config().instrument) {
                 t.on_event(&mut AgentApi::new(slot, cx), &SignalEvent::Price(*p));
             }
         }
         let now = cx.now();
         for (t, slot, delay) in &mut self.value {
+            if self.off.contains(&slot.agent) {
+                continue;
+            }
             let seen = self
                 .values
                 .iter()
@@ -1469,6 +1775,9 @@ impl TakerHost {
                     return;
                 };
                 p.feed.deliver(msg);
+                if self.off.contains(&agent) {
+                    return;
+                }
                 let Some((a, expiry, ids)) = &mut p.arb else {
                     return;
                 };
@@ -1493,6 +1802,9 @@ impl TakerHost {
                     return;
                 };
                 r.feed.deliver(msg);
+                if self.off.contains(&agent) {
+                    return;
+                }
                 if !(r.arb.is_working() || due(r.last, r.scan)) {
                     return;
                 }
@@ -1534,7 +1846,11 @@ impl TakerHost {
     /// A published funding record, to the relation arbitrageurs.
     pub(crate) fn funding(&mut self, cx: &mut Cx<'_>, rate: Decimal, mark: Decimal) {
         self.funding_prior = None;
+        self.funding = Some((rate, mark));
         for r in &mut self.relation {
+            if self.off.contains(&r.agent) {
+                continue;
+            }
             r.arb.on_event(
                 &mut AgentApi::new(&mut r.slot, cx),
                 &RelEvent::Funding { rate, mark },
@@ -1601,8 +1917,20 @@ impl TakerHost {
         feed: &Feed,
         rate: Option<u32>,
     ) -> Result<bool, ScheduleError> {
+        if self.off.contains(&agent) {
+            return Ok(true);
+        }
         let n = match self.who.get(&agent).copied() {
             Some(Who::Limit(n)) => n,
+            // A wake of the one that was there before a change.
+            Some(Who::Value(n))
+                if self
+                    .value
+                    .get(n)
+                    .is_some_and(|(t, _, _)| t.next_arrival() != Some(cx.now())) =>
+            {
+                return Ok(true);
+            }
             Some(Who::Value(n)) => {
                 if let Some((t, slot, _)) = self.value.get_mut(n) {
                     let top = feed.top(t.config().instrument);
@@ -1646,39 +1974,26 @@ impl TakerHost {
 
     /// The counts of the run so far.
     pub(crate) fn counts(&self) -> TakerCounts {
-        let mut c = TakerCounts::default();
+        let mut c = self.past;
         for (t, _) in &self.signal {
-            c.signal_sent += t.sent();
-            c.signal_rejected += t.rejected();
+            c.signal(t);
         }
         for (t, _, _) in &self.limit {
-            let l = t.counts();
-            c.limit.gtc += l.gtc;
-            c.limit.ioc += l.ioc;
-            c.limit.skipped += l.skipped;
-            c.limit.timeouts += l.timeouts;
-            c.limit.rejected += l.rejected;
-            c.limit.filled += l.filled;
+            c.limit(t);
         }
         for (t, _, _) in &self.value {
-            let v = t.counts();
-            c.value_sent += v.sent;
-            c.value_buys += v.buys;
-            c.value_rejected += v.rejected;
-            c.value_filled += v.filled;
+            c.value(t);
         }
         for p in &self.parity {
             c.parity_rolls += p.rolls;
             c.parity_scans += p.scans;
             if let Some((a, _, _)) = &p.arb {
-                c.parity_started += a.started();
-                c.parity_executed += a.executed();
+                c.parity(a);
             }
         }
         for r in &self.relation {
             c.relation_scans += r.scans;
-            c.relation_started += u64::try_from(r.arb.records().len()).unwrap_or(u64::MAX);
-            c.relation_executed += r.arb.executed_by_relation().values().sum::<u64>();
+            c.relation(&r.arb);
         }
         c
     }

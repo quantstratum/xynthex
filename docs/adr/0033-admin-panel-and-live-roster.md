@@ -1,7 +1,7 @@
 # ADR 0033: the admin panel and a roster that changes live
 
-Status: accepted (31 December 2026); its first three parts are built: administrators and the audit log, the state of
-the venue with the run control, and the stored roster. Replaces section 8 of ADR 0019.
+Status: accepted (31 December 2026) and built: administrators and the audit log, the state of the venue with the run
+control, the stored roster, and changes of the run under way. Replaces section 8 of ADR 0019.
 
 ## Context
 
@@ -104,6 +104,25 @@ Both save the roster. The choice says only when the change begins.
 A run that took a change is not a simulation that can be run again from its
 manifest. It is marked so, and the registry refuses it.
 
+As built:
+
+- `PUT /api/v1/admin/roster` takes `now`, the ids of the actors that change in
+  the run under way too; `POST /api/v1/admin/roster/close` closes the rest of one
+  that is closing. Both carry the revision, and answer 409 to an older one. The
+  panel reaches them through `xynthex-auth`, which logs them as it logs a save.
+- The roster is saved first, and refused whole if it is invalid. Then each actor
+  of `now` changes or waits for the next run, and `live.waiting` in the answer
+  says why: no reserve account left, another type or another book than the actor
+  has in this run, a population this run cannot have (the limit of orders a
+  second counts what runs now, not what is saved), or a run that ended.
+- `running` in the answer is what runs now. `live` has how each actor that
+  changed stands: `running`, `off`, `changing` or `closing`, with the XYZ left.
+- The mark is a file of the run's folder, `changes.json`, with each change and
+  the simulated time it was taken at. The manifest is written as the run starts
+  and stays as it was. A run whose mark cannot be written fails.
+- Verification does not look at the mark: a changed run replays from its inputs
+  as any other.
+
 ### 5. What a live change does
 
 - **Configure:** the actor's orders are cancelled and it starts again with the
@@ -118,8 +137,19 @@ manifest. It is marked so, and the registry refuses it.
   the best prices show little, so a close takes about two minutes. An
   administrator can close the rest at once with a market order. A position
   still open at the end of the run ends with it, as every agent's does.
+  The order has a price: the best one and 0.2 % more, 2 % for an option, since
+  the market makers move their quotes at the same marks. At once, it is a market
+  order every 2 seconds until nothing is left.
 - **Deactivate:** as remove, but the actor stays in the roster, off, and can be
   activated again.
+
+What a change does not do:
+
+- An account is not given to another actor in the same run: one that is added and
+  removed uses up a reserve.
+- An arbitrageur that is configured first finishes the packages under way, for 10
+  seconds at most, and starts again without them. What they left stays on its
+  account until it expires, or until the actor is removed.
 
 ### 6. The state of the venue
 
@@ -145,18 +175,34 @@ Each step is a release of its own.
 - Sign in: the first administrator, the forced change, limits, expiry, the last
   administrator, and that no endpoint of the panel answers without a session.
 - With the factory roster, a run's manifest is byte for byte the one of the
-  build before.
+  build before. Since step 4 it differs in its reserves only.
 - A damaged or invalid `roster.json` starts the factory roster.
 - A run with every kind of live change passes its verification by replay.
 - A removed actor ends without orders or position, and the cash of all accounts
   together still adds up.
 
-## To measure before step 4
+## Measured before step 4
 
-- What a reserve account costs per simulated second and in the tape: it decides
-  how many each family has.
-- Whether an `AccountAdjust` on an account that starts empty behaves as a top
-  up does.
+Runs of 120 simulated seconds of the hosted market, three of each, on a shared
+Linux host of 16 cores:
+
+| reserve accounts | wall, ms per simulated second | inputs | outputs |
+|---:|---:|---:|---:|
+| 0 | 163 to 171 | 15.2 MB | 48.3 MB |
+| 40 | 164 to 171 | 15.2 MB | 49.0 MB |
+| 200 | 164 to 167 | 15.2 MB | 51.6 MB |
+| 800 | 165 to 171 | 15.2 MB | 61.6 MB |
+
+- The time is the same within the noise, about 4 %. An account costs 139 bytes of
+  output a simulated second and no input.
+- So a run has 71: 15 for market makers of one book, 40 for traders, 8 for
+  arbitrageurs and 8 for market makers of several books. That is about 12 MB in a
+  run of 20 minutes, 2.4 % more output. A market maker of every future takes
+  five.
+- An `AccountAdjust` on an empty account credits it as a top up does.
+- The reserves are in the manifest, which goes from version 22 to 23 for every
+  run of the hosted market, the factory roster included. A run without them keeps
+  the version and the bytes it had, and older runs replay as they ran.
 
 ## Consequences
 

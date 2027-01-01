@@ -7,7 +7,7 @@ use xynthex_core::venue::{CarryIn, CarryLegsIn, CarrySettled};
 use xynthex_driver::external::{ExternalFeedSpec, FeedSet};
 use xynthex_driver::feed::{Conflation, LatencyModel};
 use xynthex_scenarios::board;
-use xynthex_scenarios::rfull::{RFullConfig, initial_listing};
+use xynthex_scenarios::rfull::{RFullConfig, Reserves, initial_listing};
 use xynthex_scenarios::roster::{
     self, MAX_ORDERS, ROSTER_FILE, RosterStore, apply, factory, keep_speed, orders_a_second,
     restore_roster, stored_speed,
@@ -17,6 +17,14 @@ use xynthex_ws::RosterRefused;
 
 fn live() -> RFullConfig {
     RFullConfig::hosted_market(7, 60)
+}
+
+/// The live market as `serve` starts it, with the reserve accounts.
+fn hosted() -> RFullConfig {
+    RFullConfig {
+        reserves: Reserves::LIVE,
+        ..live()
+    }
 }
 
 fn dir(name: &str) -> std::path::PathBuf {
@@ -130,7 +138,7 @@ fn a_kept_roster_starts_the_next_run_and_the_factory_one_comes_back() {
     );
     let mut after = live();
     assert_eq!(restore_roster(&mut after, &runs), None);
-    assert_eq!(after, live());
+    assert_eq!(after, hosted());
     std::fs::remove_dir_all(runs).unwrap();
 }
 
@@ -242,7 +250,7 @@ fn a_maker_of_several_books_is_kept_and_listed() {
     restore_roster(&mut next, &runs).unwrap();
     next.validate_serve().unwrap();
     assert_eq!(next.desks.len(), 2, "the one of the build and the one on");
-    assert_eq!(next.clone().with_desks(live().desks), live());
+    assert_eq!(next.clone().with_desks(live().desks), hosted());
     let store = RosterStore::open(&next, &runs).unwrap();
     assert_eq!(store.show()["running"]["source"], "stored");
     let mut seen = board::actors(&next);
@@ -561,7 +569,7 @@ fn actors_that_send_too_many_orders_together_are_refused() {
     let said = restore_roster(&mut cfg, &runs).unwrap();
     assert!(said.starts_with("WARNING: the factory roster"), "{said}");
     assert!(said.contains("orders a second: the most is"), "{said}");
-    assert_eq!(cfg, live());
+    assert_eq!(cfg, hosted());
     let shown = RosterStore::open(&cfg, &runs).unwrap().show();
     let problem = shown["problem"]["reason"].as_str().unwrap();
     assert!(problem.contains("orders a second"), "{problem}");
@@ -595,7 +603,7 @@ fn a_damaged_file_starts_the_factory_roster_and_says_so() {
         let mut cfg = live();
         let said = restore_roster(&mut cfg, &runs).unwrap();
         assert!(said.starts_with("WARNING"), "{said}");
-        assert_eq!(cfg, live());
+        assert_eq!(cfg, hosted());
         let shown = RosterStore::open(&cfg, &runs).unwrap().show();
         let problem = &shown["problem"];
         let why = problem["reason"].as_str().unwrap();

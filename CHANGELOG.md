@@ -8,6 +8,23 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Admin panel: a change of the actors can be applied to the run under way, beside saving it for the next one (ADR 0033,
+  sections 4 and 5): configure, add, activate, deactivate and remove. An actor that stops cancels its orders and closes
+  its position in the market in about two minutes; the panel shows what is left, and "Close now" closes it with market
+  orders. What this run cannot take waits for the next one, and the panel says why.
+- `PUT /api/v1/admin/roster` takes `now`, the ids to change in the run under way, and `POST
+  /api/v1/admin/roster/close` closes the rest of an actor. `/auth/admin/roster` and `/auth/admin/roster/close` are
+  theirs in the panel's service, and the audit log has both, with the values and what waits.
+- A run that took a change has `changes.json` in its folder. It is verified by replay as any other, and the registry
+  refuses it.
+
+### Changed
+
+- A run of the hosted market declares 71 reserve accounts, empty, for the actors added to it, and writes version 23 of
+  the manifest. They add about 12 MB to the folder of a run of 20 minutes. Earlier runs replay as they ran.
+
 ## [1.2.115] - 2027-01-01
 
 ### Added

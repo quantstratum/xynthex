@@ -188,6 +188,14 @@ impl SignalTaker {
         &self.config
     }
 
+    /// The same taker holding `position` lots already: one that starts again
+    /// on an account that has traded (ADR 0033).
+    #[must_use]
+    pub const fn with_position(mut self, position: i64) -> Self {
+        self.position = position;
+        self
+    }
+
     /// Its filled position in lots, long positive.
     #[must_use]
     pub const fn position(&self) -> i64 {

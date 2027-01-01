@@ -1,0 +1,613 @@
+//! The host's side of an administrator's changes of the actors of the run
+//! under way (ADR 0033 sections 4 and 5; [`crate::live_actors`]).
+//!
+//! A change is taken at the marks, once a simulated second, and an agent
+//! moves one step a second from there: it stops deciding, its open orders
+//! are cancelled until the venue has none, and then either an agent with the
+//! new parameters starts on the same account with the position it has, or
+//! the position is closed by small orders at the best price. What the agent
+//! has is read from the board, which follows the venue's outputs.
+//!
+//! Nothing here can stop a run: an order the venue refuses is sent again at
+//! a later step, and a change that makes no sense for its agent leaves it
+//! off.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use xynthex_agents::linear_mm::{LinearMarketMaker, LmmEvent};
+use xynthex_agents::noise_trader::{NoiseConfig, NoiseTrader};
+use xynthex_core::orders::{OrderKind, Side, Tif};
+use xynthex_core::outputs::{AdlFill, CoreOutput};
+use xynthex_core::venue::AccountAdjust;
+use xynthex_driver::agent::{Agent, AgentApi, AgentCommand, AgentSlot};
+use xynthex_driver::scheduler::AgentCx;
+use xynthex_types::{
+    AccountId, AgentId, Decimal, ExecId, InstrumentId, InstrumentKind, Lots, Seq, SimDuration,
+    SimTime, Ticks, ValidatedSpec,
+};
+
+use super::{
+    AGENT_BASE, AGENT_CASH, Arrival, Control, Delivery, MAKER_RETIRE_LEAD, RFullConfig, RFullHooks,
+    SEC, Who, constants, endowment_of, linear_maker, live_specs, maker_endowment,
+};
+use crate::live_actors::{
+    ActorSpec, Ask, CLOSE_EVERY, CLOSE_PARTS, Change, LiveActors, Stage, Standing,
+};
+use crate::takers::{NoiseSpec, Seat};
+
+/// How long an agent that stopped has for what it sent to reach the venue:
+/// more than the longest order latency, one second.
+const SETTLE: SimDuration = SimDuration(2 * SEC.0);
+/// How long an arbitrageur has to end the package under way.
+const WIND: SimDuration = SimDuration(10 * SEC.0);
+/// How often the rest is sent again when it is closed at once.
+const RETRY: SimDuration = SimDuration(2 * SEC.0);
+/// Spot is a balance: nothing to close.
+const SPOT: InstrumentId = InstrumentId(0);
+
+type Cx<'a> = AgentCx<'a, Control, Arrival, Delivery>;
+
+/// Where a touched agent is. `then` is what it starts with again; without
+/// it the agent closes its position.
+enum State {
+    Running,
+    Off,
+    /// An arbitrageur ends its package.
+    Winding {
+        since: SimTime,
+        then: Option<Box<ActorSpec>>,
+    },
+    /// Its orders are being cancelled.
+    Clearing {
+        since: SimTime,
+        then: Option<Box<ActorSpec>>,
+    },
+    /// Its endowment is on its way.
+    Starting(Box<ActorSpec>),
+    Closing {
+        of: Decimal,
+        /// The lots an order closes of each instrument.
+        parts: BTreeMap<InstrumentId, u64>,
+        next: SimTime,
+    },
+}
+
+struct Touched {
+    state: State,
+    /// Cash and base quanta it was given so far.
+    granted: (i128, i128),
+    at_once: bool,
+}
+
+/// The changes of a run.
+pub(super) struct Changes {
+    shared: Arc<LiveActors>,
+    touched: BTreeMap<u32, Touched>,
+    /// Endowments to send at the next dispatch.
+    grants: Vec<AccountAdjust>,
+    /// Agents that receive nothing.
+    muted: BTreeSet<AgentId>,
+    /// Agents started so far: each draws from streams of its own.
+    started: u64,
+}
+
+impl Changes {
+    pub(super) const fn new(shared: Arc<LiveActors>) -> Self {
+        Self {
+            shared,
+            touched: BTreeMap::new(),
+            grants: Vec::new(),
+            muted: BTreeSet::new(),
+            started: 0,
+        }
+    }
+
+    pub(super) fn take_grants(&mut self) -> Vec<AccountAdjust> {
+        std::mem::take(&mut self.grants)
+    }
+
+    pub(super) fn is_muted(&self, agent: AgentId) -> bool {
+        self.muted.contains(&agent)
+    }
+}
+
+/// A position in lots, and the XYZ of a lot.
+type Held = (InstrumentId, i64, Decimal);
+
+fn xyz(held: &[Held]) -> Decimal {
+    held.iter()
+        .map(|(_, q, lot)| Decimal::from(q.unsigned_abs()) * lot)
+        .sum()
+}
+
+/// What an actor starts a run with, and so what it has at least when it
+/// starts while one goes on.
+fn endowment(cfg: &RFullConfig, spec: &ActorSpec) -> (i128, i128) {
+    let cash = match spec {
+        ActorSpec::Maker(book, l) => maker_endowment(cfg, *book, l.limit),
+        ActorSpec::Desk(d) => crate::desks::desk_endowment(cfg, d),
+        _ => AGENT_CASH,
+    };
+    (cash, AGENT_BASE)
+}
+
+impl RFullHooks {
+    /// Whether `agent` is out of the run, or about to be.
+    pub(super) fn muted(&self, agent: AgentId) -> bool {
+        self.changes.as_ref().is_some_and(|c| c.is_muted(agent))
+    }
+
+    /// Takes the changes asked for and moves those under way one step.
+    pub(super) fn follow_changes(&mut self, cx: &mut Cx<'_>) {
+        let Some(mut ch) = self.changes.take() else {
+            return;
+        };
+        let now = cx.now();
+        for change in ch.shared.take(now) {
+            self.take_change(cx, &mut ch, change);
+        }
+        let ids: Vec<u32> = ch.touched.keys().copied().collect();
+        let mut standing = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(mut t) = ch.touched.remove(&id) {
+                self.step(cx, &mut ch, id, &mut t);
+                standing.push((id, self.standing(id, &t)));
+                ch.touched.insert(id, t);
+            }
+        }
+        ch.shared.publish(standing);
+        self.changes = Some(ch);
+    }
+
+    fn standing(&self, id: u32, t: &Touched) -> Standing {
+        let (stage, left, of) = match &t.state {
+            State::Running => (Stage::Running, Decimal::ZERO, Decimal::ZERO),
+            State::Off => (Stage::Off, Decimal::ZERO, Decimal::ZERO),
+            State::Closing { of, .. } => (Stage::Closing, xyz(&self.held(id)), *of),
+            _ => (Stage::Changing, Decimal::ZERO, Decimal::ZERO),
+        };
+        Standing {
+            stage,
+            left,
+            of,
+            at_once: t.at_once,
+        }
+    }
+
+    /// The contracts `id` holds.
+    fn held(&self, id: u32) -> Vec<Held> {
+        let mut nets = self
+            .board
+            .as_ref()
+            .map_or_else(Vec::new, |b| b.nets(AccountId(id)));
+        nets.retain(|(i, q, _)| *i != SPOT && *q != 0);
+        nets
+    }
+
+    fn slot_of(&mut self, id: u32) -> Option<&mut AgentSlot> {
+        match self.who.get(&AgentId(id)).copied() {
+            Some(Who::Linear(n)) => self.linear.get_mut(n).map(|(_, s)| s),
+            Some(Who::Noise(n)) => self.noise.get_mut(n).map(|(_, s)| s),
+            Some(Who::Desk(n)) => self.desks.slot(n),
+            Some(_) => None,
+            None => self.takers.as_mut()?.slot(AgentId(id)),
+        }
+    }
+
+    fn take_change(&mut self, cx: &mut Cx<'_>, ch: &mut Changes, change: Change) {
+        let now = cx.now();
+        let id = change.agent;
+        let mut t = ch.touched.remove(&id).unwrap_or_else(|| Touched {
+            state: if self.slot_of(id).is_some() {
+                State::Running
+            } else {
+                State::Off
+            },
+            granted: endowment_of(&self.cfg, id),
+            at_once: false,
+        });
+        let then = match change.ask {
+            Ask::CloseNow => {
+                t.at_once = true;
+                if let State::Closing { next, .. } = &mut t.state {
+                    *next = now;
+                }
+                ch.touched.insert(id, t);
+                return;
+            }
+            Ask::Stop => None,
+            Ask::Run(spec) => Some(spec),
+        };
+        t.state = match t.state {
+            // It closes already, or is off.
+            s @ (State::Off | State::Closing { .. }) if then.is_none() => s,
+            State::Off => State::Clearing {
+                since: SimTime(0),
+                then,
+            },
+            State::Running => {
+                t.at_once = false;
+                if self
+                    .takers
+                    .as_mut()
+                    .is_some_and(|h| h.wind_down(AgentId(id)))
+                {
+                    State::Winding { since: now, then }
+                } else {
+                    self.stop(cx, ch, id);
+                    State::Clearing { since: now, then }
+                }
+            }
+            State::Winding { since, .. } => State::Winding { since, then },
+            State::Clearing { since, .. } => State::Clearing { since, then },
+            State::Starting(_) | State::Closing { .. } => State::Clearing { since: now, then },
+        };
+        if matches!(
+            &t.state,
+            State::Clearing { then: Some(_), .. } | State::Winding { then: Some(_), .. }
+        ) {
+            t.at_once = false;
+        }
+        ch.touched.insert(id, t);
+    }
+
+    /// `id` decides nothing more. A maker still hears of its orders, to
+    /// cancel those on their way.
+    fn stop(&mut self, cx: &mut Cx<'_>, ch: &mut Changes, id: u32) {
+        let agent = AgentId(id);
+        match self.who.get(&agent).copied() {
+            Some(Who::Linear(n)) => {
+                if let Some((m, slot)) = self.linear.get_mut(n) {
+                    m.on_event(&mut AgentApi::new(slot, cx), &LmmEvent::Withdraw(true));
+                }
+            }
+            Some(Who::Desk(n)) => self.desks.withdraw(cx, n),
+            _ => {
+                ch.muted.insert(agent);
+                if let Some(t) = &mut self.takers {
+                    t.mute(agent);
+                }
+            }
+        }
+        if let Some(slot) = self.slot_of(id) {
+            slot.inbound = constants().inbound_latency;
+        }
+    }
+
+    fn step(&mut self, cx: &mut Cx<'_>, ch: &mut Changes, id: u32, t: &mut Touched) {
+        let now = cx.now();
+        let past = |since: SimTime, d: SimDuration| now.0 >= since.0.saturating_add(d.0);
+        match &mut t.state {
+            State::Running | State::Off => {}
+            State::Winding { since, then } => {
+                let working = self
+                    .takers
+                    .as_ref()
+                    .is_some_and(|h| h.is_working(AgentId(id)));
+                if !working || past(*since, WIND) {
+                    let then = then.take();
+                    self.stop(cx, ch, id);
+                    t.state = State::Clearing { since: now, then };
+                }
+            }
+            State::Clearing { since, then } => {
+                // A maker cancels its own first.
+                if now <= *since {
+                    return;
+                }
+                let open = self
+                    .board
+                    .as_ref()
+                    .map_or_else(Vec::new, |b| b.open_orders(AccountId(id)));
+                if let Some(slot) = self.slot_of(id) {
+                    for order in &open {
+                        let _ =
+                            AgentApi::new(slot, cx).submit(AgentCommand::Cancel { order: *order });
+                    }
+                }
+                if !open.is_empty() || !past(*since, SETTLE) {
+                    return;
+                }
+                ch.muted.insert(AgentId(id));
+                if let Some(spec) = then.take() {
+                    let (cash, base) = endowment(&self.cfg, &spec);
+                    let more = ((cash - t.granted.0).max(0), (base - t.granted.1).max(0));
+                    if more != (0, 0) {
+                        t.granted = (t.granted.0 + more.0, t.granted.1 + more.1);
+                        ch.grants.push(AccountAdjust {
+                            account: AccountId(id),
+                            cash: more.0,
+                            base: more.1,
+                        });
+                    }
+                    t.state = State::Starting(spec);
+                    return;
+                }
+                let held = self.held(id);
+                let part = |q: i64| (q.unsigned_abs().div_ceil(CLOSE_PARTS)).max(1);
+                t.state = State::Closing {
+                    of: xyz(&held),
+                    parts: held.iter().map(|(i, q, _)| (*i, part(*q))).collect(),
+                    next: now,
+                };
+                self.close(cx, id, t);
+            }
+            State::Starting(spec) => {
+                ch.started = ch.started.saturating_add(1);
+                let spec = spec.clone();
+                let agent = AgentId(id);
+                t.state = if self.start(cx, ch.started, agent, &spec) {
+                    ch.muted.remove(&agent);
+                    State::Running
+                } else {
+                    State::Off
+                };
+            }
+            State::Closing { .. } => self.close(cx, id, t),
+        }
+    }
+
+    /// One step of a position that is being closed.
+    fn close(&mut self, cx: &mut Cx<'_>, id: u32, t: &mut Touched) {
+        let now = cx.now();
+        let held = self.held(id);
+        if held.is_empty() {
+            t.state = State::Off;
+            if let Some(b) = &mut self.board {
+                b.forget_desk(AccountId(id));
+            }
+            return;
+        }
+        let State::Closing { parts, next, .. } = &mut t.state else {
+            return;
+        };
+        if now < *next {
+            return;
+        }
+        let every = if t.at_once { RETRY } else { CLOSE_EVERY };
+        *next = SimTime(now.0.saturating_add(every.0));
+        for (instrument, q, _) in held {
+            // One about to settle closes by itself.
+            let Some(most) = self.quoted(now).find(|s| s.spec().id == instrument) else {
+                continue;
+            };
+            let option = matches!(most.spec().kind, InstrumentKind::Option { .. });
+            let most = most.spec().max_qty.0;
+            let side = if q > 0 { Side::Sell } else { Side::Buy };
+            let lots = q.unsigned_abs().min(most);
+            let (qty, kind) = if t.at_once {
+                (lots, OrderKind::Market)
+            } else {
+                let top = self.feeds.first().map(|f| f.top(instrument));
+                let best = top.and_then(|top| if q > 0 { top.bid } else { top.ask });
+                let Some((price, shown)) = best else {
+                    continue;
+                };
+                let part = parts.get(&instrument).copied().unwrap_or(1);
+                // The quotes move while the order is on its way.
+                let slack = (price.0 / if option { 50 } else { 500 }).max(1);
+                let price = Ticks(if q > 0 {
+                    price.0.saturating_sub(slack).max(1)
+                } else {
+                    price.0.saturating_add(slack)
+                });
+                let tif = Tif::Ioc;
+                (lots.min(part).min(shown.0), OrderKind::Limit { price, tif })
+            };
+            if qty == 0 {
+                continue;
+            }
+            if let Some(slot) = self.slot_of(id) {
+                let _ = AgentApi::new(slot, cx).submit(AgentCommand::New {
+                    instrument,
+                    side,
+                    qty: Lots(qty),
+                    kind,
+                    cl_ord_id: None,
+                });
+            }
+        }
+    }
+
+    /// The instruments listed that a maker still quotes at `now`.
+    fn quoted(&self, now: SimTime) -> impl Iterator<Item = &ValidatedSpec> {
+        let live = self.roll.as_ref().map(|r| r.live.values());
+        live.into_iter().flatten().filter(move |s| {
+            s.spec()
+                .dated
+                .is_none_or(|d| d.expiry.0 > now.0.saturating_add(2 * MAKER_RETIRE_LEAD.0))
+        })
+    }
+
+    /// Starts `agent` with `spec`, in its own place or, when the run never
+    /// had it, after the others of its type. False when it is an agent of
+    /// another type, which the roster never asks for.
+    fn start(&mut self, cx: &mut Cx<'_>, started: u64, agent: AgentId, spec: &ActorSpec) -> bool {
+        let now = cx.now();
+        let account = AccountId(agent.0);
+        let inbound = constants().inbound_latency;
+        let seed = self.cfg.seed ^ started.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let nets = self
+            .board
+            .as_ref()
+            .map_or_else(Vec::new, |b| b.nets(account));
+        // As the venue tells a position it changed itself.
+        let held: Vec<CoreOutput> = nets
+            .iter()
+            .map(|(instrument, position, _)| {
+                CoreOutput::AdlClose(AdlFill {
+                    exec: ExecId {
+                        seq: Seq(0),
+                        index: 0,
+                    },
+                    account,
+                    instrument: *instrument,
+                    lots: Lots(0),
+                    position: *position,
+                    cash: 0,
+                    at_mark: false,
+                })
+            })
+            .collect();
+        let specs: Vec<ValidatedSpec> = self.quoted(now).cloned().collect();
+        let who = self.who.get(&agent).copied();
+        if who.is_none()
+            && matches!(
+                spec,
+                ActorSpec::Maker(..) | ActorSpec::Desk(_) | ActorSpec::Noise(_)
+            )
+            && self.takers.as_ref().is_some_and(|t| t.has(agent))
+        {
+            return false;
+        }
+        match spec {
+            ActorSpec::Maker(book, layout) => {
+                let (m, refill) = linear_maker(*book, layout);
+                let n = match who {
+                    Some(Who::Linear(n)) if n < self.linear.len() => n,
+                    None => {
+                        let slot = AgentSlot::new(agent, account, m.descriptor(), inbound);
+                        self.linear.push((m.clone(), slot));
+                        self.refills.push((None, false));
+                        self.who.insert(agent, Who::Linear(self.linear.len() - 1));
+                        self.linear.len() - 1
+                    }
+                    Some(_) => return false,
+                };
+                self.refills[n] = (refill, false);
+                let (maker, slot): &mut (LinearMarketMaker, AgentSlot) = &mut self.linear[n];
+                *maker = m;
+                let listed = specs.into_iter().map(LmmEvent::Listed);
+                for event in listed.chain(held.into_iter().map(LmmEvent::Report)) {
+                    maker.on_event(&mut AgentApi::new(slot, cx), &event);
+                }
+            }
+            ActorSpec::Desk(layout) => {
+                let at = match who {
+                    Some(Who::Desk(n)) => Some(n),
+                    None => None,
+                    Some(_) => return false,
+                };
+                let n = self
+                    .desks
+                    .start(cx, (at, agent.0), layout, &specs, &held, inbound);
+                if at.is_none() {
+                    self.who.insert(agent, Who::Desk(n));
+                    self.desk_ids.push(agent.0);
+                }
+                // Every maker of the options requotes in two passes from now
+                // on, as in a run that starts with this desk.
+                if layout.books.option {
+                    for (m, _) in &mut self.options {
+                        *m = m.clone().with_passes(true);
+                    }
+                }
+            }
+            ActorSpec::Noise(s) => return self.start_noise(cx, seed, agent, s),
+            _ => {
+                if who.is_some() {
+                    return false;
+                }
+                let live = self.roll.as_ref().map(live_specs).unwrap_or_default();
+                let listed: Vec<ValidatedSpec> = self
+                    .roll
+                    .as_ref()
+                    .map(|r| r.live.values().cloned().collect())
+                    .unwrap_or_default();
+                let rate = self.activity.as_mut().map(|a| a.rate(now));
+                let (Some(takers), Some(feed)) = (&mut self.takers, self.feeds.first()) else {
+                    return false;
+                };
+                let seat = Seat {
+                    agent,
+                    seed,
+                    inbound,
+                    rate,
+                    nets: &nets,
+                    feed,
+                    listed: &listed,
+                    live: &live,
+                    funding: self.cfg.funding,
+                };
+                if !takers.seat(cx, &seat, spec) {
+                    return false;
+                }
+                if let ActorSpec::Parity(crate::takers::ParitySpec { latency, .. })
+                | ActorSpec::Relation(crate::takers::RelationSpec { latency, .. }) = spec
+                {
+                    self.reports.set_latency(agent, latency.reports, seed);
+                }
+            }
+        }
+        if let Some(b) = &mut self.board {
+            b.unhide(account);
+        }
+        true
+    }
+
+    fn start_noise(&mut self, cx: &mut Cx<'_>, seed: u64, agent: AgentId, s: &NoiseSpec) -> bool {
+        let live = self.roll.as_ref().map(live_specs).unwrap_or_default();
+        let weight = |x: &ValidatedSpec| s.weights.of(x.spec().kind) as usize;
+        let config = NoiseConfig {
+            instruments: live
+                .iter()
+                .flat_map(|x| std::iter::repeat_n(x.spec().id, weight(x)))
+                .collect(),
+            mean_gap: s.mean_gap,
+            buy_per_mille: s.buy_per_mille,
+            min_lots: Lots(s.min_lots),
+            max_lots: Lots(s.max_lots),
+        };
+        let (Ok(mut trader), Some(profile)) = (
+            NoiseTrader::new(seed, agent, config),
+            self.cfg.takers.as_mut(),
+        ) else {
+            return false;
+        };
+        trader.set_rate(self.activity.as_mut().map(|a| a.rate(cx.now())));
+        let n = match self.who.get(&agent).copied() {
+            Some(Who::Noise(n)) if n < self.noise.len() => {
+                if let Some(of) = profile.noise.get_mut(n) {
+                    *of = *s;
+                }
+                let gone = std::mem::replace(&mut self.noise[n].0, trader);
+                self.noise_past.0 += gone.sent();
+                self.noise_past.1 += gone.late();
+                n
+            }
+            None => {
+                let account = AccountId(agent.0);
+                let inbound = constants().inbound_latency;
+                let slot = AgentSlot::new(agent, account, trader.descriptor(), inbound);
+                // The weights are read by the trader's place.
+                profile.noise.truncate(self.noise.len());
+                profile.noise.push(*s);
+                self.noise.push((trader, slot));
+                self.who.insert(agent, Who::Noise(self.noise.len() - 1));
+                self.noise.len() - 1
+            }
+            Some(_) => return false,
+        };
+        let (trader, slot) = &mut self.noise[n];
+        trader.on_start(&mut AgentApi::new(slot, cx));
+        if let Some(at) = trader.next_arrival().filter(|at| *at <= self.end) {
+            let _ = cx.push_timer(at, Delivery::Wake(agent));
+        }
+        if let Some(b) = &mut self.board {
+            b.unhide(AccountId(agent.0));
+        }
+        true
+    }
+
+    /// A wake of a retail trader: false for one of a trader that stopped, or
+    /// of the one it was before a change.
+    pub(super) fn wakes(&self, n: usize, agent: AgentId, now: SimTime) -> bool {
+        self.changes.is_none()
+            || (!self.muted(agent)
+                && self
+                    .noise
+                    .get(n)
+                    .is_some_and(|(t, _)| t.next_arrival() == Some(now)))
+    }
+}

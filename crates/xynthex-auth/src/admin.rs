@@ -400,6 +400,7 @@ pub(crate) fn router(state: AppState) -> Router<AppState> {
             "/auth/admin/roster",
             get(admin_venue::roster).put(admin_venue::set_roster),
         )
+        .route("/auth/admin/roster/close", post(admin_venue::close_actor))
         .route("/auth/admin/audit", get(audit))
         .route("/auth/admin/audit.csv", get(audit_csv))
         .route_layer(axum::middleware::from_fn_with_state(state, guard))

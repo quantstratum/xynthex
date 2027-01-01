@@ -4,9 +4,11 @@
 //!
 //! The board reads the venue's outputs as the host routes them and writes
 //! to a [`VenueState`] that nothing in the run reads, so a run's records and
-//! hashes are the same with it and without.
+//! hashes are the same with it and without. Only a change an administrator
+//! makes in the run under way reads the board itself: which orders and
+//! positions an actor that stops still has.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use xynthex_agents::desk_mm::HedgeBook;
@@ -209,6 +211,7 @@ pub struct Board {
     next: SimTime,
     /// The net delta each market maker that hedges goes by, and its hedges.
     desks: BTreeMap<AccountId, (Decimal, u64)>,
+    hidden: BTreeSet<AccountId>,
 }
 
 const KINDS: [&str; 4] = ["spot", "perpetual", "future", "option"];
@@ -261,6 +264,7 @@ impl Board {
             index: Decimal::ZERO,
             next: SimTime(0),
             desks: BTreeMap::new(),
+            hidden: BTreeSet::new(),
         }
     }
 
@@ -283,6 +287,40 @@ impl Board {
     pub fn with_hedged(mut self, accounts: impl IntoIterator<Item = AccountId>) -> Self {
         self.positions.set_hedged(accounts);
         self
+    }
+
+    /// What has no actor yet is not shown: `hidden` are the reserve accounts
+    /// of the run (ADR 0033).
+    #[must_use]
+    pub fn with_hidden(mut self, hidden: impl IntoIterator<Item = AccountId>) -> Self {
+        self.hidden.extend(hidden);
+        self
+    }
+
+    /// `account` has an actor from now on.
+    pub(crate) fn unhide(&mut self, account: AccountId) {
+        self.hidden.remove(&account);
+    }
+
+    /// `account` goes by what the venue says of it: its agent that hedges is
+    /// off.
+    pub(crate) fn forget_desk(&mut self, account: AccountId) {
+        self.desks.remove(&account);
+    }
+
+    /// The open orders of `account`, ascending.
+    pub(crate) fn open_orders(&self, account: AccountId) -> Vec<OrderId> {
+        let orders = self.orders.iter();
+        let own = orders.filter(|(_, (of, _))| *of == account);
+        own.map(|(id, _)| *id).collect()
+    }
+
+    /// The net positions of `account` in lots, spot as what it traded in the
+    /// run, each with its XYZ a lot.
+    pub(crate) fn nets(&self, account: AccountId) -> Vec<(InstrumentId, i64, Decimal)> {
+        let nets = self.positions.nets(account);
+        nets.filter_map(|(id, q)| Some((id, q, self.books.get(&id)?.lot)))
+            .collect()
     }
 
     fn account_of(&self, owner: Owner) -> Option<AccountId> {
@@ -438,6 +476,7 @@ impl Board {
         let accounts = self
             .lines
             .iter()
+            .filter(|(account, _)| !self.hidden.contains(account))
             .filter_map(|(account, line)| {
                 let view = line.seen?.1.view;
                 let (change, trading) = line.result(self.base);

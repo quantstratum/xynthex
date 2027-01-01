@@ -5,7 +5,7 @@
 //! ([`crate::status::Packages`]): nothing in the run reads it back, so no
 //! record and no hash depends on it.
 
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
 use xynthex_types::{Decimal, SimTime};
@@ -183,7 +183,7 @@ pub struct VenueNow {
 /// Where the run writes its state and the edge reads it.
 #[derive(Debug, Default)]
 pub struct VenueState {
-    actors: OnceLock<Vec<Actor>>,
+    actors: Mutex<Arc<Vec<Actor>>>,
     now: Mutex<Option<Arc<VenueNow>>>,
 }
 
@@ -192,14 +192,20 @@ impl VenueState {
     #[must_use]
     pub fn new(actors: Vec<Actor>) -> Self {
         let this = Self::default();
-        let _ = this.actors.set(actors);
+        this.set_actors(actors);
         this
     }
 
-    /// The run's actors.
+    /// The run's actors: each that runs, and those a change stopped while
+    /// it went on, whose accounts stay (ADR 0033).
     #[must_use]
-    pub fn actors(&self) -> &[Actor] {
-        self.actors.get().map_or(&[], Vec::as_slice)
+    pub fn actors(&self) -> Arc<Vec<Actor>> {
+        Arc::clone(&self.actors.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Replaces the actors, after a change of them while the run goes on.
+    pub fn set_actors(&self, actors: Vec<Actor>) {
+        *self.actors.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(actors);
     }
 
     /// Replaces the state.

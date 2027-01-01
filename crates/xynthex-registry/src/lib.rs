@@ -40,6 +40,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use xynthex_scenarios::live_actors::CHANGES_FILE;
 use xynthex_scenarios::run_files::{
     RunFileError, fingerprint_input, replay_any, resim, run_steps, running_build,
 };
@@ -182,6 +183,10 @@ pub enum AddError {
     /// Step 2: the end reason is `Fatal` or `Aborted`.
     #[error("end reason {0}")]
     BadEnd(String),
+    /// Step 2: an administrator changed its actors while it went on (ADR
+    /// 0033): its manifest does not say what ran, so nobody can run it again.
+    #[error("its actors were changed while it went on ({CHANGES_FILE})")]
+    ActorsChanged,
     /// Step 2: a lockstep end `Abandoned` with an evaluation role.
     #[error("an abandoned lockstep run with evaluation role {0:?}")]
     AbandonedEvaluation(EvalRole),
@@ -1003,6 +1008,10 @@ impl Registry {
         match &results.end {
             EndReason::Completed | EndReason::Stopped => {}
             end => return Err(AddError::BadEnd(format!("{end:?}"))),
+        }
+        // One that cannot be looked for counts as there.
+        if run_dir.join(CHANGES_FILE).try_exists().unwrap_or(true) {
+            return Err(AddError::ActorsChanged);
         }
         let (role, training_ref, policy_hash) = role_of(&manifest);
         let abandoned = results

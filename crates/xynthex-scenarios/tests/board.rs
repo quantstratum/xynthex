@@ -589,6 +589,7 @@ fn watched(cfg: &RFullConfig) -> (RFullRun, Watching, Arc<VenueState>) {
     let watch = Watch {
         packages: Arc::default(),
         venue: Arc::clone(&venue),
+        live: None,
     };
     let run = run_live(cfg, &mut mode, &mut ingress, &mut hub, Some(watch));
     (run, hub, venue)
