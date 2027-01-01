@@ -43,6 +43,7 @@ the project uses [Semantic Versioning](https://semver.org/).
 - Admin panel: a change that another administrator makes shows in Actors within about five seconds, without losing what
   is typed. What is typed over the actors of before is still not saved until they are seen (N247).
 - Admin panel: in the form of an arbitrageur, a long label went over the one beside it. It takes two lines (N249).
+- Admin panel: the Remove dialog said of an actor that was stopped in this run that it had not started (N250).
 
 ## [1.2.115] - 2027-01-01
 
