@@ -34,6 +34,8 @@ const roster = (revision: string, actors: readonly Entry[] = factory): Roster =>
   factory,
   running: { revision: '3', source: 'stored', actors: factory },
   problem: null,
+  limits: { ordersPerSecond: 7300 },
+  ordersPerSecond: { all: 1590, base: 1420 },
 });
 
 /** The service: who is signed in, the actors it has, and what it was sent. */

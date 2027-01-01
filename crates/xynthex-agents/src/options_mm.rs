@@ -30,6 +30,10 @@
 //!   replace traffic CORE 14 counts for its requote interval sweep (both
 //!   sides of every series at every requote). Off by default: a requote
 //!   then sends only the orders whose shape changed.
+//! - **Two passes (ADR 0034).** With [`OptionsMarketMaker::with_passes`] a
+//!   requote sends the side of each series that leads the move, and the
+//!   other side at [`OmmEvent::Follow`], as the linear makers of a book
+//!   with several do ([`MarketMaker::requote_pass`]). Off by default.
 //! - **Depth (XM3-16b).** [`OptionsMarketMaker::with_ladder`] rests a
 //!   [`Ladder`] of levels a side; one level by default.
 //! - **Price floor.** A series whose mark is too small to bid one tick is
@@ -47,7 +51,7 @@
 //!   account (ADR 0014 section 5) sets the position the skew and the
 //!   inventory limit read, with no fill of its own.
 
-use crate::market_maker::{Ladder, MarketMaker, MmEvent, QuoteParams};
+use crate::market_maker::{Ladder, MarketMaker, MmEvent, Pass, QuoteParams};
 use std::collections::BTreeMap;
 use xynthex_core::outputs::CoreOutput;
 use xynthex_driver::agent::{Agent, AgentApi, AgentArrival, AgentDescriptor, ArrivalSink};
@@ -155,6 +159,9 @@ pub enum OmmEvent {
     Timer,
     /// A withdraw window opens (`true`) or closes (XM5-11, DES-SCEN 4).
     Withdraw(bool),
+    /// Every maker of the options sent its leading sides: now the others.
+    /// Nothing without [`OptionsMarketMaker::with_passes`].
+    Follow,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -185,6 +192,11 @@ pub struct OptionsMarketMaker {
     refused: u64,
     /// Replace unchanged orders at a requote.
     refresh: bool,
+    /// Requote in two passes.
+    passes: bool,
+    /// The series whose other side is still to send, with its price and
+    /// whether it is a refresh.
+    follow: BTreeMap<InstrumentId, (Decimal, bool)>,
     mm: MarketMaker,
 }
 
@@ -201,6 +213,8 @@ impl OptionsMarketMaker {
             requotes: 0,
             refused: 0,
             refresh: false,
+            passes: false,
+            follow: BTreeMap::new(),
             mm: MarketMaker::new([]),
         }
     }
@@ -219,6 +233,20 @@ impl OptionsMarketMaker {
     pub const fn with_refresh(mut self, refresh: bool) -> Self {
         self.refresh = refresh;
         self
+    }
+
+    /// The same maker requoting in two passes, the second one at
+    /// [`OmmEvent::Follow`]: for a run where several makers quote the
+    /// options.
+    #[must_use]
+    pub const fn with_passes(mut self, passes: bool) -> Self {
+        self.passes = passes;
+        self
+    }
+
+    /// Its quoting, for the desk it is a part of.
+    pub(crate) const fn quoting(&mut self) -> &mut MarketMaker {
+        &mut self.mm
     }
 
     /// Its ladder.
@@ -322,6 +350,7 @@ impl OptionsMarketMaker {
             // The venue mass cancels its resting orders at expiry and
             // rejects any order still in flight: nothing is sent.
             self.mm.forget_instrument(instrument);
+            self.follow.remove(&instrument);
         }
     }
 
@@ -347,6 +376,13 @@ impl OptionsMarketMaker {
         series.quoted = Some(mark);
         let tick = series.tick;
         let price = self.floored(tick, mark);
+        if self.passes {
+            // One not followed yet: the prices of the new quote replace it.
+            self.follow.insert(instrument, (price, refresh));
+            self.mm
+                .requote(api, instrument, price, refresh, Some(Pass::Lead));
+            return;
+        }
         if refresh {
             self.mm.refresh(api, instrument, price);
             return;
@@ -454,6 +490,11 @@ impl Agent<OmmEvent> for OptionsMarketMaker {
             }
             OmmEvent::Report(report) => self.mm.on_event(api, &MmEvent::Report(report.clone())),
             OmmEvent::Withdraw(on) => self.mm.withdraw(api, *on),
+            OmmEvent::Follow => {
+                for (id, (price, refresh)) in core::mem::take(&mut self.follow) {
+                    self.mm.requote(api, id, price, refresh, Some(Pass::Follow));
+                }
+            }
         }
     }
 }

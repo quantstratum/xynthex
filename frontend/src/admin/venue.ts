@@ -81,7 +81,11 @@ export interface Account {
   /** In hedge mode each leg of a derivative is a position of its own. */
   readonly hedge: boolean;
   readonly positions: number;
+  /** The net delta of its positions, XYZ: an option counts by its delta. */
   readonly net: string;
+  /** Those it sent in the run; `null` for one that is of no market maker
+      that hedges. An exchange of an older release says nothing. */
+  readonly hedges?: string | null;
 }
 
 /** An open position, or one leg of it for an account in hedge mode. */
@@ -93,6 +97,21 @@ export interface Position {
   readonly entryPrice: string | null;
   /** `null` while the instrument has no mark. */
   readonly upnl: string | null;
+}
+
+/** The writer of the history, since the run opened (crates/xynthex-history). */
+export interface History {
+  /** `warning`: too many runs in a row began before the history's end. */
+  readonly state: 'ok' | 'warning' | 'failed';
+  /** Releases of the market's feed recorded, and lost while the writer was behind. */
+  readonly written: string;
+  readonly dropped: string;
+  /** Batches of the accounts' fills and cash lost the same way. */
+  readonly accountDropped: string;
+  /** Runs in a row that began before the history's end. */
+  readonly restartStreak: string;
+  /** Why it stopped, or did not open. */
+  readonly failed: string | null;
 }
 
 export interface Run {
@@ -111,12 +130,29 @@ export interface Run {
   readonly waitingFor?: string;
   readonly waitingOn?: string;
   readonly arbitrage?: { readonly started: string; readonly executed: string };
+  /** Missing where the deployment keeps none. */
+  readonly history?: History;
 }
 
 /** What follows `actors` is missing before the first second of a run. */
+/** Why no run uses the saved actors. */
+export interface RosterProblem {
+  readonly reason: string;
+  /** Their file did not read. */
+  readonly file?: boolean;
+  /** The one at fault, when it is one; `running` is its name in this run, if it is in it. */
+  readonly actor?: { readonly id: string; readonly name: string; readonly running: string | null };
+}
+
+/** The name the one at fault has in this run, when it is another. */
+export const alsoNamed = (of: { readonly name: string; readonly running: string | null }) =>
+  of.running === null || of.running === of.name ? '' : `, ${of.running} in this run`;
+
 export interface Venue {
   readonly runId: string;
   readonly actors: readonly Actor[];
+  /** While no run uses the saved actors. */
+  readonly rosterProblem?: RosterProblem;
   readonly t?: string;
   readonly index?: string;
   readonly liquidations?: string;
@@ -326,6 +362,27 @@ const VERIFICATIONS: Readonly<Record<string, string>> = {
 };
 export const verificationText = (v: string) => VERIFICATIONS[v] ?? v;
 
+/** Why the history stopped, without the name each of its errors begins with. */
+export const historyError = ({ failed }: History) =>
+  (failed ?? 'no reason given').replace(/^history store: /, '');
+
+/** What the run's facts say of the history. */
+export function historyFacts(run: Run): readonly (readonly [string, string])[] {
+  const h = run.history;
+  if (h === undefined) return [['History', run.phase === 'live' ? 'Off' : '—']];
+  const state = {
+    ok: 'Recording',
+    warning: 'Recording, but the runs do not follow one another',
+    failed: `Not recording: ${historyError(h)}`,
+  };
+  return [
+    ['History', state[h.state]],
+    ['Market releases recorded', count(h.written)],
+    ['Market releases lost', count(h.dropped)],
+    ['Account batches lost', count(h.accountDropped)],
+  ];
+}
+
 /** A parameter as shown: thousands apart, and no plural for one. */
 export function paramText({ value: v, unit }: Param): string {
   const text = /^\d+$/.test(v) ? groupThousands(v) : v;
@@ -345,6 +402,41 @@ export const FAMILIES: readonly { readonly id: Family; readonly label: string }[
   { id: 'retail', label: 'Retail' },
   { id: 'taker', label: 'Other takers' },
 ];
+
+const paramOf = (actor: Actor, name: string) => actor.params.find((p) => p.name === name);
+/** Where a market maker hedges, as the exchange says it, in a sentence. */
+const HEDGES_IN: Readonly<Record<string, string>> = {
+  'XYZ spot': 'hedges in spot',
+  'XYZ-PERP': 'hedges in the perpetual',
+  'Nearest future': 'hedges in the nearest future',
+  None: 'does not hedge',
+};
+export const hedgesIn = (actor: Actor | null): string | null =>
+  HEDGES_IN[(actor === null ? undefined : paramOf(actor, 'Hedges in')?.value) ?? ''] ?? null;
+
+/** The most net delta a market maker of this run may have, what it hedges
+    past, and the hedges it sent; nothing for an actor without a limit. */
+export function hedgeFacts(
+  actor: Actor | undefined,
+  { hedges }: Account,
+): readonly (readonly [string, string])[] {
+  if (actor === undefined || hedges === undefined || hedges === null) return [];
+  const row = (label: string, name: string) => {
+    const p = paramOf(actor, name);
+    return p === undefined ? [] : [[label, paramText(p)] as const];
+  };
+  return [
+    ...row('Delta limit', 'Delta limit'),
+    ...row('Hedges past a delta of', 'Hedges past'),
+    ['Hedges, run', count(hedges)],
+  ];
+}
+
+/** What the net delta of an account counts. */
+export const netText = ({ hedges }: Account) =>
+  hedges === undefined || hedges === null
+    ? 'Net delta counts each option by its delta, and leaves out the XYZ held.'
+    : 'Net delta counts each option by its delta, and the spot traded in this run. It is what the limit and the hedges go by.';
 
 /** The accounts by number. */
 export const accountsOf = (v: Venue | null): ReadonlyMap<number, Account> =>

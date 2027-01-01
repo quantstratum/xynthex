@@ -2018,6 +2018,168 @@ record!(FundamentalConfigValue {
     value: Vec<TakerValueRecord>,
 });
 
+/// The quoting of the linear books of a [`DeskRecord`].
+struct DeskLinearRecord {
+    levels: u32,
+    step: u64,
+    size: Decimal,
+    limit: Decimal,
+    half_spread: Decimal,
+    skew: Decimal,
+    requote_move: Decimal,
+    refill: SimDuration,
+}
+record!(DeskLinearRecord {
+    levels: u32,
+    step: u64,
+    size: Decimal,
+    limit: Decimal,
+    half_spread: Decimal,
+    skew: Decimal,
+    requote_move: Decimal,
+    refill: SimDuration,
+});
+
+/// The quoting of the options of a [`DeskRecord`].
+struct DeskOptionsRecord {
+    size: u64,
+    half_spread: Decimal,
+    skew: Decimal,
+    limit: u64,
+    requote_move: Decimal,
+    requote_interval: SimDuration,
+}
+record!(DeskOptionsRecord {
+    size: u64,
+    half_spread: Decimal,
+    skew: Decimal,
+    limit: u64,
+    requote_move: Decimal,
+    requote_interval: SimDuration,
+});
+
+/// One market maker of several books, [`crate::desks::DeskLayout`].
+struct DeskRecord {
+    /// A bit a book: 1 spot, 2 the perpetual, 4 the futures, 8 the options.
+    books: u8,
+    linear: Option<DeskLinearRecord>,
+    options: Option<DeskOptionsRecord>,
+    /// 0 none, 1 spot, 2 the perpetual, 3 the nearest future.
+    hedge: u8,
+    band: Decimal,
+    limit: Decimal,
+    gap: SimDuration,
+}
+record!(DeskRecord {
+    books: u8,
+    linear: Option<DeskLinearRecord>,
+    options: Option<DeskOptionsRecord>,
+    hedge: u8,
+    band: Decimal,
+    limit: Decimal,
+    gap: SimDuration,
+});
+
+impl DeskRecord {
+    fn of(d: &crate::desks::DeskLayout) -> Self {
+        use xynthex_agents::desk_mm::HedgeBook;
+        let b = d.books;
+        // Normalised, as every decimal of the block.
+        Self {
+            books: u8::from(b.spot)
+                | u8::from(b.perpetual) << 1
+                | u8::from(b.future) << 2
+                | u8::from(b.option) << 3,
+            linear: d.linear.map(|l| DeskLinearRecord {
+                levels: l.levels,
+                step: l.step,
+                size: l.size.normalize(),
+                limit: l.limit.normalize(),
+                half_spread: l.half_spread.normalize(),
+                skew: l.skew.normalize(),
+                requote_move: l.requote_move.normalize(),
+                refill: l.refill,
+            }),
+            options: d.options.map(|o| DeskOptionsRecord {
+                size: o.size.0,
+                half_spread: o.half_spread.normalize(),
+                skew: o.skew.normalize(),
+                limit: o.limit,
+                requote_move: o.requote_move.normalize(),
+                requote_interval: o.requote_interval,
+            }),
+            hedge: match d.hedge.book {
+                None => 0,
+                Some(HedgeBook::Spot) => 1,
+                Some(HedgeBook::Perpetual) => 2,
+                Some(HedgeBook::Future) => 3,
+            },
+            band: d.hedge.band.normalize(),
+            limit: d.hedge.limit.normalize(),
+            gap: d.hedge.gap,
+        }
+    }
+
+    /// `None` for a book it does not know.
+    fn layout(&self) -> Option<crate::desks::DeskLayout> {
+        use xynthex_agents::desk_mm::HedgeBook;
+        if self.books > 0b1111 {
+            return None;
+        }
+        let book = match self.hedge {
+            0 => None,
+            1 => Some(HedgeBook::Spot),
+            2 => Some(HedgeBook::Perpetual),
+            3 => Some(HedgeBook::Future),
+            _ => return None,
+        };
+        Some(crate::desks::DeskLayout {
+            books: crate::desks::DeskBooks {
+                spot: self.books & 1 != 0,
+                perpetual: self.books & 2 != 0,
+                future: self.books & 4 != 0,
+                option: self.books & 8 != 0,
+            },
+            linear: self.linear.as_ref().map(|l| crate::desks::DeskLinear {
+                levels: l.levels,
+                step: l.step,
+                size: l.size,
+                limit: l.limit,
+                half_spread: l.half_spread,
+                skew: l.skew,
+                requote_move: l.requote_move,
+                refill: l.refill,
+            }),
+            options: self.options.as_ref().map(|o| crate::desks::DeskOptions {
+                size: Lots(o.size),
+                half_spread: o.half_spread,
+                skew: o.skew,
+                limit: o.limit,
+                requote_move: o.requote_move,
+                requote_interval: o.requote_interval,
+            }),
+            hedge: crate::desks::DeskHedge {
+                book,
+                band: self.band,
+                limit: self.limit,
+                gap: self.gap,
+            },
+        })
+    }
+}
+
+/// The fundamental block of a run with market makers of several books,
+/// version [`RFULL_CONFIG_SCHEMA_MARKET_DESKS`]: the block of version 20,
+/// then the makers.
+struct FundamentalConfigDesks {
+    value: FundamentalConfigValue,
+    desks: Vec<DeskRecord>,
+}
+record!(FundamentalConfigDesks {
+    value: FundamentalConfigValue,
+    desks: Vec<DeskRecord>,
+});
+
 /// The continuous market settings of a run (XM9-M4),
 /// [`crate::rfull::Continuous`] field by field.
 struct ContinuousRecord {
@@ -4243,6 +4405,14 @@ pub const RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP: u16 = 19;
 /// every run recorded before replays and re-simulates as it ran.
 pub const RFULL_CONFIG_SCHEMA_MARKET_VALUE: u16 = 20;
 
+/// The R-FULL fundamental block version of a run with market makers of
+/// several books (ADR 0034, [`crate::rfull::RFullConfig::desks`]): the block
+/// of [`RFULL_CONFIG_SCHEMA_MARKET_VALUE`] field by field, its value agents
+/// possibly none, then the makers, at least one. A run without them keeps
+/// version 20 (or the one before) byte for byte, so every run recorded
+/// before replays and re-simulates as it ran.
+pub const RFULL_CONFIG_SCHEMA_MARKET_DESKS: u16 = 21;
+
 /// True for a fundamental block version only the fundamental block
 /// carries (a market profile or a continuous run), the other blocks
 /// keeping their base version.
@@ -4254,6 +4424,9 @@ const fn fundamental_only(version: u16) -> bool {
 /// [`RFULL_CONFIG_SCHEMA_MARKET_POPULATION`] with a roster of makers or a
 /// taker profile, else as [`market_version`] without one.
 fn market_version_of(cfg: &RFullConfig) -> u16 {
+    if !cfg.desks.is_empty() {
+        return RFULL_CONFIG_SCHEMA_MARKET_DESKS;
+    }
     if cfg.takers.as_ref().is_some_and(|t| !t.value.is_empty()) {
         return RFULL_CONFIG_SCHEMA_MARKET_VALUE;
     }
@@ -4274,7 +4447,7 @@ fn market_version_of(cfg: &RFullConfig) -> u16 {
 }
 
 /// True for the fundamental block versions of a run with a market profile
-/// outside a continuous run: 12 and 14 to 20.
+/// outside a continuous run: 12 and 14 to 21.
 const fn is_market_version(v: u16) -> bool {
     v == RFULL_CONFIG_SCHEMA_MARKET
         || v == RFULL_CONFIG_SCHEMA_MARKET_GRID
@@ -4284,6 +4457,7 @@ const fn is_market_version(v: u16) -> bool {
         || v == RFULL_CONFIG_SCHEMA_MARKET_IMPACT
         || v == RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP
         || v == RFULL_CONFIG_SCHEMA_MARKET_VALUE
+        || v == RFULL_CONFIG_SCHEMA_MARKET_DESKS
 }
 
 /// The fundamental block version of a run with a market profile: `grid`
@@ -5101,6 +5275,11 @@ fn rfull_blocks_at(cfg: &RFullConfig, version: u16) -> Result<[Block; 3], XencEr
     {
         return Err(invalid());
     }
+    // The makers of several books are recorded after the bound of the
+    // impact (version 21).
+    if !cfg.desks.is_empty() && (cfg.takers.is_none() || cfg.impact_level_cap.is_none()) {
+        return Err(invalid());
+    }
     if let Some(c) = cfg.continuous {
         if version != RFULL_CONFIG_SCHEMA_CONTINUOUS {
             return Err(invalid());
@@ -5391,7 +5570,20 @@ fn rfull_blocks_base(
                                         .flat_map(|t| &t.value)
                                         .map(TakerValueRecord::of)
                                         .collect();
-                                    if value.is_empty() {
+                                    if !cfg.desks.is_empty() {
+                                        block(
+                                            SCHEMA_RFULL_FUNDAMENTAL,
+                                            RFULL_CONFIG_SCHEMA_MARKET_DESKS,
+                                            &FundamentalConfigDesks {
+                                                value: FundamentalConfigValue { cap, value },
+                                                desks: cfg
+                                                    .desks
+                                                    .iter()
+                                                    .map(DeskRecord::of)
+                                                    .collect(),
+                                            },
+                                        )?
+                                    } else if value.is_empty() {
                                         block(
                                             SCHEMA_RFULL_FUNDAMENTAL,
                                             RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP,
@@ -5924,8 +6116,10 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
                 | RFULL_CONFIG_SCHEMA_MARKET_IMPACT
                 | RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP
                 | RFULL_CONFIG_SCHEMA_MARKET_VALUE
+                | RFULL_CONFIG_SCHEMA_MARKET_DESKS
         ),
         takers,
+        desks: rfull_desks_of(&manifest.fundamental)?,
     };
     cfg.validate()
         .map_err(|field| RunFileError::InvalidConfig { field })?;
@@ -6039,14 +6233,22 @@ fn rfull_fundamental_of(b: &Block, version: u16) -> Result<FundamentalOf, RunFil
             || b.version == RFULL_CONFIG_SCHEMA_MARKET_IMPACT
             || b.version == RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP
             || b.version == RFULL_CONFIG_SCHEMA_MARKET_VALUE
+            || b.version == RFULL_CONFIG_SCHEMA_MARKET_DESKS
         {
             // Version 17: version 16 with the arbitrage desks' terms;
             // version 18: version 17 with the impact's half life; version
             // 19: version 18 with the bound of its level; version 20:
-            // version 19 with the value agents.
+            // version 19 with the value agents; version 21: version 20
+            // with the makers of several books ([`rfull_desks_of`]).
             let mut value = Vec::new();
-            let a: FundamentalConfigArbitrage = if b.version == RFULL_CONFIG_SCHEMA_MARKET_VALUE {
-                let v: FundamentalConfigValue = decode_block(b, "fundamental")?;
+            let a: FundamentalConfigArbitrage = if b.version == RFULL_CONFIG_SCHEMA_MARKET_VALUE
+                || b.version == RFULL_CONFIG_SCHEMA_MARKET_DESKS
+            {
+                let v = if b.version == RFULL_CONFIG_SCHEMA_MARKET_DESKS {
+                    decode_block::<FundamentalConfigDesks>(b, "fundamental")?.value
+                } else {
+                    decode_block::<FundamentalConfigValue>(b, "fundamental")?
+                };
                 value = v.value.iter().map(TakerValueRecord::spec).collect();
                 let i = v.cap;
                 impact = Some((i.impact.half_life, Some(i.level_cap)));
@@ -6139,6 +6341,19 @@ fn rfull_fundamental_of(b: &Block, version: u16) -> Result<FundamentalOf, RunFil
         None,
         None,
     ))
+}
+
+/// The market makers of several books a fundamental block declares: none
+/// before version 21, at least one there.
+fn rfull_desks_of(b: &Block) -> Result<Vec<crate::desks::DeskLayout>, RunFileError> {
+    if b.version != RFULL_CONFIG_SCHEMA_MARKET_DESKS {
+        return Ok(Vec::new());
+    }
+    let f: FundamentalConfigDesks = decode_block(b, "fundamental")?;
+    let desks: Option<Vec<_>> = f.desks.iter().map(DeskRecord::layout).collect();
+    desks
+        .filter(|d| !d.is_empty())
+        .ok_or(RunFileError::InvalidConfig { field: "desks" })
 }
 
 /// What a fundamental block declares: the block, the feedback, the market
@@ -7195,6 +7410,99 @@ mod tests {
         let mut m16 = m.clone();
         m16.fundamental.version = RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY;
         assert!(rfull_config_of(&m16).is_err());
+    }
+
+    /// ADR 0034: a run with a market maker of several books writes version
+    /// 21: the block of version 20, its value agents possibly none, then the
+    /// makers. The same run without them writes what it wrote before. A
+    /// block with none, with a book it does not know or with one out of its
+    /// bounds is refused, and so are its bytes under another version.
+    #[test]
+    fn the_makers_of_several_books_are_recorded_at_version_21() {
+        use crate::desks::{DeskBooks, DeskHedge, DeskLayout, DeskLinear, DeskOptions};
+        let desk = DeskLayout {
+            books: DeskBooks {
+                spot: true,
+                perpetual: false,
+                future: true,
+                option: true,
+            },
+            linear: Some(DeskLinear {
+                levels: 2,
+                step: 3,
+                size: Decimal::new(25, 2),
+                limit: Decimal::from(20),
+                half_spread: Decimal::new(35, 5),
+                skew: Decimal::new(5, 4),
+                requote_move: Decimal::new(1, 4),
+                refill: SimDuration(100_000_000),
+            }),
+            options: Some(DeskOptions {
+                size: Lots(5),
+                half_spread: Decimal::new(15, 3),
+                skew: Decimal::new(1, 2),
+                limit: 100,
+                requote_move: Decimal::new(1, 3),
+                requote_interval: SimDuration(5_000_000_000),
+            }),
+            hedge: DeskHedge {
+                book: Some(xynthex_agents::desk_mm::HedgeBook::Perpetual),
+                band: Decimal::ONE,
+                limit: Decimal::from(30),
+                gap: SimDuration(2_000_000_000),
+            },
+        };
+        let plain = RFullConfig::live_market(7, 1);
+        let mut no_value = plain.clone();
+        no_value.takers.as_mut().unwrap().value.clear();
+        for base in [plain, no_value] {
+            let before = rfull_manifest(&base, fingerprint_input()).unwrap();
+            assert!(before.fundamental.version <= RFULL_CONFIG_SCHEMA_MARKET_VALUE);
+            let cfg = base.clone().with_desks(vec![desk]);
+            let m = rfull_manifest(&cfg, fingerprint_input()).unwrap();
+            assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_DESKS);
+            assert_eq!(rfull_config_of(&m).unwrap(), cfg);
+            assert!(rfull_config_of(&m).unwrap().funds_on_epoch_grid());
+            assert!(rfull_config_of(&before).unwrap().desks.is_empty());
+            let rewrite = |alter: &dyn Fn(&mut Vec<DeskRecord>)| {
+                let mut f: FundamentalConfigDesks =
+                    decode_block(&m.fundamental, "fundamental").unwrap();
+                alter(&mut f.desks);
+                let mut m2 = m.clone();
+                m2.fundamental = block(
+                    SCHEMA_RFULL_FUNDAMENTAL,
+                    RFULL_CONFIG_SCHEMA_MARKET_DESKS,
+                    &f,
+                )
+                .unwrap();
+                rfull_config_of(&m2)
+            };
+            assert!(rewrite(&|_| {}).is_ok());
+            type Alter<'a> = &'a dyn Fn(&mut Vec<DeskRecord>);
+            let refused: [Alter; 8] = [
+                &|d| d.clear(),
+                &|d| d[0].books |= 16,
+                &|d| d[0].books = 0,
+                &|d| d[0].hedge = 4,
+                &|d| d[0].linear = None,
+                &|d| d[0].gap = SimDuration(0),
+                &|d| d[0].band = Decimal::from(31),
+                &|d| d[0].options.as_mut().unwrap().limit = 1_001,
+            ];
+            for (n, alter) in refused.into_iter().enumerate() {
+                let got = rewrite(alter);
+                assert!(
+                    matches!(got, Err(RunFileError::InvalidConfig { field: "desks" })),
+                    "{n}: {got:?}"
+                );
+            }
+            let mut m20 = m.clone();
+            m20.fundamental.version = RFULL_CONFIG_SCHEMA_MARKET_VALUE;
+            assert!(rfull_config_of(&m20).is_err());
+            let mut m21 = before.clone();
+            m21.fundamental.version = RFULL_CONFIG_SCHEMA_MARKET_DESKS;
+            assert!(rfull_config_of(&m21).is_err());
+        }
     }
 
     /// feat/liquidation-impact: the live preset, with liquidation on and

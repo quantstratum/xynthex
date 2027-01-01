@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use xynthex_types::Decimal;
 
 /// The longest name or value it keeps, in characters: a name has 40 at most.
@@ -95,13 +95,25 @@ fn value_text(v: &Value) -> Option<String> {
     Some(short(&text, VALUE_CHARS))
 }
 
+/// The parameters inside `v`; of nothing, those of `none`.
+fn parts<'a>(v: &'a Value, none: &'a Map<String, Value>) -> Option<&'a Map<String, Value>> {
+    if v.is_null() {
+        Some(none)
+    } else {
+        v.as_object()
+    }
+}
+
 /// The parameters in which `new` is not `old`. Of an actor of another type
 /// only the type is said: it shares no parameter.
 fn differences(at: &str, old: &Value, new: &Value, found: &mut Vec<FieldChange>) {
     if old == new {
         return;
     }
-    let (Some(o), Some(n)) = (old.as_object(), new.as_object()) else {
+    // Parameters that come or go together (the options of a market maker of
+    // several books) are said one by one.
+    let none = Map::new();
+    let (Some(o), Some(n)) = (parts(old, &none), parts(new, &none)) else {
         found.push(FieldChange {
             key: at.to_owned(),
             old: value_text(old),
@@ -117,7 +129,7 @@ fn differences(at: &str, old: &Value, new: &Value, found: &mut Vec<FieldChange>)
     let added = n.keys().filter(|k| !o.contains_key(*k));
     for key in o.keys().chain(added) {
         if !only_type || key == "type" {
-            let of = |m: &serde_json::Map<String, Value>| m.get(key).cloned().unwrap_or_default();
+            let of = |m: &Map<String, Value>| m.get(key).cloned().unwrap_or_default();
             differences(&path(key), &of(o), &of(n), found);
         }
     }
@@ -379,6 +391,24 @@ mod tests {
             rows(&[maker("0.0005")], &[maker("0.00065")]),
             ["m-name|configured|Half spread|bps|5|6.5"]
         );
+        // The options of a market maker of several books, which come at once.
+        let desk = |books: &Value, options: &Value| {
+            let all = json!({ "type": "desk", "books": books, "options": options });
+            actor("d", true, &all)
+        };
+        assert_eq!(
+            rows(
+                &[desk(&json!(["spot"]), &Value::Null)],
+                &[desk(
+                    &json!(["spot", "option"]),
+                    &json!({ "halfSpread": "0.015" })
+                )]
+            ),
+            [
+                "d-name|configured|Books it quotes||XYZ spot|XYZ spot, Options",
+                "d-name|configured|Options, half spread|bps||150",
+            ]
+        );
         // Another type shares no parameter.
         assert_eq!(
             rows(
@@ -402,6 +432,7 @@ mod tests {
                 let most = match kind.as_str() {
                     "retail" => 200,
                     "maker" => 90,
+                    "desk" => 16,
                     _ => 30,
                 };
                 for _ in 0..most {

@@ -239,6 +239,8 @@ export const KEPT = 50;
 export const SETTLED_KEPT = 64;
 /** `acctSeq`s remembered above the floor before the floor is raised. */
 export const SEEN_KEPT = 10_000;
+/** How many more it takes before they are cut back to `SEEN_KEPT`: the cut sorts them all. */
+export const SEEN_SLACK = 1_000;
 /** Orders remembered as gone (their terminal `seq`), bounded. */
 export const GONE_KEPT = 10_000;
 /** Fills kept for positions' averages, every instrument together. */
@@ -360,7 +362,7 @@ export class AccountStore {
   private cod: Cod | Unknown | null = null;
   /** Every `acctSeq` up to here is applied or gone (S7). */
   private floor = 0n;
-  /** Applied `acctSeq`s above the floor, bounded by `SEEN_KEPT`. */
+  /** Applied `acctSeq`s above the floor, bounded by `SEEN_KEPT` and `SEEN_SLACK`. */
   private readonly seen = new Set<bigint>();
   private replaying = false;
   private gap: bigint | null = null;
@@ -1031,7 +1033,7 @@ export class AccountStore {
     if (acctSeq <= this.floor || this.seen.has(acctSeq)) return false;
     this.seen.add(acctSeq);
     while (this.seen.delete(this.floor + 1n)) this.floor += 1n;
-    if (this.seen.size > SEEN_KEPT) {
+    if (this.seen.size > SEEN_KEPT + SEEN_SLACK) {
       // Bounded (O5): the lowest are forgotten and the floor moves up; a
       // report that old is not applied again. When the floor jumps over
       // positions never seen, that is a gap, shown like the server's (P3).

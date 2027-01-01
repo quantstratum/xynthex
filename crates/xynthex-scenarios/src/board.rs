@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use xynthex_agents::desk_mm::HedgeBook;
 use xynthex_agents::linear_mm::LinearBook;
 use xynthex_agents::relation_arb::Relation;
 use xynthex_agents::signal_taker::Signal;
@@ -16,11 +17,13 @@ use xynthex_core::ledger::collateral::{AccountState, CollateralView};
 use xynthex_core::liquidation::{LiquidationRecord, Outcome};
 use xynthex_core::orders::Owner;
 use xynthex_core::outputs::CoreOutput;
+use xynthex_core::reference::MarkEvent;
 use xynthex_core::venue::VenueOutput;
 use xynthex_driver::feed::LatencyModel;
 use xynthex_gateway::feeds::PositionBook;
 use xynthex_types::{
     AccountId, Decimal, InstrumentId, InstrumentKind, OrderId, SessionId, SimDuration, SimTime,
+    ValidatedSpec,
 };
 use xynthex_ws::render::{outcome as outcome_name, position_side};
 use xynthex_ws::venue_state::{
@@ -29,6 +32,7 @@ use xynthex_ws::venue_state::{
 };
 use xynthex_ws::wire::{Digits, Published};
 
+use crate::desks::{DeskLayout, desk_names, option_delta};
 use crate::rfull::{
     ARB, LMM_FIRST, NOISE_FIRST, OMM_FIRST, RELARB, RFullConfig, agent_params_of, extra_makers,
     linear_book,
@@ -41,6 +45,8 @@ use crate::takers::{
 const PUBLISH_EVERY: SimDuration = SimDuration(1_000_000_000);
 /// USDC of one cash quantum: 10^-6.
 const CASH_SCALE: u32 = 6;
+/// Decimals of a net delta in XYZ.
+const DELTA_PLACES: u32 = 6;
 
 // ----- the accounts, live -----
 
@@ -162,6 +168,21 @@ struct Book {
     kind: InstrumentKind,
     /// XYZ of one lot.
     lot: Decimal,
+    /// What an option's delta comes from: its terms, and its last mark.
+    option: Option<(ValidatedSpec, Option<MarkEvent>)>,
+}
+
+impl Book {
+    /// XYZ of delta of one XYZ of it; 0 for an option without a mark.
+    fn delta(&self) -> Decimal {
+        match &self.option {
+            None => Decimal::ONE,
+            Some((spec, mark)) => mark
+                .as_ref()
+                .and_then(|m| option_delta(spec, m))
+                .unwrap_or_default(),
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -186,6 +207,8 @@ pub struct Board {
     base: Decimal,
     index: Decimal,
     next: SimTime,
+    /// The net delta each market maker that hedges goes by, and its hedges.
+    desks: BTreeMap<AccountId, (Decimal, u64)>,
 }
 
 const KINDS: [&str; 4] = ["spot", "perpetual", "future", "option"];
@@ -237,7 +260,22 @@ impl Board {
             base: Decimal::ONE,
             index: Decimal::ZERO,
             next: SimTime(0),
+            desks: BTreeMap::new(),
         }
+    }
+
+    /// Whether the outputs of `t` may be written: what comes from outside
+    /// them is wanted only then.
+    #[must_use]
+    pub fn due(&self, t: SimTime) -> bool {
+        t >= self.next
+    }
+
+    /// The net delta in XYZ and the hedges of the desks, by account, as
+    /// their agents have them.
+    pub fn set_desks(&mut self, desks: impl IntoIterator<Item = (u32, (Decimal, u64))>) {
+        self.desks
+            .extend(desks.into_iter().map(|(id, of)| (AccountId(id), of)));
     }
 
     /// The accounts that start the run in hedge mode (ADR 0028).
@@ -332,7 +370,24 @@ impl Board {
                         self.base = lot;
                     }
                     let (symbol, kind) = (s.symbol.clone(), s.kind);
-                    self.books.insert(s.id, Book { symbol, kind, lot });
+                    let option =
+                        matches!(kind, InstrumentKind::Option { .. }).then(|| (spec.clone(), None));
+                    let book = Book {
+                        symbol,
+                        kind,
+                        lot,
+                        option,
+                    };
+                    self.books.insert(s.id, book);
+                }
+                VenueOutput::Mark(m) => {
+                    if let Some(Book {
+                        option: Some((_, mark)),
+                        ..
+                    }) = self.books.get_mut(&m.instrument)
+                    {
+                        *mark = Some(*m);
+                    }
                 }
                 VenueOutput::Expiry(e) => {
                     for s in &e.settlements {
@@ -364,7 +419,7 @@ impl Board {
                 _ => {}
             }
         }
-        if views && t >= self.next {
+        if views && self.due(t) {
             self.next = SimTime(t.0.saturating_add(PUBLISH_EVERY.0));
             self.out.set(self.now(t));
         }
@@ -375,6 +430,8 @@ impl Board {
     pub fn now(&self, t: SimTime) -> VenueNow {
         let mut interest = [Decimal::ZERO; KINDS.len()];
         let mut instruments = [0_usize; KINDS.len()];
+        // Each option's delta once, and only of one somebody holds.
+        let mut deltas: BTreeMap<InstrumentId, Decimal> = BTreeMap::new();
         for book in self.books.values() {
             instruments[kind_at(book.kind)] += 1;
         }
@@ -395,13 +452,18 @@ impl Board {
                         continue;
                     };
                     let quantity = xyz(i128::from(lots), book.lot);
-                    net = net.saturating_add(quantity);
+                    if lots != 0 {
+                        let delta = *deltas.entry(id).or_insert_with(|| book.delta());
+                        net = net.saturating_add(quantity.saturating_mul(delta));
+                    }
                     // Every long has its short: one side is the interest.
                     if lots > 0 {
                         let open = &mut interest[kind_at(book.kind)];
                         *open = open.saturating_add(quantity);
                     }
                 }
+                let desk = self.desks.get(account);
+                let net = desk.map_or(net, |d| d.0).round_dp(DELTA_PLACES);
                 let rows = self.positions.economics(*account);
                 let lines: Vec<_> = rows
                     .iter()
@@ -438,6 +500,7 @@ impl Board {
                     hedge: self.positions.is_hedged(*account),
                     positions: lines.len(),
                     net: net.normalize().into(),
+                    hedges: desk.map(|d| Digits(d.1)),
                     lines,
                 })
             })
@@ -668,6 +731,10 @@ pub fn actors(cfg: &RFullConfig) -> Vec<Actor> {
             ],
         });
     }
+    let names = desk_names(&cfg.desks, cfg.options_mms);
+    for ((id, name), d) in crate::desks::desk_ids(cfg).zip(names).zip(&cfg.desks) {
+        all.push(desk(id, name, d));
+    }
     if cfg.arbitrageur {
         all.push(Actor {
             entry: None,
@@ -698,6 +765,60 @@ pub fn actors(cfg: &RFullConfig) -> Vec<Actor> {
         takers(t, cfg.noise_traders, &mut all);
     }
     all
+}
+
+fn desk(id: u32, name: String, d: &DeskLayout) -> Actor {
+    let mut params = Vec::new();
+    if let Some(l) = &d.linear {
+        params.extend([
+            param("Levels", l.levels, "a side"),
+            param("Step", l.step, "ticks"),
+            param("Size", l.size.normalize(), "XYZ"),
+            bps("Half spread", l.half_spread),
+            bps("Skew", l.skew),
+            param("Inventory limit", l.limit.normalize(), "XYZ a book"),
+            bps("Requote move", l.requote_move),
+            time("Refill", l.refill),
+        ]);
+    }
+    if let Some(o) = &d.options {
+        params.extend([
+            param("Options size", o.size.0, "lots"),
+            bps("Options half spread", o.half_spread),
+            bps("Options skew", o.skew),
+            param("Options inventory limit", o.limit, "lots a series"),
+            bps("Options requote move", o.requote_move),
+            time("Options requote at least every", o.requote_interval),
+        ]);
+    }
+    let hedge = match d.hedge.book {
+        None => "None",
+        Some(HedgeBook::Spot) => "XYZ spot",
+        Some(HedgeBook::Perpetual) => "XYZ-PERP",
+        Some(HedgeBook::Future) => "Nearest future",
+    };
+    params.push(param("Delta limit", d.hedge.limit.normalize(), "XYZ"));
+    params.push(param("Hedges in", hedge, ""));
+    if d.hedge.book.is_some() {
+        params.push(param("Hedges past", d.hedge.band.normalize(), "XYZ"));
+        params.push(time("Least time between hedges", d.hedge.gap));
+    }
+    let b = d.books;
+    Actor {
+        entry: None,
+        id,
+        name,
+        family: Family::MarketMaker,
+        kind: "Desk",
+        // As the books of a retail trader.
+        book: weights_name(&KindWeights {
+            spot: u32::from(b.spot),
+            future: u32::from(b.future),
+            perpetual: u32::from(b.perpetual),
+            option: u32::from(b.option),
+        }),
+        params,
+    }
 }
 
 fn takers(t: &crate::takers::TakerProfile, noise: u32, all: &mut Vec<Actor>) {

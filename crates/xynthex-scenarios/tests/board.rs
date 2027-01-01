@@ -4,20 +4,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use xynthex_agents::desk_mm::HedgeBook;
+use xynthex_core::reference::MarkEvent;
+use xynthex_core::venue::VenueOutput;
 use xynthex_driver::scheduler::{
     Afap, HubGone, HubSink, Ingress, IngressLimits, NoSession, Paced, RunResults, ScriptedWall,
     Slowed, Speed, Trace,
 };
 use xynthex_scenarios::board::{Board, actors};
+use xynthex_scenarios::desks::{DESK_FIRST, DeskBooks, DeskHedge, DeskLayout, DeskOptions};
 use xynthex_scenarios::rfull::{
-    HostOptions, MarketProfile, RFullConfig, Watch, run_live, run_with_hub, run_with_mode,
+    HostOptions, MarketProfile, RFullConfig, RFullRun, Watch, run_live, run_with_hub, run_with_mode,
 };
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::takers::{TakerProfile, live_value_agents};
 use xynthex_types::instrument::InstrumentKind;
-use xynthex_types::{Decimal, SimTime};
-use xynthex_ws::venue_state::{Family, VenueState};
-use xynthex_ws::wire::Digits;
+use xynthex_types::{Decimal, InstrumentId, Lots, SimDuration, SimTime};
+use xynthex_ws::venue_state::{Family, VenueNow, VenueState};
+use xynthex_ws::wire::{Digits, Published};
 
 #[path = "support/mod.rs"]
 mod support;
@@ -33,7 +37,9 @@ fn live(seconds: u64) -> RFullConfig {
     cfg
 }
 
-struct Watching(Board, SimTime);
+/// A board, the instant of its last outputs, and the last mark of each
+/// instrument.
+struct Watching(Board, SimTime, BTreeMap<InstrumentId, MarkEvent>);
 
 impl HubSink<Out> for Watching {
     fn dispatched(&mut self, _: Trace, _: u64) -> Result<(), HubGone> {
@@ -42,6 +48,11 @@ impl HubSink<Out> for Watching {
     fn committed(&mut self, _: u64, t: SimTime, outputs: &[Out]) -> Result<(), HubGone> {
         self.0.observe(t, outputs);
         self.1 = t;
+        for o in outputs {
+            if let VenueOutput::Mark(m) = &o.0 {
+                self.2.insert(m.instrument, *m);
+            }
+        }
         Ok(())
     }
     fn sealed(&mut self, _: &RunResults) -> Result<(), HubGone> {
@@ -53,7 +64,7 @@ impl HubSink<Out> for Watching {
 fn the_board_holds_the_positions_and_orders_of_the_venue() {
     let cfg = live(20);
     let out = Arc::new(VenueState::new(actors(&cfg)));
-    let mut hub = Watching(Board::new(Arc::clone(&out)), SimTime(0));
+    let mut hub = Watching(Board::new(Arc::clone(&out)), SimTime(0), BTreeMap::new());
     let run = run_with_hub(&cfg, &mut Afap, true, HostOptions::CHECKED, &mut hub);
     assert_eq!(run.cycles.fatal, None);
     assert!(out.now().is_some(), "written while it runs");
@@ -61,7 +72,8 @@ fn the_board_holds_the_positions_and_orders_of_the_venue() {
     let exchange = run.venue.exchange();
 
     let mut want: BTreeMap<(u32, String), (Decimal, Option<Decimal>)> = BTreeMap::new();
-    let mut quantity = BTreeMap::new();
+    // What each account holds, by size and by delta.
+    let mut held: BTreeMap<u32, (Decimal, Decimal)> = BTreeMap::new();
     for ((account, id), p) in exchange.ledger().positions() {
         let valid = exchange.ledger().instrument_spec(*id).expect("spec");
         let spec = valid.spec();
@@ -71,7 +83,17 @@ fn the_board_holds_the_positions_and_orders_of_the_venue() {
         let q = Decimal::from(p.q) * spec.lot * spec.contract_size;
         let entry = xynthex_gateway::positions::entry_price(p, valid);
         want.insert((account.0, spec.symbol.clone()), (q, entry));
-        *quantity.entry(account.0).or_insert(Decimal::ZERO) += q;
+        let delta = match spec.kind {
+            InstrumentKind::Option { .. } => {
+                let m = hub.2[id];
+                let forward = m.forward.expect("an option's").value;
+                let of = xynthex_gateway::positions::unit_greeks(valid, m.value, m.t, forward);
+                of.expect("an option").unit.delta.round_dp(6)
+            }
+            _ => Decimal::ONE,
+        };
+        let sum = held.entry(account.0).or_default();
+        *sum = (sum.0 + q, sum.1 + q * delta);
     }
     let mut seen = BTreeMap::new();
     let number = |p: &xynthex_ws::wire::Published| p.as_str().parse::<Decimal>().expect("decimal");
@@ -84,8 +106,15 @@ fn the_board_holds_the_positions_and_orders_of_the_venue() {
             seen.insert((a.id, l.symbol.clone()), row);
         }
         let net: Decimal = a.net.as_str().parse().expect("decimal");
-        assert_eq!(net, quantity.get(&a.id).copied().unwrap_or_default());
+        let delta = held.get(&a.id).copied().unwrap_or_default().1;
+        assert_eq!(net, delta.round_dp(6), "{}", a.id);
+        assert_eq!(a.hedges, None);
     }
+    let differ = held.values().filter(|(size, delta)| size != delta).count();
+    assert!(
+        differ > 0,
+        "options count by their delta, not by their size"
+    );
     assert!(want.len() > 5, "the run trades derivatives");
     assert_eq!(seen, want);
 
@@ -141,7 +170,7 @@ fn the_actors_are_the_accounts_of_the_run() {
     ] {
         assert!(all.iter().any(|a| a.family == f), "{f:?}");
     }
-    let mut hub = Watching(Board::new(Arc::default()), SimTime(0));
+    let mut hub = Watching(Board::new(Arc::default()), SimTime(0), BTreeMap::new());
     let _ = run_with_hub(&cfg, &mut Afap, true, HostOptions::CHECKED, &mut hub);
     let accounts: BTreeSet<u32> = hub.0.now(hub.1).accounts.iter().map(|a| a.id).collect();
     assert_eq!(ids, accounts);
@@ -540,12 +569,8 @@ fn the_parameters_of_an_actor_leave_none_out() {
     }
 }
 
-/// The records and the hashes of a run are the same with an operator
-/// watching.
-#[test]
-fn a_watched_run_is_the_run() {
-    let cfg = live(2);
-    let plain = run_with_mode(&cfg, &mut Afap, true);
+/// `cfg` run with an operator watching, and what its hub and the operator saw.
+fn watched(cfg: &RFullConfig) -> (RFullRun, Watching, Arc<VenueState>) {
     let mut ingress: Ingress<NoSession> = Ingress::new(IngressLimits::default(), cfg.start);
     let (wall, script) = ScriptedWall::new(0);
     let paced = Paced::new(
@@ -559,18 +584,75 @@ fn a_watched_run_is_the_run() {
         script,
         cost: 1,
     };
-    let venue = Arc::new(VenueState::new(actors(&cfg)));
-    let mut hub = Watching(Board::new(Arc::default()), SimTime(0));
-    let run = run_live(
-        &cfg,
-        &mut mode,
-        &mut ingress,
-        &mut hub,
-        Some(Watch {
-            packages: Arc::default(),
-            venue: Arc::clone(&venue),
-        }),
-    );
+    let venue = Arc::new(VenueState::new(actors(cfg)));
+    let mut hub = Watching(Board::new(Arc::default()), SimTime(0), BTreeMap::new());
+    let watch = Watch {
+        packages: Arc::default(),
+        venue: Arc::clone(&venue),
+    };
+    let run = run_live(cfg, &mut mode, &mut ingress, &mut hub, Some(watch));
+    (run, hub, venue)
+}
+
+/// The records and the hashes of a run are the same with an operator
+/// watching.
+#[test]
+fn a_watched_run_is_the_run() {
+    let cfg = live(2);
+    let plain = run_with_mode(&cfg, &mut Afap, true);
+    let (run, _, venue) = watched(&cfg);
     assert_eq!(run.tape, plain.tape);
     assert!(venue.now().is_some());
+}
+
+/// The operator reads the net delta a market maker that hedges goes by, and
+/// how many hedges it sent; its account at the venue has the same delta.
+#[test]
+fn the_operator_reads_the_delta_a_desk_goes_by() {
+    let options = DeskOptions {
+        size: Lots(10),
+        half_spread: Decimal::new(4, 3),
+        skew: Decimal::new(1, 2),
+        limit: 100,
+        requote_move: Decimal::new(1, 3),
+        requote_interval: SimDuration(5_000_000_000),
+    };
+    let desk = DeskLayout {
+        books: DeskBooks {
+            option: true,
+            ..DeskBooks::default()
+        },
+        linear: None,
+        options: Some(options),
+        hedge: DeskHedge {
+            book: Some(HedgeBook::Future),
+            band: Decimal::new(1, 1),
+            limit: Decimal::from(50),
+            gap: SimDuration(1_000_000_000),
+        },
+    };
+    let mut cfg = RFullConfig::live_market(7, 40).with_desks(vec![desk]);
+    cfg.strikes.count = 2;
+    let (run, hub, venue) = watched(&cfg);
+    let number = |p: &Published| p.as_str().parse::<Decimal>().expect("decimal");
+    let of = |now: &VenueNow| {
+        let line = now.accounts.iter().find(|a| a.id == DESK_FIRST);
+        let line = line.expect("its account");
+        (number(&line.net), line.hedges)
+    };
+    let agent = run.desks[0];
+    let (seen, hedges) = of(&venue.now().expect("written"));
+    let sent = hedges.expect("a desk").0;
+    assert!(sent > 0 && sent <= agent.hedges, "{sent} {agent:?}");
+    assert!(
+        seen != Decimal::ZERO && seen.abs() <= agent.peak,
+        "{seen} {agent:?}"
+    );
+    // The hub's own board has only the outputs of the venue.
+    let (account, none) = of(&hub.0.now(hub.1));
+    assert_eq!(none, None);
+    assert!(
+        (account - agent.net).abs() < Decimal::new(5, 2),
+        "{account} {agent:?}"
+    );
 }

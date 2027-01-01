@@ -8,10 +8,14 @@ import { Dialog } from './parts';
 import {
   actorsOf,
   bookOf,
+  cutBy,
   freeNames,
   linesOf,
+  newDesk,
+  problemText,
   readRoster,
   saveRoster,
+  toCut,
   TYPES,
   type Entry,
   type Line,
@@ -20,6 +24,8 @@ import {
 import {
   accountsOf,
   count,
+  hedgeFacts,
+  hedgesIn,
   targetOf,
   paramText,
   FAMILIES,
@@ -225,6 +231,9 @@ function Body({
   const entries = (roster?.actors ?? []).filter((e) => picked.has(e.id));
   const changes = new Set(lines.filter((a) => a.change !== null).map((a) => entryOf(a) ?? a.key))
     .size;
+  /** The orders a second too many of the saved actors, and those of the selection. */
+  const cut = roster === null ? 0 : toCut(roster);
+  const cuts = roster === null ? 0 : cutBy(roster, (e) => picked.has(e.id));
   const left = run === null ? null : timeLeft(run, at);
   const close = useCallback(() => {
     setOpen(null);
@@ -309,7 +318,11 @@ function Body({
       }
       setPicked(new Set());
       setOpen(null);
-      setNotice({ text: said, error: false });
+      const fixed = roster.problem !== null && actors !== null;
+      setNotice({
+        text: fixed ? `${said} The next run starts with the saved actors.` : said,
+        error: false,
+      });
     },
     [roster, runId, editing, onDrafts, rebase],
   );
@@ -380,6 +393,17 @@ function Body({
     setNotice(null);
     close();
   };
+  const fault = roster?.problem?.actor;
+  const whyNot =
+    roster === null || roster.problem === null ? ['', ''] : problemText(roster, roster.problem);
+  /** Opens the actor of the entry `id`, whichever family is on screen. */
+  const show = (id: string) => {
+    const line = lines.find((a) => entryOf(a) === id);
+    if (line === undefined) return;
+    if (line.family !== family) choose(line.family);
+    setBook('All');
+    setOpen({ kind: 'line', key: line.key, entry: id });
+  };
   const pickable = [...new Set(shown.flatMap((a) => (a.entry === null ? [] : [a.entry.id])))];
   const allPicked = pickable.length > 0 && pickable.every((id) => picked.has(id));
 
@@ -390,7 +414,7 @@ function Body({
         {drafts.has(newKey(null)) && (
           <span className={`${ui.caption} ${ui.secondary}`}>New actor not added yet</span>
         )}
-        {roster?.source === 'stored' && (
+        {roster !== null && (roster.source === 'stored' || roster.problem !== null) && (
           <button
             type="button"
             className={`${ui.button} ${ui.ghostButton} ${ui.small}`}
@@ -406,6 +430,13 @@ function Body({
             type="button"
             className={`${ui.button} ${ui.small}`}
             onClick={() => {
+              // The factory has no maker of the options to start from.
+              if (family === 'marketMaker' && book === 'Options') {
+                setOpen(
+                  like({ id: '', name: '', enabled: true, actor: newDesk(['option']) }, null),
+                );
+                return;
+              }
               const type = TYPES.find((t) => t.family === family);
               const some = roster.factory.filter((e) => e.actor.type === type?.id);
               // Of the book on screen, when one of them is.
@@ -419,7 +450,22 @@ function Body({
       </VenueHead>
       {roster !== null && roster.problem !== null && (
         <p role="alert" className={`${ui.notice} ${ui.noticeError} ${styles.flat}`}>
-          {`The saved actors are not in use: this run has the factory ones (${roster.problem}).`}
+          {/* One child: the notice sets its own apart. */}
+          <span>
+            {whyNot[0]}
+            {fault !== undefined && (
+              <button
+                type="button"
+                className={styles.textLink}
+                onClick={() => {
+                  show(fault.id);
+                }}
+              >
+                {fault.name}
+              </button>
+            )}
+            {whyNot[1]}
+          </span>
         </p>
       )}
       {over && live.reading !== null && <BetweenRuns of={live.reading} figures />}
@@ -472,7 +518,7 @@ function Body({
               )}
             </div>
             {/* Not in the status: its time left would be read out every two seconds. */}
-            {changes > 0 && (
+            {changes > 0 && roster?.problem === null && (
               <p className={`${ui.caption} ${ui.secondary} ${styles.note}`}>
                 {`${String(changes)} ${changes === 1 ? 'change starts' : 'changes start'} with the next run${left === null ? '' : `, in ${left}`}.`}
               </p>
@@ -508,7 +554,7 @@ function Body({
                     <th className={ui.text}>Book</th>
                     <th className={ui.text}>Status</th>
                     <th>Live orders</th>
-                    <th>Net position, XYZ</th>
+                    <th>Net delta, XYZ</th>
                     <th>Trading PnL, run</th>
                     <th>Volume, XYZ</th>
                   </tr>
@@ -563,7 +609,7 @@ function Body({
                 className={styles.chosen}
               >
                 <span className={`${ui.label} ${ui.secondary}`}>
-                  {`${String(entries.length)} selected`}
+                  {`${String(entries.length)} selected${cut === 0 ? '' : cuts < cut ? `: ${grouped(cuts)} of the ${grouped(cut)} orders a second to cut` : ': enough to cut'}`}
                 </span>
                 {entries.some((e) => !e.enabled) && (
                   <button
@@ -615,8 +661,9 @@ function Body({
               </div>
             )}
             <p className={`${ui.caption} ${ui.muted} ${styles.note}`}>
-              Net position adds futures, perpetual and options; XYZ held as spot is not in it.
-              Trading PnL, in USDC, leaves out what the price did to the XYZ each actor starts with.
+              Net delta counts futures and the perpetual by their size and each option by its delta.
+              XYZ held as spot is not in it, but for what a market maker that hedges traded. Trading
+              PnL, in USDC, leaves out what the price did to the XYZ each actor starts with.
             </p>
             {failed !== null && stale && (
               <p role="alert" className={`${ui.caption} ${styles.warn} ${styles.note}`}>
@@ -644,7 +691,7 @@ function Body({
             title="New actor"
             caption={
               open.from === null
-                ? 'It starts with the factory settings of its type: change what you need.'
+                ? 'It starts with the default settings of its type: change what you need.'
                 : `It starts as a copy of ${open.from}: change what you need.`
             }
             onClose={close}
@@ -834,8 +881,8 @@ function Row({
           {of.name}
         </button>
       </td>
-      <td className={`${ui.text} ${ui.secondary}`}>{of.kind}</td>
-      <td className={ui.text} data-label="Book">
+      <td className={`${ui.text} ${ui.secondary} ${styles.about}`}>{of.kind}</td>
+      <td className={`${ui.text} ${styles.about}`} data-label="Book">
         {of.book}
       </td>
       <td className={ui.text}>
@@ -852,7 +899,7 @@ function Row({
         )}
       </td>
       <td data-label="Live orders">{account === undefined ? '—' : count(account.openOrders)}</td>
-      <td data-label="Net position">{account === undefined ? '—' : <Net of={account.net} />}</td>
+      <td data-label="Net delta">{account === undefined ? '—' : <Net of={account.net} />}</td>
       <td data-label="PnL">{account === undefined ? '—' : <Pnl of={account.trading} />}</td>
       <td data-label="Volume">{account === undefined ? '—' : xyz(account.volume)}</td>
     </tr>
@@ -879,6 +926,7 @@ function LineDrawer({
   onError: (e: unknown) => boolean;
 }) {
   const { actor, entry } = of;
+  const hedges = hedgesIn(actor);
   const everyFuture = entry?.actor.type === 'maker' && entry.actor.book === 'future';
   return (
     <Drawer
@@ -886,6 +934,7 @@ function LineDrawer({
       caption={[
         of.kind,
         of.book,
+        ...(hedges === null ? [] : [hedges]),
         actor === null ? 'not in this run' : `account ${String(actor.id)}`,
       ].join(' · ')}
       onClose={onClose}
@@ -900,6 +949,8 @@ function LineDrawer({
                   ['Orders, run', count(account.orders)],
                   ['Rejected, run', count(account.rejected)],
                   ['Open positions', grouped(account.positions)],
+                  ['Net delta, XYZ', <Net key="net" of={account.net} />],
+                  ...hedgeFacts(actor, account),
                   ['Trading PnL, run', <Pnl key="pnl" of={account.trading} />],
                   ...liquidationFacts(account.liquidated),
                 ]
@@ -937,7 +988,9 @@ function LineDrawer({
           )}
           <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
             {of.change !== null
-              ? 'Removed: it stays until this run ends.'
+              ? (roster?.problem ?? null) === null
+                ? 'Removed: it stays until this run ends.'
+                : 'Removed: it stays until a run uses the saved actors.'
               : roster === null || actor?.entry !== undefined
                 ? 'The parameters of this run, as it started.'
                 : 'Every run has it: it keeps its book open, and cannot be changed or removed.'}

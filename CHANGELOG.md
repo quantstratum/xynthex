@@ -8,6 +8,43 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.114] - 2027-01-01
+
+### Added
+
+- Market makers of several books: one actor quotes any of spot, the futures, the perpetual and the options from one
+  inventory, leans every book by its net delta and hedges it in the book chosen. In the admin panel, "Options" and
+  "Several books" in the list of books of a new market maker. The actors of the build have none (ADR 0034).
+- Admin panel: "Needs attention" says when the history stops being recorded,
+  when it lost market data or account records, and when the runs do not follow
+  one another; Run control shows its state (N232).
+- Admin panel: a warning, with the reason, while the previous run cannot be
+  verified.
+
+### Changed
+
+- A run with a market maker of several books writes version 21 of the manifest. Every other run writes what it wrote.
+- The half spread of a market maker on the options is of one maker only too.
+- Admin panel: "Net delta, XYZ" in the place of "Net position", in the table and in the detail of every account: each
+  option counts by its delta. A market maker that hedges shows its delta limit and its hedges beside it (N234).
+- Admin panel: the settings "Skew" and "Refill" of a market maker say what they do.
+- All the active actors together may send about 7,300 orders a second at most, by an estimate that the roster answer
+  carries. The panel says it before it saves. A stored roster over it leaves the run with the actors of the build and a
+  notice (P55).
+- Admin panel: "Liquidated in this run" has those still under way first.
+- The client forgets the oldest reports it saw in batches, so an account with
+  thousands of holes in its history stays fast.
+
+### Fixed
+
+- Admin panel: while no run can use the saved actors, Actors says so, why and
+  the way out, with the orders a second left to cut, and announces no change
+  for the next run. "Needs attention" has it too, from `rosterProblem` in the
+  admin state. It ends when good ones are saved, not a run later (N236). An
+  actor at fault is named as saved and as in this run, with a link to it (N237),
+  and why, also when all together send too many orders (N239),
+  and a file that does not read is said in a sentence of its own (N238).
+
 ## [1.2.113] - 2026-12-31
 
 ### Added

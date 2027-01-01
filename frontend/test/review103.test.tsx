@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { OrdersClient } from '../src/client/orders';
-import { SEEN_KEPT } from '../src/store/account';
+import { SEEN_KEPT, SEEN_SLACK } from '../src/store/account';
 import type { Instrument, MarketStore } from '../src/store/market';
 import { publishedFromWire } from '../src/units';
 import { Collateral, OpenOrders, Positions, TicketPanel } from '../src/ui/Trading';
@@ -298,9 +298,9 @@ describe('O4, O5, O8: recovery', () => {
     s.emit({ type: 'replayGap', oldest: '5000001' });
     expect(performance.now() - started).toBeLessThan(200);
     expect(account.replayFrom()).toBe(5_000_001n);
-    // Every other report is missing, so the set fills up: 49 over its bound.
-    // Each one over it sorts the whole set, so no more than these.
-    const over = 49;
+    // Every other report is missing, so the set fills up. A cut sorts it
+    // whole, so there is one for the lot, not one for each report.
+    const over = SEEN_SLACK + 1;
     for (let i = 0; i < SEEN_KEPT + over; i += 1) {
       s.emit({
         type: 'orderDone',
@@ -309,9 +309,9 @@ describe('O4, O5, O8: recovery', () => {
         terminal: 'filled',
         cancelReason: null,
       });
-      if (i === SEEN_KEPT - 1) expect(account.replayFrom()).toBe(5_000_001n);
+      if (i === SEEN_KEPT + SEEN_SLACK - 1) expect(account.replayFrom()).toBe(5_000_001n);
     }
-    // The lowest 49 are forgotten: the floor is on the last of them.
+    // The lowest are forgotten, down to SEEN_KEPT: the floor is on the last of them.
     expect(account.replayFrom()).toBe(5_000_003n + 2n * BigInt(over - 1) + 1n);
   });
 

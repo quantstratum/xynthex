@@ -1,11 +1,14 @@
 import { useState } from 'react';
-import { formatSpeed, publishedFromWire, showExact } from '../units';
+import { formatSpeed, publishedFromWire, showExact, u64FromWire } from '../units';
 import ui from '../ui/ui.module.css';
-import { grouped } from './api';
+import { unverifiableWhy } from '../ui/verification';
+import { grouped, sentence } from './api';
 import {
   accountsOf,
+  alsoNamed,
   count,
   FAMILIES,
+  historyError,
   liquidationOf,
   money,
   perSecond,
@@ -17,8 +20,11 @@ import {
   verificationText,
   xyz,
   type BookKind,
+  type History,
+  type Liquidated,
   type Live,
   type Reading,
+  type RosterProblem,
   type Run,
   type Venue,
 } from './venue';
@@ -69,11 +75,24 @@ function subject(venue: Venue, id: number) {
   };
 }
 
-/** Who was liquidated in the run, last first. It stays: one may take a second. */
+/** The venue is still on it: under way, or it tries again at the next mark. */
+const pending = ({ outcome }: Liquidated) =>
+  outcome === null || outcome === 'open' || outcome === 'planUnavailable';
+
+/**
+ * Who was liquidated in the run: those the venue is still on, then the rest,
+ * each last first. It stays: one may take a second.
+ */
 export function liquidationsOf(venue: Venue): readonly Item[] {
   return (venue.accounts ?? [])
     .flatMap(({ id, liquidated }) => (liquidated === null ? [] : { id, liquidated }))
-    .sort((a, b) => b.liquidated.at - a.liquidated.at)
+    .sort((a, b) =>
+      pending(a.liquidated) === pending(b.liquidated)
+        ? b.liquidated.at - a.liquidated.at
+        : pending(a.liquidated)
+          ? -1
+          : 1,
+    )
     .map(({ id, liquidated }) => {
       const { name, href, go } = subject(venue, id);
       const { title, why } = liquidationOf(name, liquidated);
@@ -83,9 +102,91 @@ export function liquidationsOf(venue: Venue): readonly Item[] {
     });
 }
 
-/** What an administrator should look at, worst first. */
+const RUN = { href: '#run', go: 'Open run control' } as const;
+
+/**
+ * What the history of the run lacks. The trades it leaves out by rule
+ * (`skipped`) are no fault, and nobody can act on them.
+ */
+function historyAlerts(h: History): readonly Alert[] {
+  if (h.state === 'failed')
+    return [
+      {
+        ...RUN,
+        bad: true,
+        title: 'The history is not being recorded',
+        why: `${sentence(historyError(h))} The run goes on, but its candles and the accounts' fills and cash are not kept from there on.`,
+      },
+    ];
+  const out: Alert[] = [];
+  const lost = (n: string, one: string, many: string, why: string) => {
+    if (u64FromWire(n) === 0n) return;
+    const title = n === '1' ? `1 ${one} is` : `${count(n)} ${many} are`;
+    out.push({ ...RUN, bad: false, title: `${title} missing from the history`, why });
+  };
+  lost(
+    h.dropped,
+    'market release',
+    'market releases',
+    'The writer fell behind in this run. The trades, index and funding in them are not in the candles of later runs.',
+  );
+  lost(
+    h.accountDropped,
+    'account batch',
+    'account batches',
+    "The writer fell behind in this run. The fills, funding and settlements in them are not in the accounts' history.",
+  );
+  if (h.state === 'warning')
+    out.push({
+      ...RUN,
+      bad: false,
+      title: `${count(h.restartStreak)} runs in a row began before the end of the history`,
+      why: 'Each one hides what was recorded after its start. Check that the deployment continues each run from the last.',
+    });
+  return out;
+}
+
+/** The saved actors that no run uses, with a link to the one at fault. */
+function rosterAlert(venue: Venue, { reason, file, actor }: RosterProblem): Alert {
+  const here = venue.actors.find((a) => actor !== undefined && a.entry === actor.id);
+  const start = 'No run will use the saved ones until this is fixed.';
+  const at = actor === undefined ? '' : ` The problem is in ${actor.name}${alsoNamed(actor)}.`;
+  return {
+    bad: false,
+    title: 'This run has the factory actors, not the saved ones',
+    why:
+      file === true
+        ? `${sentence(reason)} Save a change in Actors, or go back to factory settings.`
+        : `${start}${at} ${sentence(reason)}`,
+    href: here === undefined ? '#actors' : `#actors/${String(here.id)}`,
+    go: here === undefined ? 'Open actors' : 'Open actor',
+  };
+}
+
+/**
+ * What an administrator should look at, worst first; what is of the whole run
+ * comes before the accounts, which may be many.
+ */
 export function alertsOf(run: Run, venue: Venue): readonly Alert[] {
   const out: Alert[] = [];
+  const failed = run.verifyMismatch ?? 0;
+  if (run.previous?.verification === 'mismatch' || failed > 0)
+    out.push({
+      bad: true,
+      title: `${failed > 1 ? `${String(failed)} saved runs do` : 'A saved run does'} not replay to ${failed > 1 ? 'their' : 'its'} records`,
+      why: 'The verification computed another result than the run recorded.',
+      ...RUN,
+    });
+  // The previous one only: the older ones (`verifyUnverifiable`) stay so for good.
+  if (run.previous?.verification === 'unverifiable')
+    out.push({
+      bad: false,
+      title: `The previous run, ${shortId(run.previous.runId)}, cannot be verified`,
+      why: `${sentence(unverifiableWhy(run.previous.reason))} Its results are not final.`,
+      ...RUN,
+    });
+  if (venue.rosterProblem !== undefined) out.push(rosterAlert(venue, venue.rosterProblem));
+  if (run.history !== undefined) out.push(...historyAlerts(run.history));
   for (const a of venue.accounts ?? []) {
     if (a.state === 'healthy') continue;
     const { name, href, go } = subject(venue, a.id);
@@ -100,15 +201,6 @@ export function alertsOf(run: Run, venue: Venue): readonly Alert[] {
       go,
     });
   }
-  const failed = run.verifyMismatch ?? 0;
-  if (run.previous?.verification === 'mismatch' || failed > 0)
-    out.push({
-      bad: true,
-      title: `${failed > 1 ? `${String(failed)} saved runs do` : 'A saved run does'} not replay to ${failed > 1 ? 'their' : 'its'} records`,
-      why: 'The verification computed another result than the run recorded.',
-      href: '#run',
-      go: 'Open run control',
-    });
   return out.sort((a, b) => (a.bad === b.bad ? 0 : a.bad ? -1 : 1));
 }
 

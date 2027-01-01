@@ -6,6 +6,7 @@
       "shift": 0,
       "options": {
         "maker": "Market maker",
+        "desk": "Market maker",
         "parity": "Put call parity",
         "relation": "Relations",
         "retail": "Retail",
@@ -71,6 +72,131 @@
       "shift": 6
     }
   },
+  "desk": {
+    "type": {
+      "label": "Type",
+      "unit": "",
+      "shift": 0,
+      "options": {
+        "maker": "Market maker",
+        "desk": "Market maker",
+        "parity": "Put call parity",
+        "relation": "Relations",
+        "retail": "Retail",
+        "momentum": "Momentum",
+        "meanReversion": "Mean reversion",
+        "limit": "Limit orders",
+        "value": "Value"
+      }
+    },
+    "books": {
+      "label": "Books it quotes",
+      "unit": "",
+      "shift": 0,
+      "options": {
+        "spot": "XYZ spot",
+        "future": "Every future",
+        "perpetual": "XYZ-PERP",
+        "option": "Options"
+      }
+    },
+    "hedge.book": {
+      "label": "Hedges in",
+      "unit": "",
+      "shift": 0,
+      "options": {
+        "spot": "XYZ spot",
+        "future": "The nearest future",
+        "perpetual": "XYZ-PERP",
+        "none": "It does not hedge"
+      }
+    },
+    "linear.levels": {
+      "label": "Linear books, levels a side",
+      "unit": "",
+      "shift": 0
+    },
+    "linear.step": {
+      "label": "Linear books, step",
+      "unit": "ticks",
+      "shift": 0
+    },
+    "linear.size": {
+      "label": "Linear books, size of a level",
+      "unit": "XYZ",
+      "shift": 0
+    },
+    "linear.limit": {
+      "label": "Linear books, inventory limit a book",
+      "unit": "XYZ",
+      "shift": 0
+    },
+    "linear.halfSpread": {
+      "label": "Linear books, half spread",
+      "unit": "bps",
+      "shift": -4
+    },
+    "linear.skew": {
+      "label": "Linear books, skew at the delta limit",
+      "unit": "bps",
+      "shift": -4
+    },
+    "linear.requoteMove": {
+      "label": "Linear books, requote move",
+      "unit": "bps",
+      "shift": -4
+    },
+    "linear.refillNs": {
+      "label": "Linear books, refill",
+      "unit": "ms",
+      "shift": 6
+    },
+    "options.size": {
+      "label": "Options, size",
+      "unit": "lots",
+      "shift": 0
+    },
+    "options.limit": {
+      "label": "Options, inventory limit a series",
+      "unit": "lots",
+      "shift": 0
+    },
+    "options.halfSpread": {
+      "label": "Options, half spread",
+      "unit": "bps",
+      "shift": -4
+    },
+    "options.skew": {
+      "label": "Options, skew at the limits",
+      "unit": "bps",
+      "shift": -4
+    },
+    "options.requoteMove": {
+      "label": "Options, requote move",
+      "unit": "bps",
+      "shift": -4
+    },
+    "options.requoteNs": {
+      "label": "Options, requotes at least every",
+      "unit": "s",
+      "shift": 9
+    },
+    "hedge.limit": {
+      "label": "Delta limit",
+      "unit": "XYZ",
+      "shift": 0
+    },
+    "hedge.band": {
+      "label": "Hedges past a delta of",
+      "unit": "XYZ",
+      "shift": 0
+    },
+    "hedge.gapNs": {
+      "label": "Least time between hedges",
+      "unit": "s",
+      "shift": 9
+    }
+  },
   "parity": {
     "type": {
       "label": "Type",
@@ -78,6 +204,7 @@
       "shift": 0,
       "options": {
         "maker": "Market maker",
+        "desk": "Market maker",
         "parity": "Put call parity",
         "relation": "Relations",
         "retail": "Retail",
@@ -157,6 +284,7 @@
       "shift": 0,
       "options": {
         "maker": "Market maker",
+        "desk": "Market maker",
         "parity": "Put call parity",
         "relation": "Relations",
         "retail": "Retail",
@@ -244,6 +372,7 @@
       "shift": 0,
       "options": {
         "maker": "Market maker",
+        "desk": "Market maker",
         "parity": "Put call parity",
         "relation": "Relations",
         "retail": "Retail",
@@ -301,6 +430,7 @@
       "shift": 0,
       "options": {
         "maker": "Market maker",
+        "desk": "Market maker",
         "parity": "Put call parity",
         "relation": "Relations",
         "retail": "Retail",
@@ -357,6 +487,7 @@
       "shift": 0,
       "options": {
         "maker": "Market maker",
+        "desk": "Market maker",
         "parity": "Put call parity",
         "relation": "Relations",
         "retail": "Retail",
@@ -413,6 +544,7 @@
       "shift": 0,
       "options": {
         "maker": "Market maker",
+        "desk": "Market maker",
         "parity": "Put call parity",
         "relation": "Relations",
         "retail": "Retail",
@@ -489,6 +621,7 @@
       "shift": 0,
       "options": {
         "maker": "Market maker",
+        "desk": "Market maker",
         "parity": "Put call parity",
         "relation": "Relations",
         "retail": "Retail",

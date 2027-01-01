@@ -123,6 +123,7 @@ fn account_kind(id: u32) -> &'static str {
         4_201..=4_300 => "parity arb",
         4_301..=4_400 => "relation arb",
         10_001..=10_056 => "extra maker",
+        11_001..=11_008 => "desk",
         _ => "other",
     }
 }

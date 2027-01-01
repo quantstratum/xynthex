@@ -11,9 +11,15 @@ import {
   FIELDS,
   freeNames,
   linesOf,
+  newDesk,
+  ordersASecond,
   parse,
+  problemText,
   shownOf,
+  valueAt,
+  withBooks,
   withFreeSpread,
+  withValue,
   type Config,
   type Entry,
   type Roster,
@@ -63,6 +69,8 @@ const roster = (actors: readonly Entry[] = factory, more: Partial<Roster> = {}):
   factory,
   running: { revision: '3', source: 'stored', actors: factory },
   problem: null,
+  limits: { ordersPerSecond: 7300 },
+  ordersPerSecond: { all: 1590, base: 1420 },
   ...more,
 });
 const actor = (id: number, name: string, family: Actor['family'], of?: string): Actor => ({
@@ -219,6 +227,109 @@ describe('the fields', () => {
     // One that is off is in no book, until it is activated.
     const off = roster([...factory, entry('mm-spot-3', maker('spot', '0.0009'), false)]);
     expect(conflictsOf(off, maker('spot'), 'mm-spot-3').size).toBe(0);
+  });
+
+  it('of a market maker of several books keep each parameter exactly', () => {
+    const c = newDesk(['spot', 'perpetual', 'future', 'option']);
+    for (const f of FIELDS.desk)
+      expect(parse(f, shownOf(c, f)), f.key).toEqual({ value: valueAt(c, f.key) });
+  });
+
+  it('say what the service refuses of a market maker of several books', () => {
+    const desk = newDesk(['spot', 'future', 'option']);
+    const all = newDesk(['spot', 'perpetual', 'future', 'option']);
+    const of = (c: Config, key?: string, v?: unknown) =>
+      Object.fromEntries(conflictsOf(roster(), key === undefined ? c : withValue(c, key, v), null));
+    for (const c of [desk, all, newDesk(['spot']), newDesk(['option'])]) expect(of(c)).toEqual({});
+    expect(of(desk, 'linear.size', '0.25')).toEqual({});
+    expect(of(all, 'linear.size', '0.25')).toEqual({
+      'linear.size': 'In steps of 1 XYZ on its books',
+    });
+    expect(of(desk, 'linear.limit', '4.99')).toEqual({
+      'linear.limit': 'At least one whole side: 5 XYZ',
+    });
+    // Past a thousand too.
+    const wide = withValue(withValue(desk, 'linear.levels', 20), 'linear.size', '60');
+    expect(of(wide, 'hedge.limit', '1000')).toEqual({
+      'linear.limit': 'At least one whole side: 1,200 XYZ',
+    });
+    expect(Object.keys(of(desk, 'linear.requoteMove', '0.00035'))).toEqual(['linear.requoteMove']);
+    expect(Object.keys(of(desk, 'linear.refillNs', 1_500_000))).toEqual(['linear.refillNs']);
+    expect(of(desk, 'options.limit', 9)['options.limit']).toBe('At least the size');
+    expect(Object.keys(of(desk, 'options.skew', '0.4851'))).toEqual(['options.skew']);
+    expect(Object.keys(of(desk, 'hedge.limit', '100.0001'))).toEqual(['hedge.limit']);
+    // Six books of 1 XYZ in 100, and 10 lots in 200.
+    expect(of(desk, 'linear.skew', '0.0058')).toEqual({});
+    expect(of(desk, 'linear.skew', '0.0059')).toEqual({
+      'linear.skew':
+        'One fill would move the quotes past the half spread: lower it, or raise the limit',
+    });
+    expect(of(desk, 'options.skew', '0.3')).toEqual({});
+    expect(Object.keys(of(desk, 'options.skew', '0.31'))).toEqual(['options.skew']);
+    expect(of(desk, 'hedge.band', '101')).toEqual({ 'hedge.band': 'At most the delta limit' });
+    const perp = withValue(desk, 'hedge.book', 'perpetual');
+    expect(of(perp, 'hedge.band', '0.9')).toEqual({
+      'hedge.band': 'At least one lot of the book it hedges in: 1 XYZ',
+    });
+    // Without a hedge its band is not read.
+    expect(of(withValue(desk, 'hedge.book', 'none'), 'hedge.band', '101')).toEqual({});
+    // Half spreads: against the makers of one book, of several, and the
+    // exchange's own.
+    expect(of(desk, 'linear.halfSpread', '0.0005')).toEqual({
+      'linear.halfSpread': 'Taken on one of its books by mm-spot-2: 5.1 is free',
+    });
+    expect(of(newDesk(['perpetual']), 'linear.halfSpread', '0.0005')).toEqual({});
+    expect(of(desk, 'options.halfSpread', '0.02')).toEqual({
+      'options.halfSpread': "Taken on this book by the exchange's own market maker: 201 is free",
+    });
+    const two = roster([...factory, entry('mm-desk-1', desk)]);
+    const maker35 = maker('spot', '0.00035');
+    expect(conflictsOf(two, maker35, null).get('halfSpread')).toMatch(/by mm-desk-1/);
+    expect(conflictsOf(two, desk, 'mm-desk-1').size).toBe(0);
+    const next = withFreeSpread(two, desk);
+    expect(valueAt(next, 'linear.halfSpread')).toBe('0.00036');
+    expect(valueAt(next, 'options.halfSpread')).toBe('0.0151');
+    expect(freeNames(two, desk, 1)).toEqual(['mm-desk-2']);
+    expect(freeNames(roster(), desk, 1)).toEqual(['mm-desk-1']);
+  });
+
+  it('count the orders of all the actors as the service does (P55)', () => {
+    // The numbers of crates/xynthex-scenarios/tests/roster.rs.
+    const of = (c: Config) => ordersASecond(roster(), [entry('a', c)]) - 1420;
+    expect(ordersASecond(roster(), [])).toBe(1420);
+    expect(of(withValue(maker('spot'), 'levels', 30))).toBe(60);
+    expect(of(withValue(maker('future'), 'levels', 30))).toBe(300);
+    expect(of(withValue(retail, 'meanGapNs', 50_000_000))).toBe(100);
+    const parity: Config = { type: 'parity', scanNs: 1_000_000, maxPackages: 1000 };
+    expect(of(parity)).toBe(25);
+    const desk = withValue(newDesk(['spot', 'perpetual', 'future', 'option']), 'linear.levels', 20);
+    expect(of(withValue(desk, 'options.requoteNs', 1_000_000_000))).toBe(280 + 1280);
+    expect(ordersASecond(roster(), [entry('a', desk, false)])).toBe(1420);
+  });
+
+  it('are refused when all together would send too many orders', () => {
+    const at = roster(factory, { limits: { ordersPerSecond: 1900 } });
+    const fast = withValue(retail, 'meanGapNs', 50_000_000);
+    // 1,420 of the base, 20 and 100 of the makers, 50 of the retail trader.
+    expect(conflictsOf(at, fast, null, 3).size).toBe(0);
+    expect(conflictsOf(at, fast, null, 4).get('meanGapNs')).toBe(
+      'All active actors together would send about 1,990 orders a second: the most is 1,900',
+    );
+    // Its own orders are not counted twice, and one that is off has none.
+    expect(conflictsOf(at, fast, 'retail-1').size).toBe(0);
+    const off = roster([...factory, entry('d', fast, false)], {
+      limits: { ordersPerSecond: 1600 },
+    });
+    expect(conflictsOf(off, fast, 'd').size).toBe(0);
+  });
+
+  it('have the quoting of the chosen books only', () => {
+    const c = withBooks(newDesk(['spot', 'option']), ['option']);
+    expect([c.books, c.linear]).toEqual([['option'], null]);
+    expect(withBooks(c, ['perpetual', 'spot'])).toMatchObject({
+      books: ['spot', 'perpetual'],
+      options: null,
+    });
   });
 
   it('give a new market maker a half spread of its own', () => {
@@ -501,6 +612,91 @@ describe('the page', () => {
     expect(it.sent[0]?.actors?.[3]?.actor.book).toBe('perpetual');
   });
 
+  const bookList = () => screen.getByRole<HTMLSelectElement>('combobox', { name: 'Book' });
+  const ticked = () =>
+    ['XYZ spot', 'Every future', 'XYZ-PERP', 'Options'].filter(
+      (n) => screen.getByRole<HTMLInputElement>('checkbox', { name: n }).checked,
+    );
+
+  it('makes a market maker of options from its list of books, and goes back', async () => {
+    const it = page();
+    await userEvent.click(await screen.findByRole('button', { name: 'Add actor' }));
+    expect(
+      within(bookList())
+        .getAllByRole('option')
+        .map((o) => o.textContent),
+    ).toEqual(['XYZ spot', 'XYZ-PERP', 'Every future', 'Options', 'Several books']);
+    await userEvent.clear(screen.getByLabelText('Name'));
+    await userEvent.type(screen.getByLabelText('Name'), 'smile');
+    await userEvent.selectOptions(bookList(), 'option');
+    expect(ticked()).toEqual(['Options']);
+    expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'Type' }).value).toBe('maker');
+    expect(screen.getByRole('combobox', { name: 'Type' }).textContent).not.toMatch(/several/);
+    expect(bookList().value).toBe('option');
+    expect(screen.queryByLabelText('Levels a side')).toBeNull();
+    // Back to one book, and again: the name stays.
+    await userEvent.selectOptions(bookList(), 'perpetual');
+    expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'Type' }).value).toBe('maker');
+    expect(bookList().value).toBe('perpetual');
+    expect(screen.getByLabelText<HTMLInputElement>('Name').value).toBe('smile');
+    await userEvent.selectOptions(bookList(), 'option');
+    await userEvent.selectOptions(screen.getByLabelText('Hedges in'), 'none');
+    expect(screen.queryByLabelText('Hedges past a delta of')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Add for next run' }));
+    await screen.findByText('smile added.');
+    const sent = it.sent[0]?.actors?.at(-1);
+    expect(sent?.name).toBe('smile');
+    expect(sent?.actor).toMatchObject({
+      type: 'desk',
+      books: ['option'],
+      linear: null,
+      hedge: { book: 'none' },
+    });
+    expect(row('smile').getByText('Options')).toBeDefined();
+  });
+
+  it('makes one of several books, and asks for at least one', async () => {
+    const it = page();
+    await userEvent.click(await screen.findByRole('button', { name: 'Add actor' }));
+    await userEvent.selectOptions(bookList(), 'several');
+    expect(ticked()).toEqual(['XYZ spot', 'Every future', 'Options']);
+    for (const n of ticked()) await userEvent.click(screen.getByRole('checkbox', { name: n }));
+    await userEvent.click(screen.getByRole('button', { name: 'Add for next run' }));
+    expect(it.sent).toEqual([]);
+    screen.getByText('Choose at least one');
+    await userEvent.click(screen.getByRole('checkbox', { name: 'XYZ-PERP' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Options' }));
+    const size = screen.getByLabelText('Size of a level');
+    await userEvent.clear(size);
+    await userEvent.type(size, '2');
+    await userEvent.click(screen.getByRole('button', { name: 'Add for next run' }));
+    await screen.findByText('mm-desk-1 added.');
+    const sent = it.sent[0]?.actors?.at(-1)?.actor;
+    expect(sent?.books).toEqual(['perpetual', 'option']);
+    expect(sent?.linear).toMatchObject({ size: '2', levels: 5 });
+    expect(sent?.options).toMatchObject({ halfSpread: '0.015' });
+    expect(row('mm-desk-1').getByText('Perp, Options')).toBeDefined();
+    expect(row('mm-desk-1').getByText('Market maker')).toBeDefined();
+  });
+
+  it('starts from the options when their filter is on', async () => {
+    page();
+    await screen.findByRole('button', { name: 'Add actor' });
+    await userEvent.click(screen.getByRole('button', { name: /^Options/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Add actor' }));
+    expect(ticked()).toEqual(['Options']);
+    expect(screen.getByLabelText<HTMLInputElement>('Name').value).toBe('mm-options-2');
+    // What the skew moves, and which way.
+    expect(
+      document.getElementById(
+        screen
+          .getByLabelText('Skew at the limits')
+          .getAttribute('aria-describedby')
+          ?.split(' ')[1] ?? '',
+      )?.textContent,
+    ).toMatch(/lowers both quotes when it is long and raises them when it is short/);
+  });
+
   it('forgets how many when the type has one at a time, and keeps a typed name', async () => {
     const it = page();
     await screen.findByRole('button', { name: 'Add actor' });
@@ -519,14 +715,131 @@ describe('the page', () => {
   });
 
   it('goes back to the factory actors, and says when the saved ones are not in use', async () => {
-    const it = page(roster(factory, { problem: 'it is damaged' }));
-    await screen.findByText(/this run has the factory ones \(it is damaged\)/);
+    // The saved ones did not read: the page has the factory ones already.
+    const it = page(
+      roster(factory, {
+        source: 'factory',
+        problem: { reason: 'the file of the saved actors is damaged', file: true },
+      }),
+    );
+    await screen.findByText(
+      'The file of the saved actors is damaged. This run has the factory ones, and so will the next ones. Save a change to the actors below, or go back to factory settings.',
+    );
     await userEvent.click(screen.getByRole('button', { name: 'Factory settings…' }));
     const dialog = within(screen.getByRole('dialog'));
     await userEvent.click(dialog.getByRole('button', { name: 'Return to factory settings' }));
     await screen.findByText('Factory settings from the next run on.');
     expect(it.sent).toEqual([{ revision: '3', actors: null }]);
     expect(screen.queryByRole('button', { name: 'Factory settings…' })).toBeNull();
+  });
+
+  it('says that no run uses the saved actors, how much to cut and when it is enough (N236)', async () => {
+    // 100 orders a second each, and 1,420 of the base.
+    const fast = (n: number) =>
+      entry(`mm-spot-${String(n)}`, withValue(maker('spot', `0.000${String(n)}`), 'levels', 50));
+    const saved = [fast(2), fast(3), fast(4), entry('mm-fut-2', maker('future'), false)];
+    const it = page(
+      roster(saved, {
+        problem: { reason: 'all active actors together would send about 1,720 orders a second' },
+        limits: { ordersPerSecond: 1550 },
+        ordersPerSecond: { all: 1720, base: 1420 },
+      }),
+    );
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe(
+      'No run will use the saved actors until this is fixed: this one has the factory ones. The saved ones would send about 1,720 orders a second and the most is 1,550: 170 too many. One alone is not enough: select several and deactivate them together, or go back to factory settings.',
+    );
+    expect(screen.queryByText(/next run/)).toBeNull();
+    expect(row('mm-spot-2').getByText('Changed once fixed')).toBeDefined();
+    expect(row('mm-fut-2.f1').getByText('Off once fixed')).toBeDefined();
+    expect(row('mm-spot-3').getByText('Starts once fixed')).toBeDefined();
+    // One the saved actors lack stays for longer than this run.
+    await userEvent.click(screen.getByRole('tab', { name: /Retail/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'retail-1' }));
+    expect(screen.getByText('Removed: it stays until a run uses the saved actors.')).toBeDefined();
+    await userEvent.click(screen.getByRole('tab', { name: /Market makers/ }));
+    await userEvent.click(row('mm-spot-2').getByRole('checkbox'));
+    expect(screen.getByText('1 selected: 100 of the 170 orders a second to cut')).toBeDefined();
+    await userEvent.click(row('mm-spot-3').getByRole('checkbox'));
+    expect(screen.getByText('2 selected: enough to cut')).toBeDefined();
+    await userEvent.click(screen.getByRole('button', { name: 'Deactivate' }));
+    // Saved: the problem is over before the next run starts.
+    await screen.findByText(
+      '2 actors off from the next run. The next run starts with the saved actors.',
+    );
+    expect(it.sent).toHaveLength(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText(/changes start with the next run/)).toBeDefined();
+    expect(row('mm-spot-2').getByText('Off next run')).toBeDefined();
+  });
+
+  it('gives the way out by what is wrong with the saved actors', () => {
+    const fast = (id: string, of: Config, gapNs = 50_000_000) =>
+      entry(id, withValue(of, 'meanGapNs', gapNs));
+    const over = (list: readonly Entry[], all: number) =>
+      problemText(
+        roster(list, {
+          problem: { reason: 'too many' },
+          limits: { ordersPerSecond: 1500 },
+          ordersPerSecond: { all, base: 1420 },
+        }),
+        { reason: 'too many' },
+      )[0];
+    // 100 orders a second of the trader, and of a ladder.
+    const trader = fast('retail-1', retail);
+    const ladder = entry('mm-spot-2', withValue(maker('spot'), 'levels', 50));
+    expect(over([trader], 1520)).toMatch(/: 20 too many\. Deactivate or change one that sends/);
+    expect(over([trader], 1600)).toContain('Deactivate or change one that sends that many');
+    expect(over([trader, fast('retail-2', retail)], 1620)).toContain('One alone is not enough');
+    expect(over([trader, ladder], 1620)).toMatch(
+      /No family of actors sends that many: go back to factory settings\.$/,
+    );
+    const problem = { reason: 'two makers of one book' };
+    expect(problemText(roster([trader], { problem }), problem)[0]).toMatch(
+      /until this is fixed: .+ ones\. Two makers of one book\. Change the actors, or go back/,
+    );
+  });
+
+  it('gives the reason of the actor at fault, also when all send too many (N239)', async () => {
+    const actor = { id: 'value-1', name: 'value-1', running: null };
+    const reason = 'the time between orders: from 50 ms to one day';
+    page(
+      roster([...factory, entry('value-1', { type: 'value', meanGapNs: 1 })], {
+        problem: { reason, actor },
+        ordersPerSecond: { all: 5_000_003_570, base: 1420 },
+      }),
+    );
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'No run will use the saved actors until this is fixed: this one has the factory ones. The problem is in value-1. The time between orders: from 50 ms to one day. Change or remove it, or go back to factory settings.',
+    );
+    // Nor does the selection count what to cut.
+    await userEvent.click(row('mm-spot-2').getByRole('checkbox'));
+    expect(screen.getByText('1 selected')).toBeDefined();
+  });
+
+  it('names the actor at fault as saved and as in this run, and opens it (N237)', async () => {
+    const saved = [{ ...entry('mm-spot-2', maker('spot')), name: 'qa-spot-dos' }];
+    const actor = { id: 'mm-spot-2', name: 'qa-spot-dos', running: 'mm-spot-2' };
+    page(roster(saved, { problem: { reason: 'the ladder: too deep', actor } }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toMatch(
+      /The problem is in qa-spot-dos, mm-spot-2 in this run\. The ladder: too deep\. Change or remove it, or go back to factory settings\.$/,
+    );
+    // One sentence: the notice is a flex box, which would part it in columns.
+    expect(alert.childNodes).toHaveLength(1);
+    // From another family, with a book chosen in its own.
+    await userEvent.click(screen.getByRole('button', { name: /^Perp/ }));
+    await userEvent.click(screen.getByRole('tab', { name: /Retail/ }));
+    const link = within(alert).getByRole('button', { name: 'qa-spot-dos' });
+    await userEvent.click(link);
+    expect(screen.getByRole('heading', { name: 'mm-spot-2' })).toBeDefined();
+    expect(screen.getByDisplayValue('qa-spot-dos')).toBeDefined();
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(document.activeElement).toBe(link);
+    // On its own family too, with the filter of another book.
+    await userEvent.click(screen.getByRole('button', { name: /^Perp/ }));
+    await userEvent.click(link);
+    expect(screen.getByRole('heading', { name: 'mm-spot-2' })).toBeDefined();
   });
 
   it('brings what has the focus out from under the bar of the selection', async () => {

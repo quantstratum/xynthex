@@ -3,17 +3,27 @@
 import {
   exact,
   exactAdd,
+  exactMul,
   groupThousands,
   publishedFromWire,
   shiftPoint,
   showExact,
   wholeNumber,
+  type Exact,
 } from '../units';
-import { call } from './api';
-import { byValue, type Actor, type Family } from './venue';
+import { call, sentence } from './api';
+import { alsoNamed, byValue, type Actor, type Family, type RosterProblem } from './venue';
 
 export type ActorType =
-  'maker' | 'retail' | 'momentum' | 'meanReversion' | 'limit' | 'value' | 'parity' | 'relation';
+  | 'maker'
+  | 'desk'
+  | 'retail'
+  | 'momentum'
+  | 'meanReversion'
+  | 'limit'
+  | 'value'
+  | 'parity'
+  | 'relation';
 
 /** An actor's parameters as the service keeps them. */
 export interface Config {
@@ -39,8 +49,11 @@ export interface Roster {
     readonly source: 'stored' | 'factory';
     readonly actors: readonly Entry[];
   };
-  /** Why the saved actors were not used by this run. */
-  readonly problem: string | null;
+  /** Why no run uses the saved actors, until others are saved. */
+  readonly problem: RosterProblem | null;
+  readonly limits: { readonly ordersPerSecond: number };
+  /** An estimate for the next run; `base` is of the actors every run has. */
+  readonly ordersPerSecond: { readonly all: number; readonly base: number };
 }
 
 export const readRoster = () => call<Roster>('GET', '/roster');
@@ -57,6 +70,8 @@ export interface Option {
 
 /** A field as shown; the service's value is `shown × 10^shift`. */
 export interface Field {
+  /** What it moves and which way, where the name does not say it. */
+  readonly hint?: string;
   /** The parameter, or `group.parameter`. */
   readonly key: string;
   readonly label: string;
@@ -77,6 +92,11 @@ const field = (
   shift = 0,
   decimal = false,
 ): Field => ({ key, label, unit, min, max, shift, decimal });
+
+const hinted = (f: Field, hint: string): Field => ({ ...f, hint });
+const REFILL = 'How long after a fill it puts back the orders that traded. 0: at once';
+const skewHint = (at: string) =>
+  `It lowers both quotes when it is long and raises them when it is short: by this much at ${at}`;
 
 const lots = [
   field('minLots', 'Smallest order', 'lots', '1', '1000000'),
@@ -107,17 +127,49 @@ const signal = [
   position,
 ];
 
+/** The fields of a market maker of several books, by the part they set. */
+const LINEAR = [
+  field('linear.levels', 'Levels a side', '', '1', '20'),
+  field('linear.step', 'Step', 'ticks', '1', '10000'),
+  field('linear.size', 'Size of a level', 'XYZ', '0.001', '1000', 0, true),
+  field('linear.limit', 'Inventory limit a book', 'XYZ', '0.001', '1000', 0, true),
+  field('linear.halfSpread', 'Half spread', 'bps', '0.01', '500', -4, true),
+  hinted(
+    field('linear.skew', 'Skew at the delta limit', 'bps', '0', '500', -4, true),
+    skewHint('the delta limit'),
+  ),
+  field('linear.requoteMove', 'Requote move', 'bps', '0', '500', -4, true),
+  hinted(field('linear.refillNs', 'Refill', 'ms', '0', '1000', 6), REFILL),
+];
+const OPTIONS = [
+  field('options.size', 'Size', 'lots', '1', '1000'),
+  field('options.limit', 'Inventory limit a series', 'lots', '1', '1000'),
+  field('options.halfSpread', 'Half spread', 'bps', '0.01', '5000', -4, true),
+  hinted(
+    field('options.skew', 'Skew at the limits', 'bps', '0', '5000', -4, true),
+    skewHint('the limit of a series; the delta alone moves them half of the half spread at most'),
+  ),
+  field('options.requoteMove', 'Requote move', 'bps', '0.01', '5000', -4, true),
+  field('options.requoteNs', 'Requotes at least every', 's', '1', '60', 9),
+];
+const DELTA = [field('hedge.limit', 'Delta limit', 'XYZ', '0.001', '1000', 0, true)];
+const HEDGE = [
+  field('hedge.band', 'Hedges past a delta of', 'XYZ', '0.001', '1000', 0, true),
+  field('hedge.gapNs', 'Least time between hedges', 's', '1', '3600', 9),
+];
+
 export const FIELDS: Readonly<Record<ActorType, readonly Field[]>> = {
+  desk: [...LINEAR, ...OPTIONS, ...DELTA, ...HEDGE],
   maker: [
     field('levels', 'Levels a side', '', '1', '128'),
     field('step', 'Step', 'ticks', '1', '10000'),
     field('size', 'Size', 'lots', '1', '1000000'),
     field('sizeStep', 'Size step', 'lots', '0', '1000'),
     field('halfSpread', 'Half spread', 'bps', '0.01', '500', -4, true),
-    field('skew', 'Skew', 'bps', '0', '500', -4, true),
+    hinted(field('skew', 'Skew', 'bps', '0', '500', -4, true), skewHint('the inventory limit')),
     field('limit', 'Inventory limit', 'lots', '1', '1000000'),
     field('requoteMove', 'Requote move', 'bps', '0', '500', -4, true),
-    field('refillNs', 'Refill', 'ms', '0', '1000', 6),
+    hinted(field('refillNs', 'Refill', 'ms', '0', '1000', 6), REFILL),
   ],
   retail: [
     gap,
@@ -188,6 +240,27 @@ export const CHOICES: Readonly<
     options: [0, 1, 2, 3, 4].map((n) => ({ value: n, label: `Future ${String(n + 1)}` })),
   },
 };
+/** The books a market maker of several can quote. */
+export const BOOKS_OF_DESK: readonly { readonly id: string; readonly label: string }[] = [
+  { id: 'spot', label: 'XYZ spot' },
+  { id: 'future', label: 'Every future' },
+  { id: 'perpetual', label: 'XYZ-PERP' },
+  { id: 'option', label: 'Options' },
+];
+/** Where it hedges. */
+export const HEDGES: readonly Option[] = [
+  { value: 'spot', label: 'XYZ spot' },
+  { value: 'future', label: 'The nearest future' },
+  { value: 'perpetual', label: 'XYZ-PERP' },
+  { value: 'none', label: 'It does not hedge' },
+];
+/** The books of a new market maker: the last two make it one of several. */
+export const NEW_BOOKS: readonly Option[] = [
+  ...linear,
+  { value: 'future', label: 'Every future' },
+  { value: 'option', label: 'Options' },
+  { value: 'several', label: 'Several books' },
+];
 export const RELATIONS: readonly { readonly id: string; readonly label: string }[] = [
   { id: 'cashAndCarry', label: 'Cash and carry' },
   { id: 'perpBasis', label: 'Perp basis' },
@@ -202,6 +275,8 @@ export const TYPES: readonly {
   readonly prefix: string;
 }[] = [
   { id: 'maker', label: 'Market maker', family: 'marketMaker', prefix: 'mm' },
+  // The same to an administrator: its books say the rest.
+  { id: 'desk', label: 'Market maker', family: 'marketMaker', prefix: 'mm-desk' },
   { id: 'parity', label: 'Put call parity', family: 'arbitrageur', prefix: 'arb-parity' },
   { id: 'relation', label: 'Relations', family: 'arbitrageur', prefix: 'arb-relation' },
   { id: 'retail', label: 'Retail', family: 'retail', prefix: 'retail' },
@@ -212,6 +287,7 @@ export const TYPES: readonly {
 ];
 /** The futures listed at once: a market maker of "Every future" is one actor on each. */
 const FUTURES = 5;
+const OPTION_SERIES = 640;
 export const actorsOf = (e: Entry) =>
   e.actor.type === 'maker' && e.actor.book === 'future' ? FUTURES : 1;
 
@@ -227,6 +303,67 @@ export function valueAt(c: Config, key: string): unknown {
 export function withValue(c: Config, key: string, v: unknown): Config {
   const [first = '', then] = key.split('.');
   return { ...c, [first]: then === undefined ? v : { ...record(c[first]), [then]: v } };
+}
+
+// ----- a market maker of several books -----
+
+export const booksOf = (c: Config): readonly string[] =>
+  Array.isArray(c.books) ? c.books.filter((b): b is string => typeof b === 'string') : [];
+export const onlyOptions = (books: readonly string[]) =>
+  books.length === 1 && books[0] === 'option';
+const quotesLinear = (books: readonly string[]) => books.some((b) => b !== 'option');
+
+/** What a new one starts with, before its books are chosen. */
+const DESK = {
+  linear: {
+    levels: 5,
+    step: 5,
+    size: '1',
+    limit: '100',
+    halfSpread: '0.00035',
+    skew: '0.0005',
+    requoteMove: '0.0001',
+    refillNs: 100_000_000,
+  },
+  options: {
+    size: 10,
+    halfSpread: '0.015',
+    skew: '0.02',
+    limit: 200,
+    requoteMove: '0.001',
+    requoteNs: 5_000_000_000,
+  },
+  hedge: { book: 'future', band: '2', limit: '100', gapNs: 1_000_000_000 },
+};
+export const newDesk = (books: readonly string[]): Config =>
+  withBooks({ type: 'desk', books: [], hedge: DESK.hedge }, books);
+export const SEVERAL = ['spot', 'future', 'option'] as const;
+
+/**
+ * `c` with these books. The service wants the quoting of the linear books
+ * exactly when one is chosen, and that of the options likewise.
+ */
+export function withBooks(c: Config, books: readonly string[]): Config {
+  return {
+    ...c,
+    books: BOOKS_OF_DESK.map((b) => b.id).filter((b) => books.includes(b)),
+    linear: quotesLinear(books) ? (c.linear ?? DESK.linear) : null,
+    options: books.includes('option') ? (c.options ?? DESK.options) : null,
+  };
+}
+
+/** The fields of `c` in their groups; those of a book it has not are not there. */
+export function groupsOf(
+  c: Config,
+): readonly { readonly title: string | null; readonly fields: readonly Field[] }[] {
+  if (c.type !== 'desk') return [{ title: null, fields: FIELDS[c.type] }];
+  const books = booksOf(c);
+  const hedges = valueAt(c, 'hedge.book') !== 'none';
+  return [
+    ...(quotesLinear(books) ? [{ title: 'Quotes on spot, futures and perp', fields: LINEAR }] : []),
+    ...(books.includes('option') ? [{ title: 'Quotes on options', fields: OPTIONS }] : []),
+    { title: 'Delta of all its books', fields: hedges ? [...DELTA, ...HEDGE] : DELTA },
+  ];
 }
 
 /** The parameter as typed in its field. */
@@ -264,41 +401,256 @@ export function parse(
 }
 
 const numberAt = (c: Config, key: string) => {
-  const v = c[key];
+  const v = valueAt(c, key);
   return typeof v === 'number' ? v : 0;
 };
 const textAt = (c: Config, key: string) => {
-  const v = c[key];
+  const v = valueAt(c, key);
   return typeof v === 'string' ? v : '0';
 };
 
 /** The half spread of the maker each book always has (rfull.rs `LIQUID`). */
-const BASE_SPREAD = '0.0001';
-/** The half spreads the other active makers of the same book have. */
-const spreadsOf = (roster: Roster, c: Config, but: string | null) => [
-  BASE_SPREAD,
-  ...roster.actors
-    .filter((e) => e.enabled && e.id !== but && e.actor.type === 'maker' && e.actor.book === c.book)
-    .map((e) => textAt(e.actor, 'halfSpread')),
-];
-const hasSpread = (all: readonly string[], spread: string) =>
-  all.some((s) => byValue(s, spread) === 0);
+const baseSpread = (book: string) => (book === 'option' ? '0.02' : '0.0001');
+/** The fields of `c` with a half spread, and the books each is for. */
+const spreadKeys = (
+  c: Config,
+): readonly { readonly key: string; readonly books: readonly string[] }[] => {
+  if (c.type === 'maker') return [{ key: 'halfSpread', books: [textAt(c, 'book')] }];
+  if (c.type !== 'desk') return [];
+  const books = booksOf(c);
+  const linear = books.filter((b) => b !== 'option');
+  return [
+    ...(linear.length > 0 ? [{ key: 'linear.halfSpread', books: linear }] : []),
+    ...(books.includes('option') ? [{ key: 'options.halfSpread', books: ['option'] }] : []),
+  ];
+};
+/** Who quotes one of `books` with this half spread, of the active ones; `null` for nobody. */
+function whoHas(
+  roster: Roster,
+  books: readonly string[],
+  spread: string,
+  but: string | null,
+): string | null {
+  if (books.some((b) => byValue(baseSpread(b), spread) === 0))
+    return "the exchange's own market maker";
+  const other = roster.actors.find(
+    (e) =>
+      e.enabled &&
+      e.id !== but &&
+      spreadKeys(e.actor).some(
+        (s) =>
+          s.books.some((b) => books.includes(b)) && byValue(textAt(e.actor, s.key), spread) === 0,
+      ),
+  );
+  return other?.name ?? null;
+}
 
-/** The half spread of `c`, or the next one that is free on its book. */
-function freeSpread(roster: Roster, c: Config, but: string | null): string {
-  const taken = spreadsOf(roster, c, but);
-  let spread = textAt(c, 'halfSpread');
-  while (hasSpread(taken, spread))
+/** This half spread, or the next one that is free on `books`. */
+function freeSpread(
+  roster: Roster,
+  books: readonly string[],
+  from: string,
+  but: string | null,
+): string {
+  const step = books.includes('option') ? '0.0001' : '0.00001';
+  let spread = from;
+  while (whoHas(roster, books, spread, but) !== null)
     spread = shiftPoint(
-      showExact(exactAdd(exact(publishedFromWire(spread)), exact(publishedFromWire('0.00001'))), 9),
+      showExact(exactAdd(exact(publishedFromWire(spread)), exact(publishedFromWire(step))), 9),
       0,
     );
   return spread;
 }
 
-/** `c` with a half spread nobody has: a book takes no two makers with the same one. */
+/** `c` with half spreads nobody has: a book takes no two makers with the same one. */
 export const withFreeSpread = (roster: Roster, c: Config): Config =>
-  c.type === 'maker' ? withValue(c, 'halfSpread', freeSpread(roster, c, null)) : c;
+  spreadKeys(c).reduce(
+    (to, { key, books }) => withValue(to, key, freeSpread(roster, books, textAt(c, key), null)),
+    c,
+  );
+
+/** Whether `text` has at most `places` decimals that count. */
+const within = (text: string, places: number) =>
+  (/\.(\d*?)0*$/.exec(text)?.[1]?.length ?? 0) <= places;
+const over = (a: string, b: string) => byValue(a, b) < 0;
+const plain = (v: Exact) => showExact(v, 9).replaceAll(',', '');
+const sum = (a: string, b: string) =>
+  plain(exactAdd(exact(publishedFromWire(a)), exact(publishedFromWire(b))));
+
+const times = (a: string, b: string) =>
+  plain(exactMul(exact(publishedFromWire(a)), exact(publishedFromWire(b))));
+const TURNS = 'One fill would move the quotes past the half spread: lower it, or raise the limit';
+
+/** The rules between the fields of a market maker of several books (desks.rs). */
+function deskConflicts(c: Config, out: Map<string, string>): void {
+  const books = booksOf(c);
+  const limit = textAt(c, 'hedge.limit');
+  if (quotesLinear(books)) {
+    // A lot is 1 XYZ on the perpetual, 0.01 on a future and 0.001 on spot.
+    const [places, step] = books.includes('perpetual')
+      ? [0, '1']
+      : books.includes('future')
+        ? [2, '0.01']
+        : [3, '0.001'];
+    const size = textAt(c, 'linear.size');
+    const side = times(size, String(numberAt(c, 'linear.levels')));
+    if (over(side, textAt(c, 'linear.limit')))
+      out.set('linear.limit', `At least one whole side: ${grouped(shiftPoint(side, 0))} XYZ`);
+    for (const key of ['linear.size', 'linear.limit'])
+      if (!within(textAt(c, key), places)) out.set(key, `In steps of ${step} XYZ on its books`);
+    if (numberAt(c, 'linear.refillNs') % 1_000_000 !== 0)
+      out.set('linear.refillNs', 'Whole milliseconds');
+    if (!over(textAt(c, 'linear.halfSpread'), textAt(c, 'linear.requoteMove')))
+      out.set('linear.requoteMove', 'Under the half spread');
+    if (over(size, limit)) out.set('hedge.limit', 'At least the size of a level');
+    const filled = times(
+      size,
+      String(books.reduce((n, b) => n + (b === 'option' ? 0 : b === 'future' ? FUTURES : 1), 0)),
+    );
+    if (over(times(textAt(c, 'linear.skew'), filled), times(textAt(c, 'linear.halfSpread'), limit)))
+      out.set('linear.skew', TURNS);
+  }
+  if (books.includes('option')) {
+    if (numberAt(c, 'options.limit') < numberAt(c, 'options.size'))
+      out.set('options.limit', 'At least the size');
+    if (over(sum(textAt(c, 'options.halfSpread'), textAt(c, 'options.skew')), '0.5'))
+      out.set('options.skew', 'With the half spread, at most 5,000 bps');
+  }
+  if (books.includes('option')) {
+    const turned = times(textAt(c, 'options.skew'), String(numberAt(c, 'options.size')));
+    if (over(turned, times(textAt(c, 'options.halfSpread'), String(numberAt(c, 'options.limit')))))
+      out.set('options.skew', TURNS);
+  }
+  if (!within(limit, 3)) out.set('hedge.limit', 'In steps of 0.001 XYZ');
+  const hedge = valueAt(c, 'hedge.book');
+  if (hedge === 'none') return;
+  const band = textAt(c, 'hedge.band');
+  const lot = hedge === 'perpetual' ? '1' : hedge === 'future' ? '0.01' : '0.001';
+  if (over(band, limit)) out.set('hedge.band', 'At most the delta limit');
+  else if (over(lot, band))
+    out.set('hedge.band', `At least one lot of the book it hedges in: ${lot} XYZ`);
+  else if (!within(band, 3)) out.set('hedge.band', 'In steps of 0.001 XYZ');
+}
+
+/** The orders a second of an actor, as the service counts them (roster.rs
+    `orders_of`), and the field that sets them. */
+function ordersOf(c: Config): { readonly key: string; readonly rate: number } {
+  // In thousandths, rounded down, as there.
+  const every = (orders: number, gapNs: number) => Math.floor((orders * 1e12) / gapNs);
+  // An order of a taker, with the quotes it makes the market makers move.
+  const taken = (orders: number, gapNs: number) => every(5 * orders, gapNs);
+  const packages = (legs: number) => ({
+    key: 'maxPackages',
+    rate: Math.min(
+      taken(legs, numberAt(c, 'scanNs')),
+      taken(numberAt(c, 'maxPackages') * 2 * legs, 1200e9),
+    ),
+  });
+  const booksIn = (books: readonly string[]) =>
+    books.reduce((n, b) => n + (b === 'future' ? FUTURES : b === 'option' ? 0 : 1), 0);
+  switch (c.type) {
+    case 'maker':
+      return {
+        key: 'levels',
+        rate: every(2 * numberAt(c, 'levels') * booksIn([textAt(c, 'book')]), 1e9),
+      };
+    case 'desk': {
+      const books = booksOf(c);
+      const linear = quotesLinear(books)
+        ? every(2 * numberAt(c, 'linear.levels') * booksIn(books), 1e9)
+        : 0;
+      const options = books.includes('option')
+        ? every(2 * OPTION_SERIES, numberAt(c, 'options.requoteNs'))
+        : 0;
+      return linear > options
+        ? { key: 'linear.levels', rate: linear + options }
+        : { key: 'options.requoteNs', rate: linear + options };
+    }
+    case 'retail':
+    case 'value':
+      return { key: 'meanGapNs', rate: taken(1, numberAt(c, 'meanGapNs')) };
+    case 'limit':
+      return { key: 'meanGapNs', rate: taken(2, numberAt(c, 'meanGapNs')) };
+    case 'momentum':
+    case 'meanReversion':
+      return { key: 'cooldownNs', rate: taken(1, Math.max(numberAt(c, 'cooldownNs'), 1e9)) };
+    case 'parity':
+      return packages(3);
+    case 'relation':
+      return packages(2);
+  }
+}
+
+/** The same of all the active actors of `actors` together. */
+export const ordersASecond = (roster: Roster, actors: readonly Entry[]): number =>
+  roster.ordersPerSecond.base +
+  Math.ceil(actors.filter((e) => e.enabled).reduce((n, e) => n + ordersOf(e.actor).rate, 0) / 1000);
+
+/**
+ * The orders a second to cut before a run uses the saved actors: 0 when that
+ * is not the problem. An actor at fault comes first: what it sends may be
+ * what is wrong with it.
+ */
+export const toCut = ({ problem, ...roster }: Roster): number =>
+  problem === null || problem.file === true || problem.actor !== undefined
+    ? 0
+    : Math.max(0, roster.ordersPerSecond.all - roster.limits.ordersPerSecond);
+
+/** The orders a second the saved actors send less without those `gone`. */
+export const cutBy = (roster: Roster, gone: (e: Entry) => boolean): number =>
+  ordersASecond(roster, roster.actors) -
+  ordersASecond(
+    roster,
+    roster.actors.filter((e) => !gone(e)),
+  );
+
+/** How to cut `cut` orders a second in one change: a smaller one is refused. */
+function howToCut(roster: Roster, cut: number): string {
+  if (roster.actors.some((e) => cutBy(roster, (a) => a === e) >= cut))
+    return 'Deactivate or change one that sends that many, or deactivate several together, or go back to factory settings.';
+  // The page selects actors of one family at a time.
+  const families = new Set(TYPES.map((t) => t.family));
+  const enough = Array.from(families).some(
+    (f) => cutBy(roster, (e) => typeOf(e.actor)?.family === f) >= cut,
+  );
+  return enough
+    ? 'One alone is not enough: select several and deactivate them together, or go back to factory settings.'
+    : 'No family of actors sends that many: go back to factory settings.';
+}
+
+/**
+ * That no run uses the saved actors, why, and the way out; the name of the
+ * actor at fault, when it is one, goes between the two texts.
+ */
+export function problemText(
+  roster: Roster,
+  { reason, file, actor }: RosterProblem,
+): readonly [before: string, after: string] {
+  const why = sentence(reason);
+  // Those of the page are the factory ones.
+  if (file === true)
+    return [
+      `${why} This run has the factory ones, and so will the next ones. Save a change to the actors below, or go back to factory settings.`,
+      '',
+    ];
+  const start =
+    'No run will use the saved actors until this is fixed: this one has the factory ones.';
+  const cut = toCut(roster);
+  if (cut > 0) {
+    const all = grouped(String(roster.ordersPerSecond.all));
+    const most = grouped(String(roster.limits.ordersPerSecond));
+    return [
+      `${start} The saved ones would send about ${all} orders a second and the most is ${most}: ${grouped(String(cut))} too many. ${howToCut(roster, cut)}`,
+      '',
+    ];
+  }
+  return actor === undefined
+    ? [`${start} ${why} Change the actors, or go back to factory settings.`, '']
+    : [
+        `${start} The problem is in `,
+        `${alsoNamed(actor)}. ${why} Change or remove it, or go back to factory settings.`,
+      ];
+}
 
 /**
  * What the service refuses of parameters that are right one by one, by the
@@ -308,6 +660,7 @@ export function conflictsOf(
   roster: Roster,
   c: Config,
   but: string | null,
+  copies = 1,
 ): ReadonlyMap<string, string> {
   const out = new Map<string, string>();
   const above = (key: string, floor: string, why: string) => {
@@ -336,24 +689,33 @@ export function conflictsOf(
     if (side > numberAt(c, 'limit'))
       out.set('limit', `At least one whole side: ${grouped(String(side))} lots`);
     if (numberAt(c, 'refillNs') % 1_000_000 !== 0) out.set('refillNs', 'Whole milliseconds');
-    const spread = textAt(c, 'halfSpread');
-    if (byValue(textAt(c, 'requoteMove'), spread) <= 0)
+    if (byValue(textAt(c, 'requoteMove'), textAt(c, 'halfSpread')) <= 0)
       out.set('requoteMove', 'Under the half spread');
-    // One that is off is in no book.
-    const off = roster.actors.some((e) => e.id === but && !e.enabled);
-    if (!off && hasSpread(spreadsOf(roster, c, but), spread)) {
-      const other = roster.actors.find(
-        (e) =>
-          e.enabled &&
-          e.id !== but &&
-          e.actor.type === 'maker' &&
-          e.actor.book === c.book &&
-          byValue(textAt(e.actor, 'halfSpread'), spread) === 0,
-      );
-      const free = shiftPoint(freeSpread(roster, c, but), 4);
-      const who = other?.name ?? "the exchange's own market maker";
-      out.set('halfSpread', `Taken on this book by ${who}: ${free} is free`);
-    }
+  }
+  if (c.type === 'desk') deskConflicts(c, out);
+  // One that is off is in no book, and sends nothing.
+  if (roster.actors.some((e) => e.id === but && !e.enabled)) return out;
+  const mine = Array.from({ length: copies }, () => ({
+    id: '',
+    name: '',
+    enabled: true,
+    actor: c,
+  }));
+  const orders = ordersASecond(roster, [...roster.actors.filter((e) => e.id !== but), ...mine]);
+  const most = roster.limits.ordersPerSecond;
+  const { key: sets } = ordersOf(c);
+  if (orders > most && !out.has(sets))
+    out.set(
+      sets,
+      `All active actors together would send about ${grouped(String(orders))} orders a second: the most is ${grouped(String(most))}`,
+    );
+  for (const { key, books } of spreadKeys(c)) {
+    const spread = textAt(c, key);
+    const who = whoHas(roster, books, spread, but);
+    if (who === null) continue;
+    const free = shiftPoint(freeSpread(roster, books, spread, but), 4);
+    const where = books.length === 1 ? 'this book' : 'one of its books';
+    out.set(key, `Taken on ${where} by ${who}: ${free} is free`);
   }
   return out;
 }
@@ -387,6 +749,7 @@ export function bookOf(c: Config): string {
       .map((r) => r.label)
       .join(', ');
   }
+  const books = booksOf(c);
   const weights = [
     ['spot', 'Spot'],
     ['future', 'Futures'],
@@ -394,7 +757,7 @@ export function bookOf(c: Config): string {
     ['option', 'Options'],
   ] as const;
   return weights
-    .filter(([key]) => c[key] !== 0)
+    .filter(([key]) => (c.type === 'desk' ? books.includes(key) : c[key] !== 0))
     .map(([, label]) => label)
     .join(', ');
 }
@@ -404,18 +767,21 @@ const same = (a: Entry, b: Entry) =>
 
 /** The type by the name the form gives it, also for what the run started with. */
 const kindOf = (kind: string, c: Config | undefined) =>
-  (c === undefined ? undefined : typeOf(c)?.label) ?? (kind === 'Linear' ? 'Market maker' : kind);
+  (c === undefined ? undefined : typeOf(c)?.label) ??
+  (kind === 'Linear' || kind === 'Desk' || kind === 'Options' ? 'Market maker' : kind);
 
 export function linesOf(actors: readonly Actor[], roster: Roster | null): readonly Line[] {
   const next = new Map((roster?.actors ?? []).map((e) => [e.id, e]));
   const ran = new Map((roster?.running.actors ?? []).map((e) => [e.id, e]));
+  // While no run uses the saved actors, the next one changes nothing.
+  const when = (roster?.problem ?? null) === null ? 'next run' : 'once fixed';
   const change = (id: string): string | null => {
     const e = next.get(id);
     const was = ran.get(id);
     if (roster === null) return null;
-    if (e === undefined) return 'Removed next run';
-    if (!e.enabled) return 'Off next run';
-    return was !== undefined && same(e, was) ? null : 'Changed next run';
+    if (e === undefined) return `Removed ${when}`;
+    if (!e.enabled) return `Off ${when}`;
+    return was !== undefined && same(e, was) ? null : `Changed ${when}`;
   };
   const running = actors.map((a): Line => {
     const { name, family, kind, book, entry } = a;
@@ -444,7 +810,7 @@ export function linesOf(actors: readonly Actor[], roster: Roster | null): readon
         book: bookOf(e.actor),
         actor: null,
         entry: e,
-        change: e.enabled ? 'Starts next run' : null,
+        change: e.enabled ? `Starts ${when}` : null,
       };
     });
   return [...running, ...others];
@@ -460,10 +826,11 @@ export function freeNames(roster: Roster, c: Config, count: number): readonly st
     future: '-fut',
   };
   const book = c.type === 'maker' && typeof c.book === 'string' ? (books[c.book] ?? '') : '';
-  const start = `${typeOf(c)?.prefix ?? 'actor'}${book}`;
+  const options = c.type === 'desk' && onlyOptions(booksOf(c));
+  const start = options ? 'mm-options' : `${typeOf(c)?.prefix ?? 'actor'}${book}`;
   const names: string[] = [];
-  // The first maker of each book is the one every run has.
-  for (let n = 2; names.length < count; n += 1) {
+  // The first maker of each book is the one every run has; none is of several.
+  for (let n = c.type === 'desk' && !options ? 1 : 2; names.length < count; n += 1) {
     const name = `${start}-${String(n)}`;
     if (!taken.has(name)) names.push(name);
   }

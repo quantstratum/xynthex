@@ -289,6 +289,11 @@ impl LinearMarketMaker {
         self.target.map_or((0, 0), |i| self.mm.depth(i))
     }
 
+    /// Its quoting, for the desk it is a part of.
+    pub(crate) const fn quoting(&mut self) -> &mut MarketMaker {
+        &mut self.mm
+    }
+
     /// Its book.
     #[must_use]
     pub const fn book(&self) -> LinearBook {

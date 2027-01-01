@@ -9,7 +9,8 @@ use xynthex_driver::feed::{Conflation, LatencyModel};
 use xynthex_scenarios::board;
 use xynthex_scenarios::rfull::{RFullConfig, initial_listing};
 use xynthex_scenarios::roster::{
-    ROSTER_FILE, RosterStore, apply, factory, keep_speed, restore_roster, stored_speed,
+    self, MAX_ORDERS, ROSTER_FILE, RosterStore, apply, factory, keep_speed, orders_a_second,
+    restore_roster, stored_speed,
 };
 use xynthex_types::{AccountId, BaseQ, CashQ, Decimal, FeedId, SimDuration};
 use xynthex_ws::RosterRefused;
@@ -176,6 +177,137 @@ fn a_roster_that_cannot_run_is_refused_by_name() {
     std::fs::remove_dir_all(runs).unwrap();
 }
 
+fn desk(id: &str) -> Value {
+    json!({ "id": id, "name": id, "enabled": true, "actor": {
+        "type": "desk",
+        "books": ["spot", "future", "option"],
+        "linear": {
+            "levels": 3, "step": 5, "size": "0.5", "limit": "20",
+            "halfSpread": "0.00035", "skew": "0.0005",
+            "requoteMove": "0.0001", "refillNs": 100_000_000
+        },
+        "options": {
+            "size": 10, "halfSpread": "0.015", "skew": "0.02", "limit": 100,
+            "requoteMove": "0.001", "requoteNs": 5_000_000_000_u64
+        },
+        "hedge": { "book": "future", "band": "1", "limit": "30", "gapNs": 1_000_000_000 }
+    }})
+}
+
+/// ADR 0034: a maker of several books is kept, runs, and is named and
+/// listed by its entry.
+#[test]
+fn a_maker_of_several_books_is_kept_and_listed() {
+    let runs = dir("desk");
+    let store = RosterStore::open(&live(), &runs).unwrap();
+    assert_eq!(store.show()["limits"]["activeDesks"], 8);
+    let mut all = store.show()["actors"].clone();
+    let mut one = desk("mm-desk-1");
+    one["name"] = json!("cross");
+    all.as_array_mut().unwrap().push(one.clone());
+    let mut off = desk("mm-desk-2");
+    off["enabled"] = json!(false);
+    all.as_array_mut().unwrap().push(off);
+    let kept = store.keep(0, Some(all)).unwrap();
+    let last = kept["actors"].as_array().unwrap().iter().rev().nth(1);
+    assert_eq!(last.unwrap(), &one, "as it was sent");
+
+    let mut next = live();
+    restore_roster(&mut next, &runs).unwrap();
+    next.validate_serve().unwrap();
+    assert_eq!(next.desks.len(), 1, "the one that is on");
+    assert_eq!(next.clone().with_desks(Vec::new()), live());
+    let store = RosterStore::open(&next, &runs).unwrap();
+    assert_eq!(store.show()["running"]["source"], "stored");
+    let mut seen = board::actors(&next);
+    store.name(&mut seen, &next);
+    let line = seen
+        .iter()
+        .find(|a| a.entry.as_deref() == Some("mm-desk-1"))
+        .unwrap();
+    assert_eq!(
+        (line.name.as_str(), line.kind, line.book.as_str()),
+        ("cross", "Desk", "Spot, Futures, Options")
+    );
+    assert_eq!(line.id, 11_001);
+    std::fs::remove_dir_all(runs).unwrap();
+}
+
+#[test]
+fn a_maker_of_several_books_that_cannot_run_is_refused() {
+    let runs = dir("desk-refused");
+    let store = RosterStore::open(&live(), &runs).unwrap();
+    let all = store.show()["actors"].clone();
+    let refused = |more: Vec<Value>| {
+        let mut actors = all.clone();
+        actors.as_array_mut().unwrap().extend(more);
+        match store.keep(0, Some(actors)) {
+            Err(RosterRefused::Invalid { actor, reason }) => (actor.unwrap_or_default(), reason),
+            other => panic!("{other:?}"),
+        }
+    };
+    let with = |at: &str, value: Value| {
+        let mut one = desk("d");
+        *one.pointer_mut(&format!("/actor{at}")).unwrap() = value;
+        one
+    };
+    for (at, value, why) in [
+        ("/books", json!([]), "at least one"),
+        ("/linear", Value::Null, "missing"),
+        ("/options", Value::Null, "missing"),
+        ("/books", json!(["option"]), "none is chosen"),
+        ("/linear/levels", json!(21), "levels"),
+        ("/linear/size", json!("0.005"), "whole lots"),
+        ("/options/requoteNs", json!(1), "requote"),
+        ("/hedge/band", json!("31"), "band"),
+        ("/hedge/gapNs", json!(0), "between hedges"),
+        // The rule of every maker of a book.
+        ("/linear/halfSpread", json!("0.0001"), "every run has"),
+        ("/options/halfSpread", json!("0.02"), "every run has"),
+    ] {
+        let said = refused(vec![with(at, value)]);
+        assert_eq!(said.0, "d", "{at}");
+        assert!(said.1.contains(why), "{at}: {said:?}");
+    }
+    let mut twin = desk("e");
+    twin["actor"]["linear"]["halfSpread"] = json!("0.00045");
+    let said = refused(vec![desk("d"), twin]);
+    assert_eq!(said.0, "e");
+    assert!(
+        said.1.contains("d has the same one on the options"),
+        "{said:?}"
+    );
+    // Against a maker of one book, the later one is named.
+    let spot = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "mm-spot-2");
+    let taken = spot.unwrap()["actor"]["halfSpread"].clone();
+    let said = refused(vec![with("/linear/halfSpread", taken)]);
+    assert!(said.1.contains("mm-spot-2 has the same one"), "{said:?}");
+    // How many: nine on, and seventeen at all.
+    let many = |n: usize, on: bool| {
+        (0..n)
+            .map(|k| {
+                let mut x = desk(&format!("d{k}"));
+                x["enabled"] = json!(on);
+                x["actor"]["linear"]["halfSpread"] = json!(format!("0.000{}", 35 + 10 * k));
+                x["actor"]["options"]["halfSpread"] = json!(format!("0.0{}", 150 + 11 * k));
+                x
+            })
+            .collect::<Vec<_>>()
+    };
+    let said = refused(many(9, true));
+    assert!(said.1.contains("more than 8 active"), "{said:?}");
+    let said = refused(many(17, false));
+    assert!(said.1.contains("16"), "{said:?}");
+    let mut most = all.clone();
+    most.as_array_mut().unwrap().extend(many(16, false));
+    store.keep(0, Some(most)).unwrap();
+    std::fs::remove_dir_all(runs).unwrap();
+}
+
 #[test]
 fn an_arbitrageur_at_the_bounds_of_its_edge_and_scan_is_kept() {
     let runs = dir("bounds");
@@ -290,6 +422,135 @@ fn the_steps_of_a_package_are_the_lots_listed() {
     assert!(!futures.is_empty() && futures.iter().all(|l| *l == Decimal::new(1, 2)));
 }
 
+/// The estimate of the orders of all the actors. The panel's test has the
+/// same numbers (frontend/test/adminRoster.test.tsx).
+#[test]
+fn the_orders_of_every_actor_are_counted() {
+    let of = |actor: Value| {
+        let one = json!([{ "id": "a", "name": "a", "enabled": true, "actor": actor }]);
+        let one: Vec<roster::Entry> = serde_json::from_value(one).unwrap();
+        orders_a_second(&one, &live()) - orders_a_second(&[], &live())
+    };
+    // Two sides of 10 levels on 7 books, and 640 series every second.
+    assert_eq!(orders_a_second(&[], &live()), 140 + 1_280);
+    let factory = serde_json::to_value(factory()).unwrap();
+    let get = |id: &str| {
+        let all = factory.as_array().unwrap();
+        all.iter().find(|a| a["id"] == id).unwrap()["actor"].clone()
+    };
+    let with = |id: &str, key: &str, v: u64| {
+        let mut a = get(id);
+        a[key] = json!(v);
+        of(a)
+    };
+    assert_eq!(with("mm-spot-2", "levels", 30), 60);
+    assert_eq!(with("mm-fut-2", "levels", 30), 300);
+    assert_eq!(with("retail-1", "meanGapNs", 50_000_000), 100);
+    let mut parity = get("arb-parity-1");
+    parity["scanNs"] = json!(1_000_000);
+    parity["maxPackages"] = json!(1_000);
+    assert_eq!(of(parity), 25);
+    let mut d = desk("d")["actor"].clone();
+    d["books"] = json!(["spot", "perpetual", "future", "option"]);
+    d["linear"]["levels"] = json!(20);
+    d["options"]["requoteNs"] = json!(1_000_000_000_u64);
+    assert_eq!(of(d), 280 + 1_280);
+    // One that is off sends none.
+    let mut off: Vec<roster::Entry> = serde_json::from_value(factory).unwrap();
+    for e in &mut off {
+        e.enabled = false;
+    }
+    assert_eq!(orders_a_second(&off, &live()), 1_420);
+    // The listing it counts on.
+    let listed = initial_listing(&live());
+    let option = |s: &xynthex_types::InstrumentKind| {
+        use xynthex_types::InstrumentKind::{Future, Perpetual, Spot};
+        !matches!(s, Spot | Perpetual | Future)
+    };
+    let series = listed.iter().filter(|(s, _)| option(&s.spec().kind));
+    let series = series.count();
+    assert_eq!(series, 640);
+}
+
+/// QA P55: more orders than the host, the disk and the verifier can take.
+#[test]
+fn actors_that_send_too_many_orders_together_are_refused() {
+    let runs = dir("orders");
+    let store = RosterStore::open(&live(), &runs).unwrap();
+    let shown = store.show();
+    let now = orders_a_second(&factory(), &live());
+    assert_eq!(
+        shown["ordersPerSecond"],
+        json!({ "all": now, "base": 1_420 })
+    );
+    assert_eq!(shown["limits"]["ordersPerSecond"], json!(MAX_ORDERS));
+    // The factory roster has room for as much again.
+    assert!(now * 2 <= MAX_ORDERS, "{now}");
+    // 200 retail traders in the place of its own, with the same gap.
+    let list = shown["actors"].as_array().unwrap();
+    let with = |gap_ms: u64| -> Value {
+        let is = |a: &&Value| a["actor"]["type"] == "retail";
+        let mut all: Vec<_> = list.iter().filter(|a| !is(a)).cloned().collect();
+        let one = list.iter().find(is).unwrap();
+        for k in 0..200 {
+            let mut a = one.clone();
+            (a["id"], a["name"]) = (json!(format!("r{k}")), json!(format!("r{k}")));
+            a["actor"]["meanGapNs"] = json!(gap_ms * 1_000_000);
+            all.push(a);
+        }
+        json!(all)
+    };
+    let refused = store.keep(0, Some(with(50))).unwrap_err();
+    let RosterRefused::Invalid {
+        actor: None,
+        reason,
+    } = refused
+    else {
+        panic!("{refused:?}");
+    };
+    assert!(
+        reason.starts_with("all active actors together would send about 23,")
+            && reason.ends_with(" orders a second: the most is 7,300"),
+        "{reason}"
+    );
+    // Off, they send none.
+    let mut off = with(50);
+    for a in off.as_array_mut().unwrap() {
+        a["enabled"] = json!(a["id"] == "r0" || a["actor"]["type"] != "retail");
+    }
+    store.keep(0, Some(off)).unwrap();
+    // One that 1.2.107 or 1.2.108 kept does not stop the venue: the actors
+    // of the build start, and the panel says why.
+    let text = json!({ "version": 1, "revision": 4, "actors": with(50) });
+    std::fs::write(runs.join(ROSTER_FILE), text.to_string()).unwrap();
+    let mut cfg = live();
+    let said = restore_roster(&mut cfg, &runs).unwrap();
+    assert!(said.starts_with("WARNING: the factory roster"), "{said}");
+    assert!(said.contains("orders a second: the most is"), "{said}");
+    assert_eq!(cfg, live());
+    let shown = RosterStore::open(&cfg, &runs).unwrap().show();
+    let problem = shown["problem"]["reason"].as_str().unwrap();
+    assert!(problem.contains("orders a second"), "{problem}");
+    // Each save is judged whole (N236): one actor fewer is not enough, and
+    // the problem stays; a good one ends it, as the next run takes it.
+    let store = RosterStore::open(&cfg, &runs).unwrap();
+    let mut fewer = with(50);
+    at(&mut fewer, "r0")["enabled"] = json!(false);
+    assert!(store.keep(4, Some(fewer)).is_err());
+    assert_eq!(store.problem(), Some(json!({ "reason": problem })));
+    let mut good = with(50);
+    for a in good.as_array_mut().unwrap() {
+        a["enabled"] = json!(a["id"] == "r0" || a["actor"]["type"] != "retail");
+    }
+    let kept = store.keep(4, Some(good)).unwrap();
+    assert!(kept["problem"].is_null(), "{kept}");
+    assert_eq!(store.problem(), None);
+    let mut next = live();
+    let said = restore_roster(&mut next, &runs).unwrap();
+    assert!(said.starts_with("roster of revision 5"), "{said}");
+    std::fs::remove_dir_all(runs).unwrap();
+}
+
 #[test]
 fn a_damaged_file_starts_the_factory_roster_and_says_so() {
     let runs = dir("damaged");
@@ -302,16 +563,67 @@ fn a_damaged_file_starts_the_factory_roster_and_says_so() {
         assert!(said.starts_with("WARNING"), "{said}");
         assert_eq!(cfg, live());
         let shown = RosterStore::open(&cfg, &runs).unwrap().show();
-        assert!(shown["problem"].is_string(), "{text}");
+        let problem = &shown["problem"];
+        let why = problem["reason"].as_str().unwrap();
+        assert_eq!(problem["file"] == true, *text != invalid, "{text}");
+        // Each is a sentence that says of what (N238).
+        let of = [
+            "the file of the saved actors is damaged",
+            "another version wrote the file of the saved actors",
+        ];
+        assert!(*text == invalid || of.contains(&why), "{why}");
         assert_eq!(shown["running"]["source"], "factory");
     }
     std::fs::rename(&path, runs.join("roster.json.bad")).unwrap();
     let shown = RosterStore::open(&live(), &runs).unwrap().show();
-    assert!(shown["problem"].as_str().unwrap().contains("set aside"));
+    assert_eq!(
+        shown["problem"]["reason"],
+        "the runs with the saved actors failed, and their file was set aside"
+    );
+    // The roster of the build, chosen, is no problem either.
+    let store = RosterStore::open(&live(), &runs).unwrap();
+    assert!(store.keep(0, None).unwrap()["problem"].is_null());
+    let reopened = RosterStore::open(&live(), &runs).unwrap();
+    assert_eq!(reopened.problem(), None);
     // Another population is not replaced.
     let mut plain = RFullConfig::seconds(7, 60);
     assert_eq!(restore_roster(&mut plain, &runs), None);
     assert!(RosterStore::open(&plain, &runs).is_none());
+    std::fs::remove_dir_all(runs).unwrap();
+}
+
+/// N237: the actor at fault by both names, as this run has the factory one.
+#[test]
+fn a_refused_roster_names_the_actor_at_fault() {
+    let runs = dir("at-fault");
+    let mut actors = json!(factory());
+    at(&mut actors, "mm-spot-2")["name"] = json!("qa-spot-dos");
+    at(&mut actors, "mm-spot-2")["actor"]["levels"] = json!(0);
+    let mut added = at(&mut actors, "mm-spot-2").clone();
+    let keep = |actors: &Value| {
+        let text = json!({ "version": 1, "revision": 4, "actors": actors });
+        std::fs::write(runs.join(ROSTER_FILE), text.to_string()).unwrap();
+        RosterStore::open(&live(), &runs)
+            .unwrap()
+            .problem()
+            .unwrap()
+    };
+    let problem = keep(&actors);
+    assert_eq!(
+        problem["actor"],
+        json!({ "id": "mm-spot-2", "name": "qa-spot-dos", "running": "mm-spot-2" })
+    );
+    let why = problem["reason"].as_str().unwrap();
+    assert!(why.starts_with("the ladder: "), "{why}");
+    // One that this run does not have.
+    (added["id"], added["name"]) = (json!("x-9"), json!("x-9"));
+    added["enabled"] = json!(false);
+    let mut actors = json!(factory());
+    actors.as_array_mut().unwrap().push(added);
+    assert_eq!(
+        keep(&actors)["actor"],
+        json!({ "id": "x-9", "name": "x-9", "running": null })
+    );
     std::fs::remove_dir_all(runs).unwrap();
 }
 
