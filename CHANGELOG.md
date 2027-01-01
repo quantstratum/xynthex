@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- The web app says when auto-deleveraging (ADL) closes a position of yours, on every screen and until you dismiss it: the
+  position, how much was closed and at what price, that your orders on that instrument were cancelled, and that a hedge
+  may have lost one side. Closes of the same position are added up. It was only a line in Account events.
+
 ### Fixed
 
 - A WebSocket connection subscribed to the account with no order session gets `adlClose` and `liquidationStatus`, as

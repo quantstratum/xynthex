@@ -235,6 +235,11 @@ interface Known {
 
 /** Events kept for the UI, per list. */
 export const KEPT = 50;
+/**
+ * ADL closes kept: one pass can close a large account against many others, a
+ * report each, and the notice adds them all up.
+ */
+export const ADL_KEPT = 500;
 /** Settlements kept, as many as the server's snapshot carries (gateway.md 13.8.4). */
 export const SETTLED_KEPT = 64;
 /** `acctSeq`s remembered above the floor before the floor is raised. */
@@ -1458,7 +1463,7 @@ export class AccountStore {
           ...(m.positionSide === undefined ? {} : { positionSide: m.positionSide }),
           replayed: m.replayed,
         });
-        if (this.adl.length > KEPT) this.adl.length = KEPT;
+        if (this.adl.length > ADL_KEPT) this.adl.length = ADL_KEPT;
         this.notify('events');
         return;
       case 'liquidationStatus':
