@@ -13,8 +13,10 @@ import {
   differences,
   freeNames,
   GONE,
+  inventoryOf,
   isMoving,
   linesOf,
+  lowInventory,
   newDesk,
   problemText,
   readRoster,
@@ -204,6 +206,8 @@ function Body({
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const said = useRef<HTMLParagraphElement>(null);
+  /** The button that opened the dialog, or the form of a new actor, on screen. */
+  const opener = useRef<HTMLElement | null>(null);
   const latest = useRef(drafts);
   useEffect(() => {
     latest.current = drafts;
@@ -535,6 +539,14 @@ function Body({
   /** What is left of the one to close at once, while this run can close it. */
   const closing = open?.kind === 'close' && takes ? standingOf(roster, open.id) : null;
   const rest = closing?.state === 'closing' ? closing : null;
+  /** What the market makers may hold: of this run, its changes included, and of the next one. */
+  const low =
+    roster === null
+      ? null
+      : lowInventory(
+          stale || over ? null : inventoryOf(roster.running.actors),
+          inventoryOf(roster.problem === null ? roster.actors : roster.factory),
+        );
   const pickable = [...new Set(shown.flatMap((a) => (a.entry === null ? [] : [a.entry.id])))];
   const allPicked = pickable.length > 0 && pickable.every((id) => picked.has(id));
 
@@ -549,7 +561,8 @@ function Body({
           <button
             type="button"
             className={`${ui.button} ${ui.ghostButton} ${ui.small}`}
-            onClick={() => {
+            onClick={(e) => {
+              opener.current = e.currentTarget;
               setOpen({ kind: 'factory' });
             }}
           >
@@ -560,7 +573,8 @@ function Body({
           <button
             type="button"
             className={`${ui.button} ${ui.small}`}
-            onClick={() => {
+            onClick={(e) => {
+              opener.current = e.currentTarget;
               // The factory has no maker of the options to start from.
               if (family === 'marketMaker' && book === 'Options') {
                 setOpen(
@@ -599,6 +613,7 @@ function Body({
           </span>
         </p>
       )}
+      {low !== null && <p className={`${ui.notice} ${styles.flat}`}>{low}</p>}
       {over && live.reading !== null && <BetweenRuns of={live.reading} figures />}
       <div className={styles.split}>
         <section className={styles.panel} aria-label="Actors">
@@ -764,7 +779,8 @@ function Body({
                     className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
                     aria-disabled={busy}
                     data-shut={busy || undefined}
-                    onClick={() => {
+                    onClick={(e) => {
+                      opener.current = e.currentTarget;
                       onTurn(true);
                     }}
                   >
@@ -777,7 +793,8 @@ function Body({
                     className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
                     aria-disabled={busy}
                     data-shut={busy || undefined}
-                    onClick={() => {
+                    onClick={(e) => {
+                      opener.current = e.currentTarget;
                       onTurn(false);
                     }}
                   >
@@ -788,7 +805,8 @@ function Body({
                   <button
                     type="button"
                     className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
-                    onClick={() => {
+                    onClick={(e) => {
+                      opener.current = e.currentTarget;
                       const [one] = entries;
                       if (one !== undefined) setOpen(like(one, one.name));
                     }}
@@ -799,7 +817,8 @@ function Body({
                 <button
                   type="button"
                   className={`${ui.button} ${ui.dangerOutline} ${ui.small}`}
-                  onClick={() => {
+                  onClick={(e) => {
+                    opener.current = e.currentTarget;
                     setOpen({
                       kind: 'remove',
                       ids: entries.map((e) => e.id),
@@ -839,6 +858,8 @@ function Body({
                 void change(roster.source === 'factory' ? null : roster.actors, '', [id]);
             }}
             onCloseNow={(id) => {
+              // Its button goes with the drawer: the focus goes back to the row.
+              opener.current = null;
               // All its agents close, not the line's only.
               setOpen({ kind: 'close', id, name: standingOf(roster, id)?.name ?? chosen.name });
             }}
@@ -857,6 +878,7 @@ function Body({
                 ? 'It starts with the default settings of its type: change what you need.'
                 : `It starts as a copy of ${open.from}: change what you need.`
             }
+            openerRef={opener}
             onClose={close}
           >
             <ActorForm
@@ -873,7 +895,7 @@ function Body({
         )}
       </div>
       {open?.kind === 'remove' && roster !== null && (
-        <Dialog title={`Remove ${open.name}?`} onClose={close}>
+        <Dialog title={`Remove ${open.name}?`} openerRef={opener} onClose={close}>
           {nowToo ? (
             <>
               <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
@@ -915,7 +937,11 @@ function Body({
         </Dialog>
       )}
       {open?.kind === 'turn' && roster !== null && (
-        <Dialog title={`${open.on ? 'Activate' : 'Deactivate'} ${open.name}?`} onClose={close}>
+        <Dialog
+          title={`${open.on ? 'Activate' : 'Deactivate'} ${open.name}?`}
+          openerRef={opener}
+          onClose={close}
+        >
           <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
             {open.on
               ? `Now, ${open.ids.length === 1 ? 'it starts' : 'they start'} in this run within seconds, or ${open.ids.length === 1 ? 'waits' : 'wait'} for the next one if this one has no room. Later runs have ${open.ids.length === 1 ? 'it' : 'them'} too.`
@@ -943,7 +969,7 @@ function Body({
         </Dialog>
       )}
       {open?.kind === 'close' && (
-        <Dialog title={`Close the rest of ${open.name} now?`} onClose={close}>
+        <Dialog title={`Close the rest of ${open.name} now?`} openerRef={opener} onClose={close}>
           <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
             {rest === null
               ? `${takes ? '' : 'The run ended. '}Nothing is left to close.`
@@ -971,7 +997,7 @@ function Body({
         </Dialog>
       )}
       {open?.kind === 'factory' && roster !== null && (
-        <Dialog title="Return to factory settings?" onClose={close}>
+        <Dialog title="Return to factory settings?" openerRef={opener} onClose={close}>
           <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
             {`The next run starts with the actors that ship with ${__XYNTHEX_VERSION__}. Your saved ones are replaced and cannot be brought back.`}
           </p>

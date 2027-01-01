@@ -2436,7 +2436,7 @@ impl Venue {
     /// The spot sale (ADR 0014 section 3): an IOC sell of base at a limit
     /// `I_t * (1 - max_slippage)` rounded up to a tick, sized from the
     /// visible bids at or above it to cover `max(mm - collateral, -cash)`
-    /// net of the maximum fee per lot, or the whole holding.
+    /// net of the maximum fee per lot ([`spot_sale_size`]).
     fn spot_sale(
         &mut self,
         seq: Seq,
@@ -2486,7 +2486,8 @@ impl Venue {
                 cash.checked_sub(fee).ok_or("spot proceeds overflow")?,
             ));
         }
-        let Some(qty) = spot_sale_size(need, holding, &bids)? else {
+        let max_qty = spec.spec().max_qty.0;
+        let Some(qty) = spot_sale_size(need, holding, max_qty, &bids)? else {
             return Ok(());
         };
         self.submit(
@@ -2747,13 +2748,62 @@ impl Venue {
         Ok(true)
     }
 
-    /// Sends one privileged IOC order of [`Owner::Liquidation`]: no rate
-    /// limit, no pre-trade check, no latency (ADR 0014 section 3).
+    /// Sends `qty` as privileged IOC orders of [`Owner::Liquidation`]: no
+    /// rate limit, no pre-trade check, no latency (ADR 0014 section 3). One
+    /// order, or several when `qty` is over the instrument's `max_qty`,
+    /// which binds these orders as any other (QA P72, P73): at most
+    /// [`MAX_CLOSE_ORDERS`], and the next pass goes on with the rest.
     #[expect(
         clippy::too_many_arguments,
         reason = "one order's fields and the step's state"
     )]
     fn submit(
+        &mut self,
+        seq: Seq,
+        t: SimTime,
+        account: AccountId,
+        instrument: InstrumentId,
+        side: Side,
+        qty: Lots,
+        limit: Ticks,
+        core: &mut u32,
+        out: &mut Vec<VenueOutput>,
+    ) -> Result<(), String> {
+        let most = self
+            .exchange
+            .ledger()
+            .instrument_spec(instrument)
+            .ok_or("a liquidation order on an unknown instrument")?
+            .spec()
+            .max_qty;
+        let mut left = qty.0;
+        for _ in 0..MAX_CLOSE_ORDERS {
+            let part = left.min(most.0);
+            if part == 0 {
+                break;
+            }
+            left = left.checked_sub(part).ok_or("liquidation size underflow")?;
+            self.submit_one(
+                seq,
+                t,
+                account,
+                instrument,
+                side,
+                Lots(part),
+                limit,
+                core,
+                out,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// One order of [`Self::submit`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one order's fields and the step's state"
+    )]
+    fn submit_one(
         &mut self,
         seq: Seq,
         t: SimTime,
@@ -2798,6 +2848,10 @@ impl Venue {
         Ok(())
     }
 }
+
+/// The most orders one pass sends to close one position, or to sell the XYZ of
+/// an account (QA P73): ten times an instrument's `max_qty`.
+const MAX_CLOSE_ORDERS: u32 = 10;
 
 /// The cushion over maintenance of `target`, a share of it.
 const fn buffer_of(target: Target) -> Decimal {

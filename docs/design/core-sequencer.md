@@ -1291,7 +1291,9 @@ residual would neither draw on the fund nor run auto-deleveraging.
    `I_t * (1 - liq.max_slippage)` rounded up to a tick. Its size is the
    fewest lots whose proceeds on the visible bids, net of the maximum
    taker fee (DES-ECON 10.4), reach `max(mm - collateral, -cash_usdc)`,
-   or the whole holding in whole lots. Unfilled XYZ stays held and is
+   or the whole holding in whole lots, at most what those bids show or
+   `max_qty`, whichever is more. A spot sale or a plan order over the
+   instrument's `max_qty` goes in several IOC orders. Unfilled XYZ stays held and is
    offered again at the next pass. The view is recomputed; `Healthy`
    ends the pass as `Recovered`.
 3. **Plan.** The core calls the margin-rs plan function once, with

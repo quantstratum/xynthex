@@ -3,7 +3,7 @@
 // session, the administrators and the audit log.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Admin, endedText } from '../src/admin/Admin';
@@ -248,6 +248,44 @@ describe('administrators', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('gives the focus back to the button of a dialog where a click takes none (N261)', async () => {
+    service({
+      ...routes,
+      'POST /administrators/a2/reset-password': () => ({
+        body: { administrator: admin('a2', 'night'), temporaryPassword: 'aaaaa-bbbbb' },
+      }),
+    });
+    const user = userEvent.setup();
+    render(<Admin />);
+    await row('night');
+    for (const name of [
+      'Add administrator',
+      'Change password',
+      'Reset password of night',
+      'Disable night',
+    ]) {
+      const button = screen.getByRole('button', { name });
+      act(() => {
+        (document.activeElement as HTMLElement).blur();
+      });
+      // As WebKit: the click leaves the focus on the page.
+      fireEvent.click(button);
+      screen.getByRole('dialog');
+      await user.keyboard('{Escape}');
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(document.activeElement).toBe(button);
+    }
+    // And after the dialog that comes from another one.
+    const reset = screen.getByRole('button', { name: 'Reset password of night' });
+    reset.blur();
+    fireEvent.click(reset);
+    const sure = screen.getByRole('dialog', { name: 'Reset the password of night?' });
+    fireEvent.click(within(sure).getByRole('button', { name: 'Reset password' }));
+    await screen.findByText('aaaaa-bbbbb');
+    await user.keyboard('{Escape}');
+    expect(document.activeElement).toBe(reset);
+  });
+
   it('shows a temporary password once', async () => {
     const calls = service({
       ...routes,
@@ -322,6 +360,45 @@ describe('the audit log', () => {
     expect(screen.getByRole('link', { name: 'Export CSV' }).getAttribute('href')).toBe(
       '/auth/admin/audit.csv?area=sign_in&by=unknown',
     );
+  });
+});
+
+describe('an administrator with a name of the log', () => {
+  const routes = {
+    'GET /session': () => ({ body: session }),
+    'GET /administrators': () => ({
+      body: { administrators: [admin('a1', 'ops'), admin('a2', 'unknown')] },
+    }),
+    'GET /audit': () => ({ body: { entries: [entry(9)], total: 1 } }),
+  };
+
+  it('is once in the filter (N260)', async () => {
+    location.hash = '#audit';
+    service(routes);
+    render(<Admin />);
+    await screen.findByRole('option', { name: 'By ops' });
+    expect(
+      within(screen.getByLabelText('By'))
+        .getAllByRole('option')
+        .map((o) => o.textContent),
+    ).toEqual(['By anyone', 'By ops', 'By unknown', 'By deployment']);
+  });
+
+  it('is not made: the form says why (N260)', async () => {
+    service({
+      ...routes,
+      'POST /administrators': () => ({
+        status: 400,
+        body: { error: 'That username is reserved.' },
+      }),
+    });
+    const user = userEvent.setup();
+    render(<Admin />);
+    await user.click(await screen.findByRole('button', { name: 'Add administrator' }));
+    const dialog = within(screen.getByRole('dialog'));
+    await user.type(dialog.getByRole('textbox'), 'Deployment');
+    await user.click(dialog.getByRole('button', { name: 'Add administrator' }));
+    expect((await dialog.findByRole('alert')).textContent).toBe('That username is reserved.');
   });
 });
 

@@ -510,15 +510,125 @@ describe('the level with the keyboard focus', () => {
     expect(inView('bids')[0]).toBe('3019');
   });
 
-  it('goes to the best level with its button', () => {
-    show(book());
+  it.each([
+    ['bids', 'bid', 1],
+    ['asks', 'ask', -1],
+  ] as const)('stays at the best of the %s with its button, by keyboard', (pane, side, by) => {
+    const b = book();
+    show(b);
+    rest(pane, 100);
+    const name = `Best ${side}`;
+    const back = screen.getByRole('button', { name });
+    act(() => {
+      back.focus();
+    });
+    const first = side === 'bid' ? 2999 : 3001;
+    const moved = vi.fn();
+    document.addEventListener('focusin', moved);
+    fireEvent.click(back);
+    expect(inView(pane)).toEqual(prices(first, -by));
+    // Better prices come, and go: at the best each time, the focus where it was.
+    const other = side === 'bid' ? 'ask' : 'bid';
+    for (let k = 1; k < 30; k++) {
+      b.delta(other, first + by * (k + 1), 0);
+      b.delta(side, first + by * k, 50);
+      expect(scroller(pane).scrollTop).toBe(side === 'bid' ? 0 : -0);
+      expect(inView(pane)[0]).toBe(String(first + by * k));
+      expect(document.activeElement).toBe(back);
+    }
+    b.delta(side, first + by * 29, 0);
+    expect(document.activeElement).toBe(back);
+    expect(moved).not.toHaveBeenCalled();
+    document.removeEventListener('focusin', moved);
+    // One Tab stop among the levels: the best there is.
+    const stops = [...document.querySelectorAll<HTMLElement>('button[data-level]')];
+    expect(stops.filter((e) => e.tabIndex === 0).map((e) => e.dataset.level)).toEqual([
+      `${side} ${String(first + by * 28)}`,
+    ]);
+    // An arrow goes to the best of that moment, and the button goes.
+    key(side === 'bid' ? 'ArrowDown' : 'ArrowUp');
+    expect(focused()).toBe(`${side} ${String(first + by * 28)}`);
+    expect(screen.queryByRole('button', { name })).toBeNull();
+  });
+
+  it('leaves the best for the ends and for the scroll of the user', () => {
+    const b = book();
+    show(b);
+    const toBest = () => {
+      rest('bids', 100);
+      const back = screen.getByRole('button', { name: 'Best bid' });
+      // Without the focus, as a screen reader may press it.
+      fireEvent.click(back);
+      expect(document.activeElement).toBe(back);
+      expect(scroller('bids').scrollTop).toBe(0);
+      return back;
+    };
+    toBest();
+    key('End');
+    expect(focused()).toBe('bid 2750');
+    expect(inView('bids')).toContain('2750');
+    toBest();
+    key('Home');
+    expect(focused()).toBe('ask 3250');
+    const back = toBest();
+    rest('bids', 50);
+    b.delta('bid', 3000, 50);
+    expect(inView('bids')).toEqual(prices(2949, -1));
+    expect(document.activeElement).toBe(back);
+  });
+
+  it('drops the button once the focus leaves it, at the best level', () => {
+    show(book(), { onBars: () => undefined });
     rest('bids', 100);
     const back = screen.getByRole('button', { name: 'Best bid' });
     act(() => {
       back.focus();
     });
     fireEvent.click(back);
+    expect(screen.queryByRole('button', { name: 'Best bid' })).toBe(back);
+    act(() => {
+      screen.getByRole('button', { name: /^Size/ }).focus();
+    });
+    expect(screen.queryByRole('button', { name: 'Best bid' })).toBeNull();
+  });
+
+  it('goes to the best level with its button, by pointer', () => {
+    show(book());
+    rest('bids', 100);
+    const back = screen.getByRole('button', { name: 'Best bid' });
+    fireEvent.pointerDown(back);
+    act(() => {
+      back.focus();
+    });
+    fireEvent.click(back);
     expect(focused()).toBe('bid 2999');
+    expect(screen.queryByRole('button', { name: 'Best bid' })).toBeNull();
+  });
+
+  it('picks once with a key held down', () => {
+    show(book());
+    focus(/^bid 1,499\.50:/);
+    const at = document.activeElement as HTMLElement;
+    // False: the browser makes no click of it.
+    expect(fireEvent.keyDown(at, { key: 'Enter' })).toBe(true);
+    expect(fireEvent.keyDown(at, { key: 'Enter', repeat: true })).toBe(false);
+  });
+
+  it('picks nothing with Space if its level went before it was let go', () => {
+    const b = book();
+    show(b);
+    focus(/^bid 1,499\.50:/);
+    const press = () => fireEvent.keyDown(document.activeElement as HTMLElement, { key: ' ' });
+    const letGo = () => fireEvent.keyUp(document.activeElement as HTMLElement, { key: ' ' });
+    press();
+    expect(letGo()).toBe(true);
+    press();
+    b.delta('bid', 2999, 0);
+    expect(focused()).toBe('bid 2998');
+    expect(letGo()).toBe(false);
+    // The next press is its own.
+    press();
+    expect(letGo()).toBe(true);
   });
 });
 
@@ -737,6 +847,7 @@ describe('the fitted ladder', () => {
     const rows = scroller('bids').firstElementChild as HTMLElement;
     expect(rows.style.paddingTop).toBe(`${String(20 * (DEEP - drawn('bids').length))}px`);
     expect(rows.style.paddingBottom).toBe('0px');
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Best bid' }));
     fireEvent.click(screen.getByRole('button', { name: 'Best bid' }));
     expect(scroller('bids').scrollTop).toBe(0);
     expect(drawn('bids')[0]).toBe('2999');

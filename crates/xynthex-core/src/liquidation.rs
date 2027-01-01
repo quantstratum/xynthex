@@ -380,8 +380,10 @@ pub enum LiquidationRecord {
 /// The fewest lots of a spot sale whose proceeds, net of the maximum taker
 /// fee, reach `need` quanta, walking `bids` (price, lots, proceeds per lot
 /// net of fee) from the best; at most `holding` lots. `None` when the
-/// holding is empty or nothing is needed; the whole holding when the
-/// visible bids do not reach the need.
+/// holding is empty or nothing is needed. When the visible bids do not reach
+/// the need, the holding, for what rests unseen, but no more than they show or
+/// than one order of `max_qty` lots takes, whichever is more: the rest is
+/// offered at the next pass (QA P72).
 ///
 /// # Errors
 ///
@@ -389,6 +391,7 @@ pub enum LiquidationRecord {
 pub fn spot_sale_size(
     need: i128,
     holding: u64,
+    max_qty: u64,
     bids: &[(Ticks, u64, i128)],
 ) -> Result<Option<u64>, &'static str> {
     const OVERFLOW: &str = "spot sale size overflow";
@@ -418,7 +421,7 @@ pub fn spot_sale_size(
             return Ok(Some(lots));
         }
     }
-    Ok(Some(holding))
+    Ok(Some(holding.min(lots.max(max_qty))))
 }
 
 #[cfg(test)]
@@ -429,24 +432,38 @@ mod tests {
     fn the_sale_takes_the_fewest_lots_that_cover_the_need() {
         let bids = [(Ticks(100), 5, 10), (Ticks(99), 10, 9)];
         // 5 lots give 50; 3 more at 9 give 77 >= 70.
-        assert_eq!(spot_sale_size(70, 100, &bids), Ok(Some(8)));
-        assert_eq!(spot_sale_size(50, 100, &bids), Ok(Some(5)));
-        assert_eq!(spot_sale_size(1, 100, &bids), Ok(Some(1)));
+        assert_eq!(spot_sale_size(70, 100, 1_000, &bids), Ok(Some(8)));
+        assert_eq!(spot_sale_size(50, 100, 1_000, &bids), Ok(Some(5)));
+        assert_eq!(spot_sale_size(1, 100, 1_000, &bids), Ok(Some(1)));
     }
 
     #[test]
     fn the_sale_is_capped_by_the_holding_and_offers_it_all_when_short() {
         let bids = [(Ticks(100), 5, 10)];
-        assert_eq!(spot_sale_size(1_000, 3, &bids), Ok(Some(3)));
-        assert_eq!(spot_sale_size(1_000, 50, &bids), Ok(Some(50)));
-        assert_eq!(spot_sale_size(1_000, 50, &[]), Ok(Some(50)));
+        assert_eq!(spot_sale_size(1_000, 3, 1_000, &bids), Ok(Some(3)));
+        assert_eq!(spot_sale_size(1_000, 50, 1_000, &bids), Ok(Some(50)));
+        assert_eq!(spot_sale_size(1_000, 50, 1_000, &[]), Ok(Some(50)));
+    }
+
+    /// QA P72: an order over `max_qty` is refused, so a holding over it is
+    /// not asked for whole.
+    #[test]
+    fn a_short_sale_asks_for_no_more_than_an_order_takes_or_the_bids_show() {
+        let bids = [(Ticks(100), 5, 10)];
+        assert_eq!(spot_sale_size(1_000, 50, 20, &bids), Ok(Some(20)));
+        assert_eq!(spot_sale_size(1_000, 50, 20, &[]), Ok(Some(20)));
+        assert_eq!(spot_sale_size(1_000, 20, 20, &bids), Ok(Some(20)));
+        // The bids show more than an order takes: the caller splits it.
+        let deep = [(Ticks(100), 30, 10)];
+        assert_eq!(spot_sale_size(1_000, 50, 20, &deep), Ok(Some(30)));
+        assert_eq!(spot_sale_size(250, 50, 20, &deep), Ok(Some(25)));
     }
 
     #[test]
     fn nothing_is_sold_without_need_or_holding() {
         let bids = [(Ticks(100), 5, 10)];
-        assert_eq!(spot_sale_size(0, 50, &bids), Ok(None));
-        assert_eq!(spot_sale_size(10, 0, &bids), Ok(None));
+        assert_eq!(spot_sale_size(0, 50, 1_000, &bids), Ok(None));
+        assert_eq!(spot_sale_size(10, 0, 1_000, &bids), Ok(None));
     }
 
     /// xynthex#2: cash -5, A losing (upnl -50, mm 50), B winning (upnl

@@ -38,6 +38,11 @@ Three facts of the current code shape the design:
   nothing else.
 - Without the variable, or with an unreadable file and no administrator yet,
   the panel is off and its endpoints answer 404. The service still starts.
+- The audit log names the system `deployment` and `unknown`, so no new
+  administrator gets either name, in any case of its letters. One in the secret
+  leaves the panel off like a file that cannot be read, with the reason in the
+  service's log. An administrator who had the name before keeps it, and signs
+  in and is recovered as any other.
 - Passwords are stored as Argon2id hashes. At most two are computed at once:
   the service has 256 MB. Failed sign ins are limited per address and per
   username, and the answer never tells which of the two fields was wrong.

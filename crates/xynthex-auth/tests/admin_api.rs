@@ -438,6 +438,30 @@ async fn signing_out_ends_the_session() {
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 }
 
+/// The log names the system `unknown` and `deployment`: nobody new gets
+/// either, in any case of its letters, and one made before signs in.
+#[tokio::test]
+async fn a_name_of_the_log_is_reserved_but_for_one_who_has_it() {
+    let site = spawn(true).await;
+    let own = site.ready().await;
+    for name in ["unknown", "deployment", "Unknown", " DEPLOYMENT "] {
+        let add = Some(json!({ "username": name }));
+        let r = site.send(Method::POST, "/administrators", &own, add).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{name}");
+        assert_eq!(body(r).await["error"], "That username is reserved.");
+    }
+    let near = Some(json!({ "username": "unknown-2" }));
+    let r = site.send(Method::POST, "/administrators", &own, near).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let theirs = hash_password("their password", COST).expect("hash");
+    site.db
+        .admin_create("unknown", &theirs, "ops", now_unix_secs())
+        .expect("create")
+        .expect("made");
+    let r = site.sign_in("unknown", "their password").await;
+    assert_eq!(r.status(), StatusCode::OK);
+}
+
 /// A disabled administrator who tries to sign in is in the log by name, and
 /// nothing they or anyone see tells them from a username nobody has.
 #[tokio::test]
