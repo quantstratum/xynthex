@@ -302,10 +302,16 @@ function Panel({
 
   const live = useVenue(onError);
   const run = live.reading?.now.run ?? null;
-  const askStop = useCallback(() => {
-    setMenu(false);
-    setStopping(run);
-  }, [run]);
+  const stopOpener = useRef<HTMLElement | null>(null);
+  const askStop = useCallback(
+    (from: HTMLElement) => {
+      // The open menu goes, with its button in it.
+      stopOpener.current = menu ? menuButton.current : from;
+      setMenu(false);
+      setStopping(run);
+    },
+    [run, menu],
+  );
 
   useEffect(() => {
     let telling = false;
@@ -476,7 +482,9 @@ function Panel({
                 <button
                   type="button"
                   className={`${ui.button} ${ui.dangerOutline} ${ui.small}`}
-                  onClick={askStop}
+                  onClick={(e) => {
+                    askStop(e.currentTarget);
+                  }}
                 >
                   Stop run…
                 </button>
@@ -506,6 +514,7 @@ function Panel({
         <StopDialog
           run={stopping}
           ended={run?.runId !== stopping.runId}
+          openerRef={stopOpener}
           onError={onError}
           onClose={() => {
             setStopping(null);

@@ -3989,7 +3989,7 @@ mod tests {
     /// simulated clock of the one before (soft continuity), but its funding
     /// was armed `H` after its own start, so no run ever funded and the
     /// countdown restarted at every run. The preset funds on the epoch grid
-    /// of `H` (ECON 15.3) and records it (fundamental block version 24
+    /// of `H` (ECON 15.3) and records it (fundamental block version 26
     /// around 22, which funds on the grid as those from 14 on):
     /// over consecutive 20 minute runs continued from their carries, the
     /// next funding instant stays put and the countdown goes down from run

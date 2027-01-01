@@ -65,6 +65,26 @@ fn the_factory_roster_has_a_market_maker_on_the_options() {
     assert_eq!(taus, ["0.005", "0.05", "0.25", "1"]);
 }
 
+/// The admin panel warns when the inventory limits on a future add up to less
+/// than 250,000 lots (`frontend/src/admin/roster.ts`, ADR 0014 section 4.2): the
+/// limit it adds for the maker every future has, and that the factory roster,
+/// whose only maker of several books quotes no future, is well over it.
+#[test]
+fn the_factory_makers_of_a_future_hold_enough() {
+    let base = xynthex_scenarios::rfull::agent_params(SimDuration(1_000_000_000)).linear;
+    assert_eq!(base.limit, 10_000);
+    let actors = serde_json::to_value(factory()).unwrap();
+    let mut lots = base.limit;
+    for a in actors.as_array().unwrap() {
+        let of = &a["actor"];
+        if of["type"] == "maker" && of["book"] == "future" {
+            lots += of["limit"].as_u64().unwrap();
+        }
+        assert!(of["type"] != "desk" || of["linear"].is_null(), "{of}");
+    }
+    assert_eq!(lots, 562_000);
+}
+
 #[test]
 fn the_factory_roster_is_the_live_market() {
     let actors = factory();

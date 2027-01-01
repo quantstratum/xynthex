@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type RefObject } from 'react';
 import { formatSpeed, publishedFromWire } from '../units';
 import ui from '../ui/ui.module.css';
 import { unverifiableWhy } from '../ui/verification';
@@ -30,8 +30,8 @@ export function RunControl({
 }: {
   live: Live;
   onError: (e: unknown) => boolean;
-  /** Asks before it stops the run. */
-  onStop: () => void;
+  /** Asks before it stops the run, with the button the focus goes back to. */
+  onStop: (from: HTMLElement) => void;
 }) {
   return (
     <>
@@ -58,7 +58,8 @@ function Body({
   run: Run;
   at: number;
   onError: (e: unknown) => boolean;
-  onStop: () => void;
+  /** With the button that asked, for the focus to go back to. */
+  onStop: (from: HTMLElement) => void;
 }) {
   // The speed asked for, until the run says it.
   const [asked, setAsked] = useState<{
@@ -138,7 +139,9 @@ function Body({
               type="button"
               className={`${ui.button} ${ui.dangerButton}`}
               disabled={!on}
-              onClick={onStop}
+              onClick={(e) => {
+                onStop(e.currentTarget);
+              }}
             >
               Stop run…
             </button>
@@ -176,6 +179,7 @@ function Body({
 export function StopDialog({
   run,
   ended,
+  openerRef,
   onClose,
   onError,
 }: {
@@ -183,6 +187,7 @@ export function StopDialog({
   run: Run;
   /** That run is no longer the one under way. */
   ended: boolean;
+  openerRef: RefObject<HTMLElement | null>;
   onClose: () => void;
   onError: (e: unknown) => boolean;
 }) {
@@ -201,7 +206,7 @@ export function StopDialog({
     }
   };
   return (
-    <Dialog title={`Stop run ${shortId(run.runId)}?`} onClose={onClose}>
+    <Dialog title={`Stop run ${shortId(run.runId)}?`} openerRef={openerRef} onClose={onClose}>
       <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
         It ends now for everyone connected. Resting orders and triggers are cancelled; balances and
         positions stay. The next run opens by itself.

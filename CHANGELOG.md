@@ -19,8 +19,21 @@ the project uses [Semantic Versioning](https://semver.org/).
 - A run of the live market writes version 26 of the manifest's fundamental block, and a checkpoint with an account below
   zero is schema 4. A build before this one refuses both. A run recorded before replays without the bound.
 
+## [1.2.122] - 2027-01-01
+
+### Added
+
+- The admin panel warns, in Actors and in the form of a market maker, when the inventory limits of the active market
+  makers of a future add up to less than 250,000 lots, in this run or in the next one.
+
 ### Fixed
 
+- After "Best ask" or "Best bid" by keyboard, the order book stays at the best price as better ones come. The focus stays
+  on the button until an arrow, Home, End or Tab takes it on, so a screen reader does not read every change.
+- Closing a dialog of the admin panel gives the focus back to its button in Safari too, where it fell to the page.
+- No new administrator can be called "unknown" or "deployment", the names the audit log gives the system.
+- Enter or Space on a level of the order book picks the price it was pressed on, once, or none if that level went before
+  Space was let go.
 - A liquidation sells the XYZ of an account that holds more than 1,000 of it. It asked for the whole holding in one order
   when the bids did not cover what was missing, the order was over the instrument's maximum and was refused at every
   pass, and the account lost its positions with its XYZ unsold (QA P72).

@@ -5,6 +5,7 @@ import {
   useRef,
   type ComponentProps,
   type ReactNode,
+  type RefObject,
   type SyntheticEvent,
 } from 'react';
 import { loopTab } from '../ui/popover';
@@ -73,26 +74,33 @@ export const onSubmit = (run: () => Promise<void>) => (e: SyntheticEvent) => {
   void run();
 };
 
-/** A dialog over the panel: Escape closes it and focus goes back where it was. */
+/**
+ * A dialog over the panel: Escape closes it and the focus goes back to the
+ * button that opened it, or where it was if that one is gone. WebKit does not
+ * focus a button as it is clicked, so the button has to be told.
+ */
 export function Dialog({
   title,
+  openerRef,
   onClose,
   children,
 }: {
   title: string;
+  openerRef: RefObject<HTMLElement | null>;
   onClose: () => void;
   children: ReactNode;
 }) {
   const id = useId();
   const panel = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const from = document.activeElement;
+    const opener = openerRef.current;
+    const from = opener?.isConnected === true ? opener : document.activeElement;
     const el = panel.current;
     (el?.querySelector<HTMLElement>('[data-first], input') ?? el)?.focus();
     return () => {
       if (from instanceof HTMLElement) from.focus();
     };
-  }, []);
+  }, [openerRef]);
   return (
     <div className={styles.backdrop}>
       <div
