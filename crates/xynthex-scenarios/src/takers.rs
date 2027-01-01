@@ -1148,6 +1148,7 @@ impl TakerHost {
         let feed = |a: AgentId, l: LatencyModel| {
             Feed::new(a.0, [], Conflation::EveryDelta, l, seed)
                 .expect("an every delta feed has no interval")
+                .without_source()
         };
         let signal = profile
             .signal
@@ -1434,6 +1435,7 @@ impl TakerHost {
                     let dated = seat.listed.iter().map(ValidatedSpec::spec);
                     let ids = dated.filter(|s| s.dated.is_some()).map(|s| s.id);
                     let feed = seat.feed.fork(agent.0, ids, p.latency.market_data, seed);
+                    let feed = feed.without_source();
                     self.who.insert(agent, Who::Parity(self.parity.len()));
                     self.parity.push(ParityArb {
                         agent,
@@ -1484,6 +1486,7 @@ impl TakerHost {
         } else {
             let ids = seat.listed.iter().filter(linear).map(|s| s.spec().id);
             let feed = seat.feed.fork(agent.0, ids, r.latency.market_data, seed);
+            let feed = feed.without_source();
             let d = arb.descriptor();
             self.who.insert(agent, Who::Relation(self.relation.len()));
             self.relation.push(RelArb {
