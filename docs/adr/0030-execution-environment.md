@@ -24,7 +24,8 @@ sealed, replay and carry a policy hash as the others do. Its host id is
 ### 2. The market
 
 The episodes run on the live market (`RFullConfig::live_market`), the one the
-`serve` presets `seconds` and `short` run: its makers, its takers, the value
+`serve` presets `seconds` and `short` ran until ADR 0034 added a market maker on
+the options to them and not to the episodes: its makers, its takers, the value
 agents of ADR 0029 and the transient impact of ADR 0017. The rule that
 refused a taker population beside controlled agents is lifted: both were
 already recorded in blocks of their own, so no block version moves and no

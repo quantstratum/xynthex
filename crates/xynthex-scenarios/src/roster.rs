@@ -89,6 +89,10 @@ const NANOS: u64 = 1_000_000_000;
 const FUTURES: u64 = 5;
 /// Series of options listed at a time, about (a test counts them).
 const OPTION_SERIES: u64 = 640;
+/// What the quotes of a desk on the options that follow the mark of their own
+/// series cost: this over the half spread, in millionths of the mark, is the
+/// thousandths of an order a second. See [`options_of_desk`].
+const OWN_MOVES: u64 = 1_300_000_000;
 /// Seconds of a run of the hosted venue.
 const RUN_SECONDS: u64 = 1_200;
 
@@ -482,6 +486,7 @@ fn desk_layout(
             limit: o.limit,
             requote_move: o.requote_move,
             requote_interval: SimDuration(o.requote_ns),
+            own_move: Some(crate::desks::OWN_MOVE),
         }),
         hedge: DeskHedge {
             book: match hedge.book {
@@ -1055,6 +1060,22 @@ fn ladder(levels: u32, books: u64) -> u64 {
     every(u64::from(levels).saturating_mul(2 * books), NANOS)
 }
 
+/// The orders a second of the options of a desk, in thousandths: every series
+/// at its interval, and those whose mark moved by a part of the half spread
+/// ([`crate::desks::OWN_MOVE`]) in between, more the tighter it is. Measured
+/// from above (ADR 0034); never more than every series at every mark.
+fn options_of_desk(requote_ns: u64, half_spread: Decimal) -> u64 {
+    // Whole parts of a million, as the form works it out.
+    let parts = half_spread
+        .checked_mul(Decimal::from(1_000_000))
+        .and_then(|x| u64::try_from(x.floor()).ok())
+        .unwrap_or(0)
+        .max(1);
+    every(2 * OPTION_SERIES, requote_ns)
+        .saturating_add(OWN_MOVES / parts)
+        .min(every(2 * OPTION_SERIES, NANOS))
+}
+
 /// `n` orders of a taker every `gap_ns`, with what each makes the market
 /// makers send ([`MOVED_QUOTES`]).
 fn taken(n: u64, gap_ns: u64) -> u64 {
@@ -1093,7 +1114,7 @@ fn orders_of(kind: &Kind) -> u64 {
                 .map_or(0, |l| ladder(l.levels, books.iter().map(of).sum()));
             let options = options
                 .as_ref()
-                .map_or(0, |o| every(2 * OPTION_SERIES, o.requote_ns));
+                .map_or(0, |o| options_of_desk(o.requote_ns, o.half_spread));
             linear.saturating_add(options)
         }
         Kind::Retail { mean_gap_ns, .. } | Kind::Value { mean_gap_ns, .. } => {
@@ -1217,7 +1238,7 @@ pub fn apply(actors: &[Entry], base: &RFullConfig) -> Result<RFullConfig, Roster
 /// The roster of the build: the population of the live market.
 #[must_use]
 pub fn factory() -> Vec<Entry> {
-    of(&RFullConfig::live_market(0, 60))
+    of(&RFullConfig::hosted_market(0, 60))
 }
 
 /// The population of `cfg` as a roster, named as the board names it.
@@ -1514,8 +1535,8 @@ fn problem_of(r: &RosterRefused, actors: &[Entry], running: &[Entry]) -> Value {
 /// True when the scenario has the population of the live market, the only
 /// one a roster replaces.
 fn is_live(cfg: &RFullConfig) -> bool {
-    let live = RFullConfig::live_market(0, 60);
-    cfg.market == live.market && cfg.takers == live.takers && cfg.desks.is_empty()
+    let live = RFullConfig::hosted_market(0, 60);
+    cfg.market == live.market && cfg.takers == live.takers && cfg.desks == live.desks
 }
 
 /// Starts the run of `cfg` with the stored roster of `runs`, when its
@@ -1611,9 +1632,10 @@ impl RosterStore {
     #[must_use]
     pub fn open(cfg: &RFullConfig, runs: &Path) -> Option<Self> {
         let path = runs.join(ROSTER_FILE);
-        let live = RFullConfig::live_market(0, 60);
+        let live = RFullConfig::hosted_market(0, 60);
         let mut base = cfg.clone();
         base.market = live.market;
+        base.desks = live.desks;
         base = base.with_takers(live.takers?);
         // The population is checked, not the accounts from outside: what they
         // bring from the run before goes with them, or a carried position

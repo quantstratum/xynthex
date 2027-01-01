@@ -2115,7 +2115,7 @@ fn a_roster_kept_in_a_run_starts_the_next_one() {
         cfg.scenario = RFullConfig {
             external: cfg.scenario.external.clone(),
             external_feeds: cfg.scenario.external_feeds.clone(),
-            ..RFullConfig::live_market(7, 1)
+            ..RFullConfig::hosted_market(7, 1)
         };
         cfg.gateway.open_wait = std::time::Duration::from_secs(600);
         cfg.gateway.listeners = vec![(Protocol::Ws, ANY_PORT.parse().unwrap())];
@@ -2218,13 +2218,13 @@ fn a_roster_kept_in_a_run_starts_the_next_one() {
         serde_json::from_str(&body).unwrap()
     });
     let actors = state["actors"].as_array().unwrap();
-    assert_eq!(actors.len(), 104, "one maker and one trader fewer, a desk");
+    assert_eq!(actors.len(), 105, "one maker and one trader fewer, a desk");
     let has = |id: &str| actors.iter().any(|a| a["entry"] == id);
     assert!(has("retail-2") && !has("retail-1") && !has("mm-perp-7"));
     assert!(has("mm-desk-1"));
     assert_eq!(
         served.manifest.fundamental.version,
-        xynthex_scenarios::run_files::RFULL_CONFIG_SCHEMA_MARKET_DESKS
+        xynthex_scenarios::run_files::RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE
     );
     let results = served.manifest.results.as_ref().unwrap();
     let replayed = replay_rfull_dir(&second.run_dir, &fingerprint_input()).unwrap();

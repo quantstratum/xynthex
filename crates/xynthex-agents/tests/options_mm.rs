@@ -352,6 +352,64 @@ fn it_requotes_on_a_move_beyond_the_threshold() {
     assert_eq!(r.mm.requotes(), 2);
 }
 
+/// The maker of a run whose series follow their own marks, at half of the
+/// half spread: 0.025 for a series at 5.
+fn follower() -> Run {
+    let mut r = run();
+    r.mm = r.mm.with_own_move(Some(Decimal::new(5, 1)));
+    r.warm_up();
+    r
+}
+
+/// Following its own mark (QA N240), a series is requoted when that mark
+/// moved by half of the half spread since its last quote, in one step or in
+/// several, and no other series is.
+#[test]
+fn a_series_follows_its_own_mark() {
+    let mut r = follower();
+    assert!(r.present(&CHAIN_1) && r.present(&CHAIN_2));
+    r.at(100_000_000);
+    assert!(r.mark(12, "5.024").is_empty());
+    assert!(r.mark(14, "0.9951").is_empty());
+    let sent = r.mark(12, "5.03");
+    assert_eq!(shapes(&sent), ["replace 6 2x509", "replace 5 2x497"]);
+    r.accept_all(&sent);
+    // From the last quote, and down too.
+    assert!(r.mark(12, "5.01").is_empty());
+    let sent = r.mark(12, "4.99");
+    assert_eq!(shapes(&sent), ["replace 5 2x494", "replace 6 2x504"]);
+}
+
+/// A move of the index that requotes every series reads the marks of its own
+/// step: the first of them does not requote the rest from the marks of the
+/// step before.
+#[test]
+fn a_follower_never_requotes_from_an_older_step() {
+    let mut r = follower();
+    // Past the interval: without following, this requotes every series.
+    r.at(SECOND);
+    assert!(r.mark(10, "12").is_empty());
+    assert_eq!(r.mark(12, "5.2").len(), 2);
+    assert_eq!(r.mark(13, "5.02").len(), 0);
+    let sent = r.fundamental("100");
+    assert_eq!(shapes(&sent), ["replace 8 2x508", "replace 7 2x496"]);
+    assert_eq!(r.mm.requotes(), 2);
+}
+
+/// A side the venue freed is quoted again from the new mark, not from the
+/// last quote's.
+#[test]
+fn a_follower_quotes_a_freed_side_from_the_new_mark() {
+    let mut r = follower();
+    r.send(&OmmEvent::Report(CoreOutput::Done {
+        order: OrderId(5),
+        terminal: Terminal::Cancelled(CancelReason::MassCancel),
+    }));
+    r.at(100_000_000);
+    let sent = r.mark(12, "5.02");
+    assert_eq!(shapes(&sent), ["replace 6 2x508", "new 12 Buy 2x496"]);
+}
+
 /// With no move at all, it requotes at least every `requote_interval`.
 #[test]
 fn it_requotes_at_least_every_interval() {

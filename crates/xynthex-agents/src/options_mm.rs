@@ -34,6 +34,10 @@
 //!   requote sends the side of each series that leads the move, and the
 //!   other side at [`OmmEvent::Follow`], as the linear makers of a book
 //!   with several do ([`MarketMaker::requote_pass`]). Off by default.
+//! - **Own move (ADR 0034).** With [`OptionsMarketMaker::with_own_move`] a
+//!   series is also requoted at its own mark, when that mark moved by a
+//!   fraction of its half spread since its last quote, and a freed side is
+//!   quoted again from the new mark. Off by default.
 //! - **Depth (XM3-16b).** [`OptionsMarketMaker::with_ladder`] rests a
 //!   [`Ladder`] of levels a side; one level by default.
 //! - **Price floor.** A series whose mark is too small to bid one tick is
@@ -194,6 +198,9 @@ pub struct OptionsMarketMaker {
     refresh: bool,
     /// Requote in two passes.
     passes: bool,
+    /// The move of the mark of a series, as a fraction of its half spread,
+    /// that requotes the series alone.
+    own_move: Option<Decimal>,
     /// The series whose other side is still to send, with its price and
     /// whether it is a refresh.
     follow: BTreeMap<InstrumentId, (Decimal, bool)>,
@@ -214,6 +221,7 @@ impl OptionsMarketMaker {
             refused: 0,
             refresh: false,
             passes: false,
+            own_move: None,
             follow: BTreeMap::new(),
             mm: MarketMaker::new([]),
         }
@@ -241,6 +249,18 @@ impl OptionsMarketMaker {
     #[must_use]
     pub const fn with_passes(mut self, passes: bool) -> Self {
         self.passes = passes;
+        self
+    }
+
+    /// The same maker with the quotes of each series following its own mark:
+    /// a series is requoted when its mark moved by `fraction` of its half
+    /// spread since its last quote. A move of the fundamental too small to
+    /// requote every series moves an option many times more, as a fraction,
+    /// and a tight quote is then past the mark (ADR 0034). `None`, as
+    /// without this, requotes by the fundamental and the interval alone.
+    #[must_use]
+    pub const fn with_own_move(mut self, fraction: Option<Decimal>) -> Self {
+        self.own_move = fraction;
         self
     }
 
@@ -439,6 +459,17 @@ impl OptionsMarketMaker {
         };
         series.mark = Some(value);
         let quoted = series.quoted;
+        if let Some(fraction) = self.own_move {
+            // The fundamental of this step comes after its marks: a requote
+            // of every series waits for it, and reads none of an older step.
+            let step = value * self.config.half_spread * fraction;
+            if quoted.is_none_or(|q| (value - q).abs() >= step)
+                || self.mm.sides(instrument) != (true, true)
+            {
+                self.quote(api, instrument, value, false);
+            }
+            return;
+        }
         if self.due(api.now()) {
             self.requote_all(api);
             return;
@@ -478,7 +509,8 @@ impl Agent<OmmEvent> for OptionsMarketMaker {
             OmmEvent::Expired(instrument) => self.on_expired(*instrument),
             OmmEvent::Fundamental(value) => {
                 self.fundamental = Some(*value);
-                if self.last_requote.is_some() && self.due(api.now()) {
+                let quoting = self.last_requote.is_some() || self.own_move.is_some();
+                if quoting && self.due(api.now()) {
                     self.requote_all(api);
                 }
             }

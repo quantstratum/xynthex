@@ -94,7 +94,7 @@ function service() {
 type User = ReturnType<typeof userEvent.setup>;
 
 const open = async (user: User, name: string) => {
-  await screen.findByRole('button', { name: 'Add actor' });
+  await loaded();
   await user.click(screen.getByRole('button', { name }));
 };
 const levels = () => screen.getByLabelText<HTMLInputElement>(/^Levels a side/);
@@ -109,8 +109,11 @@ const signInAs = async (user: User, name: string) => {
   await user.type(screen.getByLabelText('Username'), name);
   await user.type(screen.getByLabelText('Password'), 'a long password');
   await user.click(screen.getByRole('button', { name: /^Sign in/ }));
-  await screen.findByRole('button', { name: 'Add actor' });
+  await loaded();
 };
+/** The list of actors, whose page loads apart: its first load can take longer
+    than a query waits on a busy host. */
+const loaded = () => screen.findByRole('button', { name: 'Add actor' }, { timeout: 10_000 });
 /** Whether the browser asks before it leaves the page. */
 const asks = () => {
   const e = new Event('beforeunload', { cancelable: true });
@@ -258,7 +261,7 @@ it('follows who signs in, in another tab', async () => {
     document.dispatchEvent(new Event('visibilitychange'));
   });
   await screen.findByText('night');
-  await screen.findByRole('button', { name: 'Add actor' });
+  await loaded();
   expect(screen.queryByText('Unsaved changes')).toBeNull();
   expect(screen.queryByLabelText(/^Levels a side/)).toBeNull();
 });

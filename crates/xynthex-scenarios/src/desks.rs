@@ -43,6 +43,12 @@ const MAX_OPTION_REACH: Decimal = Decimal::from_parts(5, 0, 0, false, 1);
 /// The options' requote interval: the marks come once a second, so a
 /// shorter one would requote the same prices.
 const REQUOTE: core::ops::RangeInclusive<u64> = 1_000_000_000..=60_000_000_000;
+/// See [`DeskOptions::own_move`]. An option moves by many times the fraction
+/// its underlying does, so a move of the index says too late when a tight
+/// quote is past the mark (QA N240). At one half the mark stays inside the
+/// quotes, with the other half left for what they lean. A constant, not a
+/// setting: a higher one saves few orders and a lower one costs many.
+pub const OWN_MOVE: Decimal = Decimal::from_parts(5, 0, 0, false, 1);
 /// The least time between two hedges.
 const GAP: core::ops::RangeInclusive<u64> = 1_000_000_000..=3_600_000_000_000;
 /// The decimals of a delta as the desks read it. The volatility it is
@@ -144,6 +150,10 @@ pub struct DeskOptions {
     pub requote_move: Decimal,
     /// The longest time between two requotes.
     pub requote_interval: SimDuration,
+    /// The move of the mark of a series, as a fraction of its half spread,
+    /// that requotes the series alone: [`OWN_MOVE`] in every new run. `None`
+    /// only in a run recorded before it (version 21).
+    pub own_move: Option<Decimal>,
 }
 
 impl DeskOptions {
@@ -187,6 +197,36 @@ pub struct DeskLayout {
 }
 
 impl DeskLayout {
+    /// The one of the hosted venue: on the options alone, five times tighter
+    /// than the maker every run has, hedged in the nearest future (measured
+    /// in ADR 0034).
+    pub const LIVE_OPTIONS: Self = Self {
+        books: DeskBooks {
+            spot: false,
+            perpetual: false,
+            future: false,
+            option: true,
+        },
+        linear: None,
+        options: Some(DeskOptions {
+            size: Lots(5),
+            half_spread: Decimal::from_parts(4, 0, 0, false, 3),
+            // As the half spread: at the limit of a series its mark is at the
+            // edge of the quotes and not past it.
+            skew: Decimal::from_parts(4, 0, 0, false, 3),
+            limit: 25,
+            requote_move: Decimal::from_parts(5, 0, 0, false, 4),
+            requote_interval: SimDuration(5_000_000_000),
+            own_move: Some(OWN_MOVE),
+        }),
+        hedge: DeskHedge {
+            book: Some(HedgeBook::Future),
+            band: Decimal::TWO,
+            limit: Decimal::from_parts(50, 0, 0, false, 0),
+            gap: SimDuration(1_000_000_000),
+        },
+    };
+
     /// Checks its own rules.
     ///
     /// # Errors
@@ -245,6 +285,13 @@ impl DeskLayout {
                 return no(
                     "the options: the half spread and the skew together, and the requote move, \
                      at most 50%",
+                );
+            }
+            if o.own_move
+                .is_some_and(|m| m <= Decimal::ZERO || m > Decimal::ONE)
+            {
+                return no(
+                    "the options: the move of a series, above 0 and at most its half spread",
                 );
             }
             if !REQUOTE.contains(&o.requote_interval.0)
@@ -358,9 +405,11 @@ impl DeskLayout {
                 )
             })
             .collect();
-        let options = self
-            .options
-            .map(|o| OptionsMarketMaker::new(o.config()).with_passes(passes));
+        let options = self.options.map(|o| {
+            OptionsMarketMaker::new(o.config())
+                .with_passes(passes)
+                .with_own_move(o.own_move)
+        });
         let h = &self.hedge;
         DeskMarketMaker::new(
             linear,
@@ -404,7 +453,7 @@ pub(crate) fn valid(cfg: &RFullConfig) -> bool {
     if cfg.desks.is_empty() {
         return true;
     }
-    // They are recorded after the value agents (version 21) and follow the
+    // They are recorded after the value agents (version 22) and follow the
     // grid beside a population.
     let (Some(market), Some(_), Some(_)) = (&cfg.market, &cfg.takers, cfg.impact_level_cap) else {
         return false;

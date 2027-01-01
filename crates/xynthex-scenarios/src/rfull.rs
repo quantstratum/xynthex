@@ -1648,9 +1648,9 @@ impl RFullConfig {
         self
     }
 
-    /// The live market over `seconds` of simulated time: the `serve`
-    /// presets `seconds` and `short`, and the market of the execution
-    /// environment (ADR 0030). Its makers are [`MarketProfile::LAYERED`], its
+    /// The live market over `seconds` of simulated time: the market of the
+    /// execution environment (ADR 0030), and what the `serve` presets add
+    /// to ([`RFullConfig::hosted_market`]). Its makers are [`MarketProfile::LAYERED`], its
     /// takers [`crate::takers::TakerProfile::live`] with the value agents
     /// (ADR 0029), its funding follows the epoch grid, it holds its expiries
     /// (ADR 0025), liquidation and the insurance fund are on (ADR 0014), and
@@ -1665,6 +1665,16 @@ impl RFullConfig {
             .with_live_liquidation()
             .with_live_impact()
             .with_value_agents()
+    }
+
+    /// The market of the `serve` presets `seconds` and `short`, and the
+    /// roster of the build (ADR 0034): [`RFullConfig::live_market`] with a
+    /// market maker on the options that hedges
+    /// ([`crate::desks::DeskLayout::LIVE_OPTIONS`]). The execution
+    /// environment keeps the market it was trained on.
+    #[must_use]
+    pub fn hosted_market(seed: u64, seconds: u64) -> Self {
+        Self::live_market(seed, seconds).with_desks(vec![crate::desks::DeskLayout::LIVE_OPTIONS])
     }
 
     /// A shortened R-FULL over `seconds` of simulated time, no warm-up.

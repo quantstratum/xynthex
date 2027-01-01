@@ -2589,12 +2589,13 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
         // next run (`RFullConfig::first_funding`). ADR 0025: the run holds
         // the expiries in its span and settles them, lists the next ones
         // and its agents follow the grid (`RFullConfig::rolls_in_run`).
-        // feat/takers: the live taker population (`TakerProfile::live`).
+        // feat/takers: the live taker population (`TakerProfile::live`),
+        // with the options desk of ADR 0034.
         // feat/liquidation-impact: liquidation and the insurance fund on
         // (ADR 0014), and taker flow moves the index (ADR 0017, a transient
         // linear impact). ADR 0029: value agents trade on that impact.
-        "seconds" => RFullConfig::live_market(seed, length()?),
-        "short" => RFullConfig::live_market(
+        "seconds" => RFullConfig::hosted_market(seed, length()?),
+        "short" => RFullConfig::hosted_market(
             seed,
             length()?.checked_mul(60).ok_or(bad("scenario.length"))?,
         ),
@@ -2660,8 +2661,10 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
                 .ok_or(bad("scenario.bots.takers"))?;
             scenario.noise_traders = takers;
             // A count of the operator's: B4's identical noise traders, in
-            // place of a preset's taker population.
+            // place of a preset's taker population. Its market maker on the
+            // options goes too: it runs only beside that population.
             scenario.takers = None;
+            scenario.desks = Vec::new();
             // The transient impact is recorded beside the desks' terms of
             // the population (version 18): without it the fundamental stays
             // exogenous.
@@ -3939,6 +3942,7 @@ mod tests {
         assert_eq!(bots.feedback, Feedback::Exogenous);
         assert_eq!(bots.impact_half_life, None);
         assert_eq!(bots.impact_level_cap, None);
+        assert!(bots.desks.is_empty());
         bots.validate_serve().expect("bots");
         // The replay presets keep their recorded risk.
         for preset in ["b4", "rm3"] {
@@ -3991,7 +3995,7 @@ mod tests {
             .expect("manifest")
             .fundamental
             .version,
-            crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_VALUE,
+            crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE,
             "recorded, so a replay rebuilds the grid, the makers, the takers, their activity, the desks' terms and the transient impact"
         );
         // The first run, at the preset's 09:00 UTC: the next grid instant

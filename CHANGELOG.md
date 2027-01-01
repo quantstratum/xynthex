@@ -8,6 +8,28 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.115] - 2027-01-01
+
+### Added
+
+- The actors of the build have a second market maker on the options, `mm-options-2`, hedged in the nearest future: the
+  spread of an option goes from 4.0 % of its mark to 0.8 % (median of a run). The arbitrageurs of put call parity still
+  find nothing to trade: with the mark inside every quote there is no gain in it. A deployment with saved actors keeps
+  them until "Factory settings", and that dialog lists what would change.
+
+### Changed
+
+- A market maker of several books requotes a series of options when its own mark moved by half of its half spread, not
+  only when the index moved or its time passed, so the mark stays inside its quotes (N240). A run with one writes version
+  22 of the manifest; one of version 21 replays as it ran.
+- The estimate of the orders a second counts those requotes: 4,187 for the actors of the build, of 7,300.
+- Admin panel: a new market maker on the options starts with a skew no larger than its half spread; the hint of "Skew at
+  the limits" is shorter, and "Requote move" has one.
+
+### Fixed
+
+- Admin panel: the name of "Keep it" for assistive tools starts with its text (N241).
+
 ## [1.2.114] - 2027-01-01
 
 ### Added

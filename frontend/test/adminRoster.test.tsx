@@ -9,6 +9,7 @@ import { Actors } from '../src/admin/Actors';
 import {
   conflictsOf,
   FIELDS,
+  differences,
   freeNames,
   linesOf,
   newDesk,
@@ -293,6 +294,21 @@ describe('the fields', () => {
     expect(freeNames(roster(), desk, 1)).toEqual(['mm-desk-1']);
   });
 
+  it('are compared with those of the build, by name', () => {
+    const options = entry('mm-options-2', newDesk(['option']));
+    const mine = ['a', 'b', 'c', 'd'].map((id) => entry(id, retail));
+    const rows = differences(
+      [entry('mm-spot-2', maker('spot', '0.0009')), entry('retail-1', retail, false), ...mine],
+      [...factory, options],
+    );
+    expect(rows).toEqual([
+      ['Added', 'mm-fut-2, mm-options-2'],
+      ['Removed', 'a, b, c, 1 more'],
+      ['Changed', 'mm-spot-2, retail-1'],
+    ]);
+    expect(differences(factory, factory)).toEqual([]);
+  });
+
   it('count the orders of all the actors as the service does (P55)', () => {
     // The numbers of crates/xynthex-scenarios/tests/roster.rs.
     const of = (c: Config) => ordersASecond(roster(), [entry('a', c)]) - 1420;
@@ -304,6 +320,9 @@ describe('the fields', () => {
     expect(of(parity)).toBe(25);
     const desk = withValue(newDesk(['spot', 'perpetual', 'future', 'option']), 'linear.levels', 20);
     expect(of(withValue(desk, 'options.requoteNs', 1_000_000_000))).toBe(280 + 1280);
+    expect(of(desk)).toBe(280 + 256 + 87);
+    expect(of(withValue(desk, 'options.halfSpread', '0.001'))).toBe(280 + 1280);
+    expect(of(withValue(newDesk(['option']), 'options.halfSpread', '0.004'))).toBe(256 + 325);
     expect(ordersASecond(roster(), [entry('a', desk, false)])).toBe(1420);
   });
 
@@ -434,10 +453,10 @@ describe('the page', () => {
     const it = page(roster(factory.slice(1)));
     await screen.findByRole('button', { name: 'Add actor' });
     expect(row('mm-spot-2').getByText('Removed next run')).toBeDefined();
-    await userEvent.click(screen.getByRole('button', { name: 'Keep mm-spot-2' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Keep it: mm-spot-2' }));
     await screen.findByText('mm-spot-2 stays.');
     expect(it.sent[0]?.actors?.map((e) => e.id)).toEqual(['mm-fut-2', 'retail-1', 'mm-spot-2']);
-    expect(screen.queryByRole('button', { name: 'Keep mm-spot-2' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Keep it: mm-spot-2' })).toBeNull();
   });
 
   it('asks before it removes, and says why it was not saved', async () => {
@@ -694,7 +713,7 @@ describe('the page', () => {
           .getAttribute('aria-describedby')
           ?.split(' ')[1] ?? '',
       )?.textContent,
-    ).toMatch(/lowers both quotes when it is long and raises them when it is short/);
+    ).toMatch(/^Lowers both quotes when long, raises them when short/);
   });
 
   it('forgets how many when the type has one at a time, and keeps a typed name', async () => {
