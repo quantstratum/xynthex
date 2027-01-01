@@ -638,7 +638,7 @@ fn closing_stays_within_the_limit_of_orders() {
     all.push("mm-options-2");
     // For a while, others trade so much that the limit, not the books, is
     // what holds the closing back.
-    let busy: Vec<String> = (1..=30).map(|n| format!("busy-{n}")).collect();
+    let busy: Vec<String> = (1..=40).map(|n| format!("busy-{n}")).collect();
     let busy: Vec<&str> = busy.iter().map(String::as_str).collect();
     let tight = RefCell::new(0);
     let script: Script<'_> = vec![
