@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.121] - 2027-01-01
+
 ### Changed
 
 - A run of the live market writes version 24 of the manifest's fundamental block (inside version 23 when it has reserve
