@@ -2,15 +2,17 @@
 //! roster read from a file, as fast as possible, and prints one JSON line.
 //!
 //! `cargo run --release -p xynthex-scenarios --example actors_probe --
-//! [--seed S] [--seconds L] [--before] [--roster FILE] [--marks-outside]`;
+//! [--seed S] [--seconds L] [--before] [--roster FILE] [--marks-outside]
+//! [--futures-average SECONDS]`;
 //! `--before` is the market of the build before ADR 0035, and
 //! `--marks-outside` lets the makers of several books leave the mark of a
-//! series outside their quotes, as before QA N251.
+//! series outside their quotes, as before QA N251. `--futures-average` is the half
+//! life of the basis average in the mark of a future.
 //!
 //! For each account with a fill: its orders, its fills as maker and as taker,
 //! its lots and its result at the last mark, fees included. For each linear
-//! book: the quoted spread, how often the mark is outside the quotes, the
-//! notional of each minute and the trades between market makers. Funding is not
+//! book: the quoted spread, how often, how far, how long and on which side the
+//! mark is outside the quotes, the notional of each minute and the trades between market makers. Funding is not
 //! in the results.
 
 use std::collections::{BTreeMap, HashMap};
@@ -25,7 +27,7 @@ use xynthex_scenarios::desks::DeskLayout;
 use xynthex_scenarios::rfull::{HostOptions, PERP, RFullConfig, run_with_hub};
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::roster::{Entry, apply, of, orders_a_second};
-use xynthex_types::{Decimal, InstrumentKind, SimTime};
+use xynthex_types::{Decimal, InstrumentKind, SimDuration, SimTime};
 
 const SEC: u64 = 1_000_000_000;
 
@@ -55,12 +57,73 @@ struct Account {
     net: BTreeMap<u32, i64>,
 }
 
+/// The times the mark of a book was outside its best bid and ask, read ten
+/// times a second.
+#[derive(Default)]
+struct Outside {
+    readings: u64,
+    /// From the mark to the nearest best price, in basis points and in ticks.
+    far: Vec<f64>,
+    far_ticks: Vec<f64>,
+    /// The seconds of each run of readings outside on the same side.
+    lasts: [Vec<f64>; 2],
+    /// The side the mark is on now, 0 under the bid and 1 over the ask, and
+    /// the readings it has been there.
+    now: Option<(usize, u64)>,
+}
+
+impl Outside {
+    fn read(&mut self, bid: f64, ask: f64, mark: f64, tick: f64) {
+        self.readings += 1;
+        let side = if bid > mark {
+            Some((0, bid - mark))
+        } else if ask < mark {
+            Some((1, mark - ask))
+        } else {
+            None
+        };
+        if let Some((_, far)) = side {
+            self.far.push(far / mark * 1e4);
+            self.far_ticks.push(far / tick);
+        }
+        match (self.now, side) {
+            (Some((was, n)), Some((is, _))) if was == is => self.now = Some((was, n + 1)),
+            (_, next) => {
+                self.end();
+                self.now = next.map(|(s, _)| (s, 1));
+            }
+        }
+    }
+
+    fn end(&mut self) {
+        if let Some((side, n)) = self.now.take() {
+            self.lasts[side].push(n as f64 / 10.0);
+        }
+    }
+
+    fn summary(&mut self) -> Value {
+        self.end();
+        let [under, over] = &self.lasts;
+        let (seconds_under, seconds_over) = (under.iter().sum::<f64>(), over.iter().sum::<f64>());
+        let (n_under, n_over) = (under.len(), over.len());
+        let mut all: Vec<f64> = self.lasts.concat();
+        let three = |v: &mut [f64]| json!([at(v, 500), at(v, 900), at(v, 1_000)]);
+        json!({
+            "share": self.far.len() as f64 / self.readings.max(1) as f64 * 100.0,
+            "bp": three(&mut self.far), "ticks": three(&mut self.far_ticks),
+            "lasts": three(&mut all), "timesUnder": n_under, "timesOver": n_over,
+            "secondsUnder": seconds_under, "secondsOver": seconds_over,
+        })
+    }
+}
+
 #[derive(Default)]
 struct Book {
     levels: [BTreeMap<u128, u64>; 2],
     spreads: Vec<f64>,
     samples: u64,
     outside: u64,
+    mark_outside: Outside,
     /// How far the middle is from the mark, in basis points.
     away: Vec<f64>,
     /// How far the mark is from the index with its carry, in basis points.
@@ -77,6 +140,7 @@ struct Seen {
     start: u64,
     next: u64,
     next_options: u64,
+    next_outside: u64,
     listed: BTreeMap<u32, Listed>,
     marks: HashMap<u32, f64>,
     accounts: BTreeMap<u32, Account>,
@@ -134,6 +198,23 @@ impl Seen {
             }
         } else {
             self.open.insert(trade, x.account.0);
+        }
+    }
+
+    fn outside(&mut self) {
+        for (id, b) in &mut self.books {
+            let (Some(l), Some(mark)) = (self.listed.get(id), self.marks.get(id)) else {
+                continue;
+            };
+            if l.kind == "option" {
+                continue;
+            }
+            let bid = b.levels[0].keys().next_back();
+            let ask = b.levels[1].keys().next();
+            if let (Some(x), Some(y)) = (bid, ask) {
+                let price = |p: &u128| *p as f64 * l.tick;
+                b.mark_outside.read(price(x), price(y), *mark, l.tick);
+            }
         }
     }
 
@@ -195,6 +276,7 @@ impl HubSink<Out> for Seen {
             self.next = t.0 + 5 * SEC + SEC / 2;
             // Never on the step of the marks, whose requotes are on their way.
             self.next_options = self.next + SEC / 20;
+            self.next_outside = self.next_options;
         }
         let at = t.0 - self.start;
         *self.inputs.entry(at / SEC).or_default() += 1;
@@ -203,6 +285,10 @@ impl HubSink<Out> for Seen {
         while t.0 > self.next {
             self.sample(self.next, false);
             self.next += SEC * 97 / 100;
+        }
+        while t.0 > self.next_outside {
+            self.outside();
+            self.next_outside += SEC / 10;
         }
         while t.0 > self.next_options {
             self.sample(self.next_options, true);
@@ -318,6 +404,9 @@ fn main() {
             o.mark_inside = false;
         }
     }
+    if let Some(h) = arg("--futures-average").and_then(|v| v.parse::<u64>().ok()) {
+        cfg.futures_half_life = Some(SimDuration(h * SEC));
+    }
     let wall = std::time::Instant::now();
     let mut seen = Seen::default();
     let run = run_with_hub(&cfg, &mut Afap, false, HostOptions::CHECKED, &mut seen);
@@ -355,6 +444,7 @@ fn main() {
         let mut basis: Vec<f64> = b.basis.iter().map(|x| x.abs()).collect();
         books.push(json!({"basis50": at(&mut basis, 500), "basis90": at(&mut basis, 900), "basis99": at(&mut basis, 990), "id": id, "kind": l.kind, "expiry": l.expiry,
             "spread": at(&mut b.spreads, 500), "spread90": at(&mut b.spreads, 900),
+            "markOutside": b.mark_outside.summary(),
             "outside": b.outside as f64 / b.samples.max(1) as f64 * 100.0,
             "away50": at(&mut size, 500), "away90": at(&mut size, 900), "away99": at(&mut size, 990),
             "minute": mean, "minuteCv": sd / mean, "trades": b.trades, "lots": b.lots,

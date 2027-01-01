@@ -102,6 +102,10 @@ fn a_roster_stored_before_the_fair_price_keeps_its_actors() {
     run.validate_serve().unwrap();
     assert_eq!(run.market, before.market);
     assert_eq!(run.desks, before.desks);
+    // No maker of a future knows the fair price: their marks keep the average
+    // of every run.
+    assert_eq!(run.futures_half_life, None);
+    assert!(live().futures_half_life.is_some());
     let (now, then) = (run.takers.clone().unwrap(), before.takers.unwrap());
     assert_eq!((&now.noise, &now.signal), (&then.noise, &then.signal));
     assert_eq!((&now.limit, &now.value), (&then.limit, &then.value));

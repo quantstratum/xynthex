@@ -639,6 +639,8 @@ struct FutureState {
 pub struct ReferenceEngine {
     params: ReferenceParams,
     alpha: Decimal,
+    /// The weight of a sample in the basis average of a future.
+    alpha_futures: Decimal,
     index: Decimal,
     stale_count: u64,
     fixings: BTreeMap<SimTime, Fixings>,
@@ -725,7 +727,7 @@ impl ReferenceEngine {
     /// Appends the class A state (`docs/design/checkpoint.md`): the index and its stale count, the fixings, the listed
     /// instruments with their basis state, the future marks, the strike
     /// volatilities, and the records of the last mark event. The
-    /// parameters, `alpha` and `alpha_v` are configuration.
+    /// parameters, `alpha`, `alpha_futures` and `alpha_v` are configuration.
     pub(crate) fn put_state(&self, out: &mut Vec<u8>) -> crate::checkpoint::codec::R<()> {
         use crate::checkpoint::codec::Ck;
         // Every field, named: a new one breaks the build here until it is
@@ -733,6 +735,7 @@ impl ReferenceEngine {
         let Self {
             params: _,
             alpha: _,
+            alpha_futures: _,
             index,
             stale_count,
             fixings,
@@ -840,13 +843,15 @@ impl ReferenceEngine {
                 ema_alpha(params.option_mark_interval, b.half_life)?
             }
         };
+        let alpha = ema_alpha(params.mark_interval, params.half_life)?;
         Ok(Self {
             params,
             alpha_v,
             strike_vols: BTreeMap::new(),
             book_sigmas: BTreeMap::new(),
             vol_events: Vec::new(),
-            alpha: ema_alpha(params.mark_interval, params.half_life)?,
+            alpha,
+            alpha_futures: alpha,
             index: round(params.initial_index, params.decimals.index),
             stale_count: 0,
             forwards: Vec::new(),
@@ -858,6 +863,21 @@ impl ReferenceEngine {
             options: BTreeMap::new(),
             carried: BTreeMap::new(),
         })
+    }
+
+    /// The same engine with a basis average of the futures of half life `h`;
+    /// the perpetual keeps [`ReferenceParams::half_life`], which is also that
+    /// of the futures without this. Configuration, set before any input.
+    ///
+    /// # Errors
+    ///
+    /// [`ReferenceError::InvalidParam`] for a half life of zero.
+    pub fn with_futures_half_life(mut self, h: SimDuration) -> Result<Self> {
+        if h.0 == 0 {
+            return Err(ReferenceError::InvalidParam("futures half life"));
+        }
+        self.alpha_futures = ema_alpha(self.params.mark_interval, h)?;
+        Ok(self)
     }
 
     /// The samples earlier runs fixed in the windows of expiries the run
@@ -1567,7 +1587,7 @@ impl ReferenceEngine {
                 )
             })
             .transpose()?;
-        let (alpha, max_basis) = (self.alpha, self.params.fut_max_basis);
+        let (alpha, max_basis) = (self.alpha_futures, self.params.fut_max_basis);
         let state = self.futures.get_mut(&id).ok_or(ReferenceError::Book(id))?;
         state.basis.update(sample, alpha, max_basis, index)?;
         let scaled = checked(

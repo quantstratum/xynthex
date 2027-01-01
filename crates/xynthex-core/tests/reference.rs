@@ -463,6 +463,42 @@ fn the_basis_clamp_holds() {
     assert_eq!(m.value, dec!(101));
 }
 
+/// ADR 0035: the basis average of the futures has a half life of its own, and
+/// the perpetual keeps that of the parameters. Without it both are the same.
+#[test]
+fn the_futures_follow_their_books_with_a_half_life_of_their_own() {
+    let mut v = venue();
+    for id in [FUT, PERP] {
+        v.rest(id, Side::Buy, 10_040, 10);
+        v.rest(id, Side::Sell, 10_060, 10);
+    }
+    let marks = |h: Option<u64>| {
+        let mut p = params(IndexSource::Fundamental);
+        p.half_life = dur(60);
+        let mut e = ReferenceEngine::new(p).unwrap();
+        if let Some(h) = h {
+            e = e.with_futures_half_life(dur(h)).unwrap();
+        }
+        e.list(&spec(FUT, InstrumentKind::Future), sec(0)).unwrap();
+        e.list(&spec(PERP, InstrumentKind::Perpetual), sec(0))
+            .unwrap();
+        let m = e.marks(sec(1), v.ex.router()).unwrap();
+        let of = |id| m.iter().find(|m| m.instrument == id).unwrap().value;
+        (of(FUT), of(PERP))
+    };
+    let (future, perpetual) = marks(None);
+    assert_eq!(future, perpetual);
+    assert_eq!(marks(Some(60)), (future, perpetual));
+    // One half life later the mark is half way to the middle of the book.
+    assert_eq!(marks(Some(1)), (dec!(100.25), perpetual));
+    assert!(perpetual < dec!(100.01));
+    let e = ReferenceEngine::new(params(IndexSource::Fundamental)).unwrap();
+    assert_eq!(
+        e.with_futures_half_life(SimDuration(0)).err(),
+        Some(ReferenceError::InvalidParam("futures half life"))
+    );
+}
+
 #[test]
 fn a_half_life_too_short_for_the_software_exp_is_an_error_at_load() {
     let mut p = params(IndexSource::Fundamental);

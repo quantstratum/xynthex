@@ -2122,13 +2122,14 @@ one before, byte for byte. A run whose taker population has value agents
 (ADR 0029, the live presets) writes version 20
 (`RFULL_CONFIG_SCHEMA_MARKET_VALUE`): version 19's bytes followed by the
 list of agents, refused when empty or beside an unbounded impact
-(`takers.value`). A run in which a maker has a weight of the fair price, or
-a maker of several books requotes a series whose mark left its quotes (ADR
-0035), writes version 24 (`RFULL_CONFIG_SCHEMA_MARKET_FAIR`): the version and the
-bytes of the block of the same run without either, followed by the
-weights of the makers of spot, of each future and of the perpetual, and by whether
-each maker of several books has that rule. One with no weight above zero and no
-such maker, or with another number of them than makers, is refused, and so is the
+(`takers.value`). A run in which a maker has a weight of the fair price, a
+maker of several books requotes a series whose mark left its quotes, or the marks
+of the futures have an average of their own (ADR 0035), writes version 24 (`RFULL_CONFIG_SCHEMA_MARKET_FAIR`): the version and the
+bytes of the block of the same run without any, followed by the
+weights of the makers of spot, of each future and of the perpetual, by whether
+each maker of several books has that rule, and by the half life of the average in ns, if
+it has one (`RFullConfig::futures_half_life`, whole seconds up to an hour, only in a run
+that rolls). One with none of the three, or with another number of them than makers, is refused, and so is the
 rule for a maker without an own move (version 22). The
 reserve accounts of version 23 go around it. The live presets' liquidation and insurance
 fund (ADR 0014 section 4.2) move no version: they are the risk record of

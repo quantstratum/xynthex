@@ -764,7 +764,14 @@ impl Population {
             value: self.value,
             ..takers
         });
-        let new = new.with_desks(self.desks);
+        let mut new = new.with_desks(self.desks);
+        // A mark that follows its book in seconds needs a maker that knows the
+        // fair price: with none the makers quote around a mark that follows
+        // them, and the book drifts (ADR 0035 section 6).
+        let future = &market.linear_makers.future;
+        if future.as_slice().iter().all(|m| m.fair_weight.is_zero()) {
+            new.futures_half_life = None;
+        }
         new.validate_serve()
             .map_err(|field| match field {
                 "takers.noise" => "no retail trader is active: at least one is needed".to_owned(),

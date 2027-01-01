@@ -70,7 +70,7 @@ fundamental's volatility (80 % at 30 days) with a skew and a term
 structure. Their takers are a mixed population (`TakerProfile::active`,
 `crates/xynthex-scenarios/src/takers.rs`) rather than B4's 50 identical
 noise traders: 52 noise traders, each with its own mean gap (0.1 s to
-240 s), order size (1 to 500 lots, most of them small; six send large orders
+300 s), order size (1 to 500 lots, most of them small; six send large orders
 on spot and on one future at a time, up to 20,000 and 8,000 lots, the larger
 the rarer), buy bias (350 to 650 per mille) and
 books (perpetual, spot, futures, options or mixed), about 49 orders a
@@ -176,12 +176,14 @@ or a predicted funding rate, use:
 
 | Parameter | Presets | Default in economics.md |
 |---|---|---|
-| Half life `h` of the basis average (futures and perpetual) | 60 s | 5 min |
+| Half life `h` of the basis average, futures of `seconds` and `short` | 5 s | 5 min |
+| Half life `h` of the basis average, perpetual, and futures elsewhere | 60 s | 5 min |
 | `impact_qty` of the mark's impact prices | 1 lot | 10 lots |
 | `impact_qty` of the premium sample | 1 lot | 10 lots |
 | `mark.max_spread_bps`, the widest valid book | 300 bps | 100 bps |
 
-The clamps are the defaults: 5% of the index on a future, 3% on the
+With saved actors in which no extra market maker of the futures has a weight of the
+fair price, the futures keep 60 s (ADR 0035 section 6). The clamps are the defaults: 5% of the index on a future, 3% on the
 perpetual. The mark is computed every second, and the premium is sampled
 every 60 s (every second in the `rm3` presets).
 
@@ -284,8 +286,8 @@ goes back to the actors of the build; to go back to `XYNTHEX_SPEED`, remove
 The actors together have a limit: about 7,300 orders a second, by the estimate
 of ADR 0034. It protects this deployment: `serve` and its verifier share 4 GB,
 and the volume keeps 20 runs. A run of 20 minutes with the actors of the build
-(2,718 by that estimate) measured 704 and 861 MB of folder and a verifier of 666
-and 800 MB, with two seeds. So 20 kept runs take about 16 GB. The limit is not a
+(2,718 by that estimate) measured 690 and 797 MB of folder and a verifier of 653
+and 745 MB, with two seeds. So 20 kept runs take about 16 GB. The limit is not a
 bound on the folder: with many retail traders of an order every 50 ms, a run
 under it wrote 5.6 and 7.6 GB (ADR 0035), so watch the volume after adding them. A stored roster over the limit is not used: the run has the
 actors of the build and the panel says why. The runs after it have them too, until

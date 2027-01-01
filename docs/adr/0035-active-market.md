@@ -52,7 +52,7 @@ how deep, how far it leans, how much it can hold, and how soon it comes back.
 
 Its first level filled moves a maker by no more than its half spread, which is what
 ADR 0034 asks of the desks (`skew x size <= half spread x limit`). The makers of spot
-traded 2 to 4 % of its lots with each other in the four seeds, and up to 7 % in the twelve
+traded 3 to 6 % of its lots with each other in the four seeds, and up to 7 % in the twelve
 others below.
 
 The far makers show what they showed in an earlier version of this table, in half the
@@ -86,7 +86,7 @@ Six more noise traders. The larger the order, the rarer: a heavy tail.
 | book | mean gap | lots |
 |---|---:|---:|
 | spot | 30 s, 75 s, 240 s | 500 to 3,000, 3,000 to 8,000, 8,000 to 20,000 |
-| one future, drawn at each order | 30 s, 65 s, 150 s | 200 to 800, 800 to 2,500, 2,500 to 8,000 |
+| one future, drawn at each order | 60 s, 130 s, 300 s | 200 to 800, 800 to 2,500, 2,500 to 8,000 |
 
 A large order takes several levels of every maker of one book and of no other.
 The makers that sold it lean up, the other books do not, and that is the
@@ -126,15 +126,35 @@ away, which until now made the other side move at every mark.
 
 The maker of the options every run has (account 21) is not changed.
 
-### 6. What it applies to
+### 6. The mark of a future follows its book in seconds
+
+The mark of a future is the index with its carry plus an average of the distance of the middle
+of its book from it. The average had a half life of 60 s, that of the perpetual. With makers that
+quote around the fair price and lean, the middle moves by several basis points when a large order
+takes one side, and it is back in seconds or in a few minutes; the average answered a minute later, in both
+directions. So the mark was outside the best bid and ask in 3 to 84 % of the readings, and an
+account saw a result, a margin and a liquidation price at a price the book did not have.
+
+`RFullConfig::futures_half_life` is the half life of the futures alone, and the hosted market has
+5 s. The perpetual keeps 60 s, and with it the funding. The mark is still an average: the
+clamp of 5 % of the index, the widest valid book and the quantity of the impact prices do
+not change. The large orders on the futures also come half as often as in the first version of
+this market, which had the gaps of 30, 65 and 150 s.
+
+A fast mark needs makers that know the fair price. Where all of them quote around the mark, a mark
+that follows the book in seconds takes them with it, and the book drifts: with the actors of
+1.2.115 and 5 s, the nearest future went to 73 basis points from the index with its carry. So a roster in
+which no extra maker of the futures has a weight of the fair price keeps the 60 s.
+
+### 7. What it applies to
 
 - `RFullConfig::hosted_market`: the `serve` presets `seconds` and `short`. The
   execution environment (ADR 0030) keeps `live_market`, with `LAYERED`, 1 basis
   point and account 31.
-- **Manifest.** A run with a weight above zero, or with a maker that requotes by the
-  rule of section 5, writes version 24: the version and the bytes of the same run
-  without them, then the weights and, for each maker of several books, whether it has the rule.
-  Without either, every run writes what it wrote. The reserve accounts of version 23 go around it.
+- **Manifest.** A run with a weight above zero, with a maker that requotes by the
+  rule of section 5, or with the half life of section 6, writes version 24: the version and the
+  bytes of the same run without them, then the weights, for each maker of several books whether it
+  has the rule, and the half life. Without any, every run writes what it wrote. The reserve accounts of version 23 go around it.
   An earlier run, of versions 21 and 22 too, replays from its own and keeps its rule.
 - **Stored rosters.** A deployment with one keeps its actors and every parameter
   of them; a maker without `fairWeight` has 0. Four things of the build are not
@@ -155,61 +175,60 @@ Fills of every linear maker, its share of its book now, and its result now:
 
 | maker | fills before | fills now | share now, % | result now |
 |---|---:|---:|---:|---:|
-| spot base | 1075 / 920 / 301 / 752 | 4435 / 2823 / 935 / 1953 | 8 / 7 / 7 / 6 | 105 / 65 / 16 / 59 |
-| spot 1 | 40921 / 25577 / 9629 / 24366 | 25650 / 19322 / 6596 / 15357 | 44 / 45 / 52 / 50 | 19 / 18 / 3 / 10 |
-| spot 2 | 156 / 3 / 445 / 283 | 17000 / 11243 / 3402 / 8861 | 29 / 26 / 27 / 29 | 105 / 90 / 15 / 55 |
-| spot 3 | 0 / 0 / 0 / 0 | 11867 / 9081 / 1753 / 4788 | 20 / 21 / 14 / 15 | 171 / 185 / 36 / 57 |
-| perpetual base | 3606 / 1978 / 695 / 1910 | 410 / 289 / 156 / 303 | 1 / 1 / 1 / 1 | 521 / 529 / 131 / 282 |
-| perpetual 1 | 59914 / 35882 / 12902 / 34523 | 24246 / 16268 / 5162 / 13079 | 46 / 47 / 48 / 47 | 3534 / 2384 / 750 / 1864 |
-| perpetual 2 | 124 / 32 / 33 / 42 | 18183 / 11664 / 3650 / 9405 | 34 / 34 / 34 / 34 | 5214 / 3520 / 1300 / 2528 |
-| perpetual 3 | 38 / 7 / 3 / 6 | 6776 / 4381 / 1237 / 3363 | 13 / 13 / 12 / 12 | 2739 / 2045 / 905 / 1288 |
-| perpetual 4 | 1 / 0 / 0 / 0 | 2320 / 1367 / 277 / 948 | 4 / 4 / 3 / 3 | 1498 / 1083 / 605 / 449 |
-| perpetual 5 | 0 / 0 / 0 / 0 | 717 / 368 / 124 / 318 | 1 / 1 / 1 / 1 | 650 / 729 / 436 / 130 |
-| perpetual 6 | 0 / 0 / 0 / 0 | 396 / 236 / 68 / 144 | 1 / 1 / 1 / 1 | 874 / 1065 / 267 / -152 |
-| future 1 base | 9099 / 5339 / 1831 / 5277 | 2175 / 2774 / 561 / 1351 | 17 / 28 / 24 / 22 | 141 / -142 / -141 / 148 |
-| future 1 1 | 206 / 128 / 67 / 105 | 2618 / 610 / 700 / 1934 | 20 / 6 / 30 / 31 | 20 / 2 / -3 / 13 |
-| future 1 2 | 0 / 0 / 0 / 0 | 6135 / 4903 / 683 / 2132 | 48 / 50 / 30 / 34 | 194 / 42 / -43 / 75 |
-| future 1 3 | 0 / 0 / 0 / 0 | 1928 / 1556 / 359 / 771 | 15 / 16 / 16 / 12 | 209 / 37 / -65 / 76 |
-| future 2 base | 9139 / 5497 / 1796 / 5341 | 1395 / 1460 / 226 / 839 | 12 / 19 / 11 / 14 | 104 / 155 / 42 / 0 |
-| future 2 1 | 121 / 116 / 36 / 78 | 4667 / 2779 / 1094 / 2578 | 41 / 36 / 52 / 43 | 26 / 21 / 9 / 11 |
-| future 2 2 | 1 / 0 / 0 / 0 | 4346 / 2633 / 603 / 1846 | 38 / 34 / 29 / 31 | 107 / 126 / 43 / 7 |
-| future 2 3 | 0 / 0 / 0 / 0 | 1115 / 944 / 183 / 707 | 10 / 12 / 9 / 12 | 115 / 154 / 49 / -8 |
-| future 3 base | 9238 / 5367 / 1867 / 5319 | 1746 / 1739 / 731 / 1019 | 15 / 23 / 31 / 17 | 61 / 314 / -43 / 11 |
-| future 3 1 | 141 / 106 / 51 / 103 | 4765 / 2475 / 311 / 2514 | 41 / 33 / 13 / 41 | 18 / 21 / -10 / 11 |
-| future 3 2 | 0 / 0 / 0 / 0 | 3882 / 2380 / 912 / 1962 | 33 / 31 / 39 / 32 | 11 / 150 / -95 / 24 |
-| future 3 3 | 0 / 0 / 0 / 0 | 1274 / 975 / 394 / 638 | 11 / 13 / 17 / 10 | -24 / 213 / -125 / 31 |
-| future 4 base | 9366 / 5383 / 1903 / 5146 | 2574 / 1775 / 153 / 802 | 21 / 24 / 7 / 14 | -81 / 12 / -31 / -19 |
-| future 4 1 | 180 / 102 / 66 / 88 | 3363 / 1424 / 1155 / 1543 | 28 / 19 / 51 / 26 | 8 / 4 / 4 / 7 |
-| future 4 2 | 0 / 0 / 0 / 0 | 4837 / 3056 / 735 / 3025 | 40 / 41 / 32 / 51 | -18 / 59 / -13 / 23 |
-| future 4 3 | 0 / 0 / 0 / 0 | 1407 / 1119 / 234 / 538 | 12 / 15 / 10 / 9 | -52 / 79 / -26 / 10 |
-| future 5 base | 9266 / 5404 / 1925 / 5351 | 2661 / 1245 / 248 / 1614 | 22 / 17 / 11 / 26 | -40 / -39 / 21 / 82 |
-| future 5 1 | 122 / 120 / 65 / 115 | 2991 / 2871 / 1121 / 1136 | 25 / 39 / 49 / 19 | 16 / 15 / 7 / 10 |
-| future 5 2 | 0 / 0 / 0 / 0 | 4396 / 2346 / 698 / 2414 | 37 / 32 / 31 / 39 | 76 / 38 / 27 / 87 |
-| future 5 3 | 0 / 0 / 0 / 0 | 1866 / 935 / 214 / 969 | 16 / 13 / 9 / 16 | 95 / 26 / 22 / 99 |
+| spot base | 1075 / 920 / 301 / 752 | 3131 / 2618 / 979 / 2306 | 6 / 7 / 8 / 7 | 66 / 47 / 8 / 46 |
+| spot 1 | 40921 / 25577 / 9629 / 24366 | 22340 / 16463 / 6389 / 14577 | 45 / 47 / 51 / 47 | 15 / 12 / 3 / 9 |
+| spot 2 | 156 / 3 / 445 / 283 | 14240 / 9578 / 3094 / 8968 | 29 / 27 / 25 / 29 | 71 / 53 / 12 / 45 |
+| spot 3 | 0 / 0 / 0 / 0 | 9520 / 6348 / 1980 / 5317 | 19 / 18 / 16 / 17 | 122 / 110 / 29 / 26 |
+| perpetual base | 3606 / 1978 / 695 / 1910 | 325 / 320 / 140 / 230 | 1 / 1 / 1 / 1 | 101 / 553 / 32 / 208 |
+| perpetual 1 | 59914 / 35882 / 12902 / 34523 | 20850 / 14798 / 5141 / 13165 | 46 / 47 / 48 / 47 | 3050 / 2140 / 728 / 1882 |
+| perpetual 2 | 124 / 32 / 33 / 42 | 15306 / 10814 / 3736 / 9486 | 34 / 34 / 35 / 34 | 4466 / 3224 / 1217 / 2541 |
+| perpetual 3 | 38 / 7 / 3 / 6 | 5772 / 3990 / 1201 / 3612 | 13 / 13 / 11 / 13 | 2468 / 1871 / 848 / 1360 |
+| perpetual 4 | 1 / 0 / 0 / 0 | 1926 / 1132 / 373 / 1058 | 4 / 4 / 3 / 4 | 1317 / 997 / 585 / 571 |
+| perpetual 5 | 0 / 0 / 0 / 0 | 528 / 320 / 84 / 320 | 1 / 1 / 1 / 1 | 600 / 389 / 456 / 131 |
+| perpetual 6 | 0 / 0 / 0 / 0 | 278 / 154 / 108 / 204 | 1 / 0 / 1 / 1 | 863 / 308 / 368 / -2 |
+| future 1 base | 9099 / 5339 / 1831 / 5277 | 2403 / 2059 / 460 / 1649 | 25 / 30 / 21 / 27 | 21 / 60 / 12 / 0 |
+| future 1 1 | 206 / 128 / 67 / 105 | 2605 / 704 / 871 / 1671 | 27 / 10 / 40 / 27 | 18 / 3 / 5 / 5 |
+| future 1 2 | 0 / 0 / 0 / 0 | 3386 / 3167 / 621 / 2017 | 35 / 45 / 29 / 33 | 103 / 36 / 18 / 2 |
+| future 1 3 | 0 / 0 / 0 / 0 | 1314 / 1040 / 220 / 808 | 14 / 15 / 10 / 13 | 119 / 21 / 18 / -19 |
+| future 2 base | 9139 / 5497 / 1796 / 5341 | 2008 / 1758 / 421 / 1439 | 21 / 25 / 20 / 24 | 17 / -6 / 0 / -7 |
+| future 2 1 | 121 / 116 / 36 / 78 | 3454 / 2170 / 871 / 1976 | 37 / 31 / 42 / 33 | 14 / 9 / 7 / 8 |
+| future 2 2 | 1 / 0 / 0 / 0 | 2989 / 2097 / 575 / 1900 | 32 / 30 / 27 / 31 | 3 / 2 / 28 / 2 |
+| future 2 3 | 0 / 0 / 0 / 0 | 1011 / 922 / 225 / 758 | 11 / 13 / 11 / 12 | -14 / -9 / 32 / -2 |
+| future 3 base | 9238 / 5367 / 1867 / 5319 | 2359 / 1718 / 541 / 1790 | 24 / 26 / 23 / 29 | 11 / 39 / 10 / -47 |
+| future 3 1 | 141 / 106 / 51 / 103 | 2766 / 2068 / 942 / 1769 | 28 / 31 / 40 / 29 | 9 / 4 / -5 / 10 |
+| future 3 2 | 0 / 0 / 0 / 0 | 3437 / 1967 / 675 / 1890 | 35 / 30 / 29 / 31 | -11 / -30 / -81 / 44 |
+| future 3 3 | 0 / 0 / 0 / 0 | 1178 / 914 / 173 / 745 | 12 / 14 / 7 / 12 | -42 / -64 / -105 / 62 |
+| future 4 base | 9366 / 5383 / 1903 / 5146 | 2791 / 2031 / 458 / 1681 | 28 / 30 / 20 / 29 | -92 / -2 / 9 / 11 |
+| future 4 1 | 180 / 102 / 66 / 88 | 2646 / 1249 / 948 / 1315 | 26 / 18 / 42 / 22 | 7 / 5 / 6 / 6 |
+| future 4 2 | 0 / 0 / 0 / 0 | 3230 / 2494 / 629 / 2217 | 32 / 37 / 28 / 38 | -26 / 6 / 18 / 8 |
+| future 4 3 | 0 / 0 / 0 / 0 | 1337 / 1015 / 223 / 665 | 13 / 15 / 10 / 11 | -41 / 16 / 19 / -5 |
+| future 5 base | 9266 / 5404 / 1925 / 5351 | 2634 / 1974 / 468 / 1850 | 27 / 29 / 21 / 30 | 13 / -38 / 2 / 8 |
+| future 5 1 | 122 / 120 / 65 / 115 | 2531 / 1739 / 931 / 1022 | 26 / 25 / 41 / 16 | 20 / 12 / 6 / 7 |
+| future 5 2 | 0 / 0 / 0 / 0 | 3353 / 2226 / 662 / 2555 | 34 / 32 / 29 / 41 | 114 / 65 / 20 / 59 |
+| future 5 3 | 0 / 0 / 0 / 0 | 1316 / 936 / 204 / 841 | 13 / 14 / 9 / 13 | 160 / 68 / 20 / 55 |
 
-The fewest in a run is 68. No maker passes 52 % of its book.
+The fewest in a run is 84. No maker passes 51 % of its book, by this count, or 52 % of the fills that rested.
 
 The arbitrageurs, which had 41 / 12 / 40 / 41 fills and +3.29 / -2.22 / -5.70 /
 -5.09 USDC together, all of `arb-relation-1`:
 
 | actor | fills | result |
 |---|---:|---:|
-| `arb-parity-1` | 1498 / 1504 / 101 / 210 | 2.80 / 3.85 / 0.05 / 0.34 |
-| `arb-parity-2` | 200 / 718 / 10 / 25 | 0.07 / 0.38 / -0.02 / -0.12 |
-| `arb-parity-3` | 487 / 1497 / 26 / 49 | 0.27 / 1.51 / 0.02 / -0.09 |
-| `arb-relation-1` | 646 / 1978 / 164 / 370 | 22.69 / 117.48 / 7.65 / 16.00 |
-| `arb-relation-2` | 3163 / 3392 / 230 / 1015 | 82.72 / 172.17 / -2.84 / 31.30 |
-| `arb-relation-3` | 381 / 888 / 13 / 38 | 13.57 / 64.41 / 0.38 / 0.87 |
-| `arb-relation-4` | 356 / 865 / 90 / 195 | 4.95 / 17.87 / 0.27 / 0.37 |
-| together | | 127.08 / 377.68 / 5.51 / 48.67 |
+| `arb-parity-1` | 3 / 49 / 0 / 38 | 0.01 / 0.01 / 0.00 / 0.05 |
+| `arb-parity-2` | 2 / 3 / 0 / 2 | -0.02 / 0.00 / 0.00 / -0.01 |
+| `arb-parity-3` | 6 / 9 / 0 / 9 | 0.00 / 0.01 / 0.00 / 0.02 |
+| `arb-relation-1` | 613 / 584 / 174 / 343 | 17.94 / 28.02 / 10.03 / 14.76 |
+| `arb-relation-2` | 1242 / 1261 / 15 / 996 | 19.66 / 77.88 / 0.73 / 45.67 |
+| `arb-relation-3` | 51 / 208 / 0 / 22 | -0.35 / 13.96 / 0.00 / 0.50 |
+| `arb-relation-4` | 328 / 293 / 122 / 172 | 5.87 / 8.14 / -0.04 / 1.13 |
+| together | | 43.12 / 128.03 / 10.72 / 62.12 |
 
 The result of an arbitrageur is at the mark when the run ends, with its position open, and that
-is most of it. So the sign of one run is not assured. Twelve more seeds were looked at while the market
-was chosen, 7, 101, 1, 2, 3, 4, 77, 2024, 31, 90, 13 and 99. With this one they gave -1, 16, 316, 35,
-26, 16, 15, 4, 25, 115, 1 and -36 USDC together: positive in ten. The two losses are cash and
-carry: its distance was still open, or opening, when the run ended. The fewest fills of a maker in
-them was 80. All the arbitrageurs traded in all of them but in 77, where the first two of parity
-and the second of cash and carry did not.
+is most of it. So the sign of one run is not assured. Twelve more seeds, which no choice of section 6 looked
+at, 7, 101, 1, 2, 3, 4, 77, 2024, 31, 90, 13 and 99, gave 24, 38, 228, 37, 28, 14, 12, 20, 227, 88, 47 and
+21 USDC together: positive in all. The fewest fills of a maker in them was 97. Not every arbitrageur
+traded in each: the three of parity had none in 7, 101, 2, 77 and 2024, and only two fills between them in
+1 and 4, and the second of cash and carry none in 7 and 77.
 
 The market:
 
@@ -217,32 +236,32 @@ The market:
 |---|---:|---:|
 | median spread, spot, bps | 1.10 | 1.00 |
 | perpetual | 1.10 | 1.09 to 1.10 |
-| futures | 2.06 to 2.11 | 1.20 to 1.50 |
+| futures | 2.06 to 2.11 | 1.29 to 1.40 |
 | option above 5 USDC, % of the mark | 0.81 | 0.81 |
-| volatility of the index, a year, from 1 s, % | 88 / 83 / 82 / 85 | 92 / 86 / 82 / 86 |
-| from 60 s, % | 83 / 78 / 81 / 69 | 95 / 77 / 79 / 67 |
-| range of the index, bps | 107 / 68 / 106 / 60 | 108 / 71 / 104 / 61 |
-| variation of the volume of a minute, perpetual | 0.47 / 0.26 / 0.58 / 0.47 | 0.43 / 0.20 / 0.59 / 0.39 |
-| spot | 0.47 / 0.26 / 0.44 / 0.39 | 0.63 / 0.76 / 1.28 / 0.52 |
-| futures | 0.30 to 0.91 | 0.58 to 1.63 |
-| lots of the nearest future between two makers, % | 17 / 15 / 20 / 20 | 14 / 13 / 18 / 15 |
+| volatility of the index, a year, from 1 s, % | 88 / 83 / 82 / 85 | 89 / 85 / 82 / 86 |
+| from 60 s, % | 83 / 78 / 81 / 69 | 81 / 79 / 78 / 73 |
+| range of the index, bps | 107 / 68 / 106 / 60 | 109 / 71 / 103 / 62 |
+| variation of the volume of a minute, perpetual | 0.47 / 0.26 / 0.58 / 0.47 | 0.42 / 0.24 / 0.57 / 0.36 |
+| spot | 0.47 / 0.26 / 0.44 / 0.39 | 0.66 / 0.64 / 1.19 / 0.46 |
+| futures | 0.30 to 0.91 | 0.48 to 2.17 |
+| lots of the nearest future between two makers, % | 17 / 15 / 20 / 20 | 13 / 13 / 23 / 16 |
 | orders a second, estimate | 4,187 | 2,718 |
-| inputs of the venue a second, mean | 2,079 / 1,930 / 1,794 / 1,920 | 2,334 / 2,164 / 1,831 / 2,044 |
-| in the busiest second | 4,733 / 4,773 / 4,660 / 4,684 | 3,849 / 3,667 / 3,136 / 3,458 |
-| in the busiest 20 ms of a second, median | 1,634 / 1,595 / 1,572 / 1,604 | 1,713 / 1,695 / 1,674 / 1,693 |
-| the same, 99 of 100 seconds below | 3,601 / 3,409 / 3,398 / 3,426 | 2,664 / 2,642 / 2,649 / 2,649 |
+| inputs of the venue a second, mean | 2,079 / 1,930 / 1,794 / 1,920 | 2,200 / 2,049 / 1,807 / 1,987 |
+| in the busiest second | 4,733 / 4,773 / 4,660 / 4,684 | 3,743 / 3,384 / 3,175 / 3,260 |
+| in the busiest 20 ms of a second, median | 1,634 / 1,595 / 1,572 / 1,604 | 1,669 / 1,662 / 1,636 / 1,651 |
+| the same, 99 of 100 seconds below | 3,601 / 3,409 / 3,398 / 3,426 | 2,642 / 2,642 / 2,630 / 2,639 |
 
-The volatility from 60 s has 20 returns a run, so its error is about 16 %: seed 11 is 14 % above, and
-the other three within 5 %. From 1 s the largest difference is 5 %.
+The volatility from 60 s has 20 returns a run, so its error is about 16 %; the largest difference is 5 %.
+From 1 s it is 2 %.
 
 The marks of a step reach everybody at once, so the busiest 20 ms of a second is what the host must
-absorb. The mean load is 2 to 12 % above, and the worst bursts a quarter below.
+absorb. The mean load is 1 to 6 % above, and the worst bursts a quarter below.
 
 The mark of a series outside its best bid and ask, of the series worth a tick or
 more, every 2.1 s and never on the step of the marks, in the expiry with the
-most of it: 0.42 / 0.11 / 0.15 / 0.21 % of the readings before, and 0.29 / 0.15 /
-0.16 / 0.16 % now. Over all the expiries it is 0.07 / 0.02 / 0.03 / 0.03 % before and
-0.04 / 0.02 / 0.02 / 0.02 % now. The rule of section 5 does it, and it costs no load: with the actors of
+most of it: 0.42 / 0.11 / 0.15 / 0.21 % of the readings before, and 0.23 / 0.16 /
+0.15 / 0.18 % now. Over all the expiries it is 0.07 / 0.02 / 0.03 / 0.03 % before and
+0.03 / 0.02 / 0.02 / 0.02 % now. The rule of section 5 does it, and it costs no load: with the actors of
 before, as a stored roster has them, the worst expiry goes from 0.42 / 0.11 / 0.15 / 0.21 % to 0.28 /
 0.13 / 0.14 / 0.17 %, and the inputs a second from 2,079 / 1,930 / 1,794 / 1,920 to 2,052 / 1,931 /
 1,789 / 1,890. With the new makers in an earlier form, without the rule, it was 0.47 / 0.62 / 0.16 / 0.20 %.
@@ -254,13 +273,13 @@ verifier, on the shared Linux host of ADR 0034, whose row of the factory roster 
 | seed | | run, wall | run, peak | replay, peak | replay, wall | folder |
 |---|---|---:|---:|---:|---:|---:|
 | 42 | before | 295 s | 486 MB | 443 MB | 132 s | 671 MB |
-| 42 | now | 328 s | 616 MB | 666 MB | 135 s | 704 MB |
+| 42 | now | 248 s | 609 MB | 653 MB | 110 s | 690 MB |
 | 11 | before | 250 s | 537 MB | 493 MB | 131 s | 774 MB |
-| 11 | now | 328 s | 731 MB | 800 MB | 117 s | 861 MB |
+| 11 | now | 262 s | 684 MB | 745 MB | 112 s | 797 MB |
 
 The estimate of orders falls and the cost rises: the estimate counts levels, and
 there are fewer, but the makers now trade, and a fill is an order more. A run is
-still 3.7 times faster than the clock. The times vary with what else the host does.
+4.6 times faster than the clock. The times vary with what else the host does.
 
 **The limit of orders does not bound the folder.** ADR 0034 measured at most
 1.5 GB at 7,300 orders a second. With 43 more retail traders of an order every 50
@@ -270,15 +289,76 @@ market before it, with 30 of them (7,187), wrote 6.4 and 4.7 GB. The activity of
 market multiplies the rate of every retail trader, by up to six, and the
 estimate does not count it.
 
+## The mark of the futures
+
+Ten readings a second, from 1,200 s of each seed, of the five futures. "Far" is from the mark to the
+nearest best price when it is outside. An episode is a run of readings outside on one side.
+
+| seed | future | first: outside, % | far, bps: median / 90 % / most | episode, s: median / 90 % / most | time under the bid, % | now: outside, % | far, bps | episode, s | time under the bid, % |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 11 | 1 | 45 | 1.0 / 3.6 / 6.1 | 1 / 6 / 278 | 61 | 11 | 0.3 / 1.2 / 2.7 | 1 / 4 / 23 | 64 |
+| 11 | 2 | 49 | 0.6 / 3.1 / 5.8 | 1 / 8 / 125 | 37 | 6 | 0.1 / 0.4 / 0.7 | 1 / 3 / 7 | 48 |
+| 11 | 3 | 45 | 1.2 / 2.3 / 4.4 | 0 / 4 / 262 | 51 | 13 | 0.2 / 1.0 / 3.6 | 1 / 3 / 20 | 34 |
+| 11 | 4 | 84 | 0.8 / 3.4 / 6.3 | 1 / 14 / 268 | 52 | 17 | 0.3 / 2.2 / 4.7 | 1 / 4 / 46 | 46 |
+| 11 | 5 | 73 | 1.2 / 4.0 / 8.1 | 1 / 75 / 372 | 47 | 16 | 0.2 / 1.5 / 4.7 | 1 / 5 / 43 | 50 |
+| 23 | 1 | 74 | 2.0 / 4.2 / 7.9 | 1 / 47 / 314 | 59 | 16 | 0.2 / 1.3 / 4.0 | 1 / 10 / 33 | 74 |
+| 23 | 2 | 57 | 0.8 / 2.4 / 5.3 | 1 / 4 / 172 | 57 | 12 | 0.3 / 1.2 / 4.4 | 1 / 4 / 31 | 48 |
+| 23 | 3 | 66 | 1.1 / 4.1 / 6.5 | 1 / 8 / 282 | 56 | 10 | 0.2 / 0.7 / 2.1 | 1 / 4 / 23 | 39 |
+| 23 | 4 | 73 | 0.6 / 1.6 / 4.7 | 1 / 15 / 350 | 87 | 18 | 0.3 / 1.5 / 4.6 | 1 / 4 / 52 | 47 |
+| 23 | 5 | 79 | 0.7 / 1.4 / 3.6 | 1 / 7 / 314 | 57 | 19 | 0.3 / 1.4 / 4.4 | 1 / 3 / 60 | 51 |
+| 5 | 1 | 41 | 1.0 / 2.1 / 3.5 | 1 / 14 / 424 | 100 | 7 | 0.2 / 0.3 / 0.6 | 1 / 4 / 12 | 71 |
+| 5 | 2 | 3 | 0.1 / 0.4 / 0.5 | 1 / 5 / 18 | 3 | 7 | 0.1 / 0.3 / 0.6 | 1 / 4 / 7 | 68 |
+| 5 | 3 | 67 | 0.6 / 1.3 / 3.1 | 1 / 32 / 292 | 89 | 12 | 0.2 / 1.2 / 3.9 | 1 / 7 / 42 | 67 |
+| 5 | 4 | 8 | 0.2 / 1.0 / 1.4 | 1 / 3 / 31 | 97 | 7 | 0.1 / 0.3 / 0.9 | 1 / 3 / 9 | 61 |
+| 5 | 5 | 3 | 0.2 / 0.6 / 0.7 | 1 / 7 / 14 | 3 | 7 | 0.1 / 0.2 / 0.5 | 1 / 4 / 7 | 67 |
+| 42 | 1 | 65 | 0.6 / 2.1 / 3.7 | 1 / 15 / 237 | 51 | 12 | 0.2 / 0.9 / 3.7 | 1 / 6 / 19 | 45 |
+| 42 | 2 | 31 | 0.3 / 1.0 / 2.4 | 1 / 3 / 175 | 15 | 11 | 0.2 / 0.7 / 2.0 | 1 / 3 / 32 | 27 |
+| 42 | 3 | 40 | 0.9 / 2.9 / 4.8 | 1 / 4 / 210 | 36 | 14 | 0.2 / 2.0 / 4.3 | 1 / 4 / 39 | 42 |
+| 42 | 4 | 50 | 0.3 / 0.7 / 2.2 | 1 / 10 / 97 | 10 | 12 | 0.2 / 0.6 / 2.4 | 1 / 4 / 20 | 33 |
+| 42 | 5 | 71 | 1.1 / 2.8 / 4.1 | 1 / 21 / 394 | 53 | 14 | 0.2 / 1.6 / 3.9 | 1 / 6 / 48 | 47 |
+
+The side is not always the same. In the first version one side had more than two thirds of the time in 8
+of the 20, and which one changed with the future and the seed: it is the side of the last large
+orders. It is so in 4 of the 20 now. Most episodes last about a second, a step of the mark. In the first
+version the time was in the few that lasted minutes, up to seven; the longest is now one minute.
+
+Six variants were measured against the first version. The curve is what the arbitrageurs
+earn against the time outside. "Worst" is the highest of the 20 futures and runs.
+
+| | worst outside, % | median of the 20, % | far, 90 %, worst, bps | arbitrageurs together, USDC | arbitrageurs in 3 of 4 seeds |
+|---|---:|---:|---:|---:|---:|
+| first version | 84 | 53 | 4.2 | 127 / 378 / 6 / 49 | 7 of 7 |
+| large orders on the futures half as large | 67 | 34 | 2.3 | 23 / 26 / 10 / 26 | 4 of 7 |
+| the same, and a weight of 0.5 in the two larger makers | 78 | 40 | 2.8 | 37 / -16 / 7 / 28 | 4 of 7 |
+| average of 10 s | 46 | 21 | 3.3 | 229 / 669 / 10 / 70 | 7 of 7 |
+| average of 3 s | 29 | 24 | 1.9 | 277 / 368 / 13 / 41 | 6 of 7 |
+| average of 5 s, large orders half as large | 21 | 13 | 1.4 | 31 / 115 / 10 / 21 | 4 of 7 |
+| average of 5 s in the futures, large orders half as often: **chosen** | 19 | 12 | 2.2 | 43 / 128 / 11 / 62 | 7 of 7 |
+
+Changes of the actors alone do not reach it: with half the lots the worst is still 67 %, and a smaller weight
+makes it worse, because a maker that follows the mark holds the book where its lean put it, away from the mark.
+The average alone goes from 84 % to 29 %, and below 5 s it follows each small order: in the
+quiet seed 5 the time outside goes up again, from 0 to 19 % with 10 s to 17 to 21 % with 3 s. In the three rows before the last
+one the perpetual had the same average, and its mark left its quotes more often for it: 6 to 7 % of the time
+with 10 s, 14 to 17 % with 5 s and 25 to 30 % with 3 s, against 2 to 4 %. In the last row it keeps its own.
+
+In the twelve other seeds the mark of a future is outside 7 to 30 % of the time: above 20 % in 6 of the 60,
+in four of the seeds. The distance that one in ten of the readings outside passes is above 2 basis points in
+6 of the 60, and 2.6 at most.
+
 ## What it costs
 
 - **The middle of a book is further from its mark.** That is the opportunity,
   and it is not free. The mark of a future was outside its best bid and ask in 0
-  to 11 % of the readings, and is now in 3 to 84 % of them, 30 % or more in most, when a
-  large order has just left its makers with a position; spot goes from 36 to 94
-  % to 78 to 96 %. The mark of the nearest future was at most about 5 basis
+  to 11 % of the readings, and is now in 6 to 19 % of them (above); spot, whose mark is
+  the index, goes from 36 to 94 % to 84 to 89 %. The mark of the nearest future was at most about 5 basis
   points from the index with its carry for 99 % of the time, and is now up to
-  16.3.
+  14.5.
+- **A mark of a future that follows its book in seconds** is easier to move by an account
+  that moves the book. What limits it is the makers that quote around the fair price, and the
+  clamp.
+- **Parity trades little.** The options follow the mark of their future. An arbitrageur of parity earns
+  when the book of the future is away from that mark, which is what section 6 takes away.
 - A run writes more: see the table.
 - The closest maker of each book and the base makers of the perpetual and of
   the futures earn less than they did: the others have their flow.

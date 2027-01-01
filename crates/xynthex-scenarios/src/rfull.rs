@@ -339,6 +339,15 @@ pub struct RFullConfig {
     /// Recorded as fundamental block version
     /// [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP`].
     pub impact_level_cap: Option<Decimal>,
+    /// The half life of the basis average in the mark of a future (ADR 0035):
+    /// how fast the mark follows the middle of its book. The perpetual keeps
+    /// that of every run. Only in a run that
+    /// [rolls in the run](RFullConfig::rolls_in_run) with a market profile, a
+    /// whole number of seconds up to [`MAX_FUTURES_HALF_LIFE`]; `None` is
+    /// that of every run, as every run recorded before. Recorded as
+    /// fundamental block version
+    /// [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_FAIR`].
+    pub futures_half_life: Option<SimDuration>,
     /// The controlled agents of a lockstep run (XM6-22; ADR 0016 sections
     /// 3 and 13; DES-MARL 3): agents [`CONTROLLED_FIRST`] onwards, each on
     /// its own account of the same number, endowed as every agent. `None`
@@ -553,6 +562,15 @@ pub const LIVE_IMPACT: xynthex_driver::fundamental::LinearImpactParams =
 /// The half life of the live impact, in fundamental steps: 600 steps of
 /// 100 ms, one minute.
 pub const LIVE_IMPACT_HALF_LIFE: u32 = 600;
+
+/// The half life of the basis average in the mark of a future of the hosted
+/// market (ADR 0035). Its futures leave their fair price by several basis
+/// points after a large order and come back in seconds: with the minute of the
+/// other runs the mark is outside the best bid and ask most of the time.
+pub const LIVE_FUTURES_HALF_LIFE: SimDuration = SimDuration(5 * SEC.0);
+
+/// The longest [`RFullConfig::futures_half_life`].
+pub const MAX_FUTURES_HALF_LIFE: SimDuration = SimDuration(HOUR.0);
 
 /// The bound of the live impact's level (QA N37): 3 % either way, ten times
 /// the move of a 1,000 lot order, so chained orders cannot carry the index
@@ -1682,6 +1700,7 @@ impl RFullConfig {
             feedback: Feedback::Exogenous,
             impact_half_life: None,
             impact_level_cap: None,
+            futures_half_life: None,
             controlled: None,
             baselines: None,
             market: None,
@@ -1965,12 +1984,14 @@ impl RFullConfig {
     /// on the options that hedges
     /// ([`crate::desks::DeskLayout::LIVE_OPTIONS`], ADR 0034). It has no
     /// fixed parity arbitrageur: its package is ten times what the options
-    /// show, so it never trades. The execution environment keeps the market it
+    /// show, so it never trades. The marks of its futures follow their books
+    /// with a half life of [`LIVE_FUTURES_HALF_LIFE`]. The execution environment keeps the market it
     /// was trained on.
     #[must_use]
     pub fn hosted_market(seed: u64, seconds: u64) -> Self {
         Self {
             arbitrageur: false,
+            futures_half_life: Some(LIVE_FUTURES_HALF_LIFE),
             ..Self::live_market(seed, seconds)
                 .with_market(MarketProfile::ACTIVE)
                 .with_takers(crate::takers::TakerProfile::active())
@@ -2268,6 +2289,15 @@ impl RFullConfig {
                 || xynthex_kernels::fundamental::impact_level_cap(cap).is_none())
         {
             return Err("feedback.level_cap");
+        }
+        if let Some(h) = self.futures_half_life
+            && (h.0 == 0
+                || h > MAX_FUTURES_HALF_LIFE
+                || !h.0.is_multiple_of(SEC.0)
+                || self.market.is_none()
+                || !self.rolls_in_run())
+        {
+            return Err("futures_half_life");
         }
         // Value agents are recorded after the bound (version 20).
         if self.impact_level_cap.is_none()
@@ -2989,6 +3019,10 @@ fn venue(cfg: &RFullConfig) -> (Venue, BookClockSetter) {
         reference.vol = m.vol;
     }
     let refs = ReferenceEngine::new(reference)
+        .and_then(|r| match cfg.futures_half_life {
+            Some(h) => r.with_futures_half_life(h),
+            None => Ok(r),
+        })
         .and_then(|r| r.with_carried_fixings(&cfg.carried_fixings))
         .expect("references");
     let funding = FundingEngine::new(funding_params(cfg), &[PERP]).expect("funding");

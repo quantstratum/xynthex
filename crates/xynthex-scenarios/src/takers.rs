@@ -498,9 +498,9 @@ const LARGE_ORDERS: [(KindWeights, u64, u64, u64); 6] = [
     (LARGE_SPOT, 30, 500, 3_000),
     (LARGE_SPOT, 75, 3_000, 8_000),
     (LARGE_SPOT, 240, 8_000, 20_000),
-    (LARGE_FUTURE, 30, 200, 800),
-    (LARGE_FUTURE, 65, 800, 2_500),
-    (LARGE_FUTURE, 150, 2_500, 8_000),
+    (LARGE_FUTURE, 60, 200, 800),
+    (LARGE_FUTURE, 130, 800, 2_500),
+    (LARGE_FUTURE, 300, 2_500, 8_000),
 ];
 
 /// The tick of every linear book of R-FULL.

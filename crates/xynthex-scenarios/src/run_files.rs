@@ -2211,21 +2211,24 @@ record!(FundamentalConfigReserves {
 });
 
 /// The fundamental block of a run with a maker that quotes around the fair
-/// price, or one of several books that keeps the marks of its series inside
-/// its quotes, version [`RFULL_CONFIG_SCHEMA_MARKET_FAIR`]: the block it has
+/// price, one of several books that keeps the marks of its series inside its
+/// quotes, or a basis average of its own for the futures, version [`RFULL_CONFIG_SCHEMA_MARKET_FAIR`]: the block it has
 /// without them, then the weights of the extra makers of spot, the futures and
-/// the perpetual, and whether each maker of several books does, in their order.
+/// the perpetual, whether each maker of several books does, in their order, and
+/// the half life of the average in ns.
 struct FundamentalConfigFair {
     version: u16,
     block: Vec<u8>,
     weights: FairWeights,
     marks_inside: Vec<bool>,
+    futures_half_life: Option<u64>,
 }
 record!(FundamentalConfigFair {
     version: u16,
     block: Vec<u8>,
     weights: FairWeights,
     marks_inside: Vec<bool>,
+    futures_half_life: Option<u64>,
 });
 
 /// The continuous market settings of a run (XM9-M4),
@@ -4478,13 +4481,14 @@ pub const RFULL_CONFIG_SCHEMA_MARKET_RESERVES: u16 = 23;
 
 /// The R-FULL fundamental block version of a run with a linear maker that
 /// quotes around the fair price (ADR 0035,
-/// [`crate::rfull::MakerLayout::fair_weight`]) or a maker of several books
+/// [`crate::rfull::MakerLayout::fair_weight`]), a maker of several books
 /// that keeps the marks of its series inside its quotes
-/// ([`crate::desks::DeskOptions::mark_inside`]): the version and the bytes of
-/// the block the same run has without them, then the weights and, for each
-/// maker of several books, whether it does; at least one weight above zero or
-/// one that does. The reserve accounts of version 23 go around it. A run
-/// without either keeps that block byte for byte, so every run recorded before
+/// ([`crate::desks::DeskOptions::mark_inside`]) or a basis average of its own
+/// for the futures ([`crate::rfull::RFullConfig::futures_half_life`]): the
+/// version and the bytes of the block the same run has without them, then the
+/// weights, for each maker of several books, whether it does, and the half life
+/// of the average; at least one of the three. The reserve accounts of version 23
+/// go around it. A run without any keeps that block byte for byte, so every run recorded before
 /// replays and re-simulates as it ran.
 pub const RFULL_CONFIG_SCHEMA_MARKET_FAIR: u16 = 24;
 
@@ -5329,9 +5333,9 @@ fn wrapped(cfg: &RFullConfig, blocks: [Block; 3]) -> Result<[Block; 3], XencErro
     with_reserves(cfg, with_fair(cfg, blocks)?)
 }
 
-/// `blocks` of `cfg` with the weights of the fair price of its makers and the
-/// desks that keep their marks inside recorded around the fundamental one, if
-/// there is any.
+/// `blocks` of `cfg` with the weights of the fair price of its makers, the
+/// desks that keep their marks inside and the basis average of its futures
+/// recorded around the fundamental one, if there is any.
 fn with_fair(cfg: &RFullConfig, blocks: [Block; 3]) -> Result<[Block; 3], XencError> {
     let Some(m) = &cfg.market else {
         return Ok(blocks);
@@ -5350,6 +5354,7 @@ fn with_fair(cfg: &RFullConfig, blocks: [Block; 3]) -> Result<[Block; 3], XencEr
         .flatten()
         .all(Decimal::is_zero)
         && !marks_inside.contains(&true)
+        && cfg.futures_half_life.is_none()
     {
         return Ok(blocks);
     }
@@ -5362,6 +5367,7 @@ fn with_fair(cfg: &RFullConfig, blocks: [Block; 3]) -> Result<[Block; 3], XencEr
             block: inner.bytes,
             weights,
             marks_inside,
+            futures_half_life: cfg.futures_half_life.map(|h| h.0),
         },
     )?;
     Ok([initial, agents, fundamental])
@@ -5372,11 +5378,16 @@ fn with_fair(cfg: &RFullConfig, blocks: [Block; 3]) -> Result<[Block; 3], XencEr
 type FairWeights = (Vec<Decimal>, Vec<Decimal>, Vec<Decimal>);
 
 /// What version 24 records around the fundamental block.
-type Fair = (FairWeights, Vec<bool>);
+struct Fair {
+    weights: FairWeights,
+    marks_inside: Vec<bool>,
+    futures_half_life: Option<SimDuration>,
+}
 
 /// The fundamental block of a run without the weights of the fair price of
-/// its makers and the desks that keep their marks inside, and they: at least
-/// one weight above zero or one such desk.
+/// its makers, the desks that keep their marks inside and the basis average of
+/// its futures, and they: at least one weight above zero, one such desk or the
+/// average.
 fn without_fair(b: Block) -> Result<(Block, Option<Fair>), RunFileError> {
     if b.schema != SCHEMA_RFULL_FUNDAMENTAL || b.version != RFULL_CONFIG_SCHEMA_MARKET_FAIR {
         return Ok((b, None));
@@ -5385,7 +5396,8 @@ fn without_fair(b: Block) -> Result<(Block, Option<Fair>), RunFileError> {
     let (spot, future, perpetual) = &f.weights;
     let all = [spot, future, perpetual];
     let any = all.into_iter().flatten().any(|w| !w.is_zero());
-    if !is_market_version(f.version) || (!any && !f.marks_inside.contains(&true)) {
+    let any = any || f.marks_inside.contains(&true) || f.futures_half_life.is_some();
+    if !is_market_version(f.version) || !any {
         return Err(RunFileError::InvalidConfig {
             field: "market.linear_makers",
         });
@@ -5395,7 +5407,12 @@ fn without_fair(b: Block) -> Result<(Block, Option<Fair>), RunFileError> {
         version: f.version,
         bytes: f.block,
     };
-    Ok((inner, Some((f.weights, f.marks_inside))))
+    let fair = Fair {
+        weights: f.weights,
+        marks_inside: f.marks_inside,
+        futures_half_life: f.futures_half_life.map(SimDuration),
+    };
+    Ok((inner, Some(fair)))
 }
 
 /// `market` with the weights of the fair price of its makers: one each;
@@ -6191,7 +6208,8 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
     let version = manifest.initial_config.version;
     let (recorded, reserves) = without_reserves(&manifest.fundamental)?;
     let (recorded, fair) = without_fair(recorded)?;
-    let (weights, marks_inside) = fair.unzip();
+    let futures_half_life = fair.as_ref().and_then(|f| f.futures_half_life);
+    let (weights, marks_inside) = fair.map(|f| (f.weights, f.marks_inside)).unzip();
     // A feedback run's fundamental block is version 7 and names the base
     // version of the other blocks (ADR 0017 section 2).
     let (f, feedback, market, continuous, takers, impact) =
@@ -6313,6 +6331,7 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
         feedback,
         impact_half_life: impact.map(|(h, _)| h),
         impact_level_cap: impact.and_then(|(_, cap)| cap),
+        futures_half_life,
         calendar: Calendar {
             day: i.day,
             anchor_instant: i.anchor_instant,
@@ -7902,6 +7921,7 @@ mod tests {
             for o in cfg.desks.iter_mut().flat_map(|d| &mut d.options) {
                 o.mark_inside = false;
             }
+            cfg.futures_half_life = None;
             cfg
         };
         let plain = weightless(cfg.clone());
@@ -7953,6 +7973,7 @@ mod tests {
                     *w = Decimal::ZERO;
                 }
                 f.marks_inside.fill(false);
+                f.futures_half_life = None;
             },
             &|f| f.weights.0.truncate(2),
             &|f| f.weights.2.push(Decimal::ONE),
@@ -7986,6 +8007,26 @@ mod tests {
         let i = rfull_manifest(&inside, fingerprint_input()).unwrap();
         assert_eq!(i.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_FAIR);
         assert_eq!(rfull_config_of(&i).unwrap(), inside);
+        // So is the basis average of the futures, whole seconds up to an hour.
+        let average = RFullConfig {
+            futures_half_life: cfg.futures_half_life,
+            ..plain.clone()
+        };
+        let a = rfull_manifest(&average, fingerprint_input()).unwrap();
+        assert_eq!(a.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_FAIR);
+        assert_eq!(rfull_config_of(&a).unwrap(), average);
+        for h in [0, 1, 3_601 * 1_000_000_000] {
+            let got = rewrite(&|f| f.futures_half_life = Some(h));
+            assert!(
+                matches!(
+                    got,
+                    Err(RunFileError::InvalidConfig {
+                        field: "futures_half_life"
+                    })
+                ),
+                "{h}: {got:?}"
+            );
+        }
         let mut still = plain;
         still.desks[0].options.as_mut().unwrap().own_move = None;
         let s = rfull_manifest(&still, fingerprint_input()).unwrap();
