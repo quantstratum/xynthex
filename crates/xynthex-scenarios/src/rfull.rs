@@ -4737,6 +4737,9 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     return Ok(());
                 };
                 feed.deliver(&msg);
+                if id == 0 {
+                    self.refilled(cx, &msg);
+                }
                 if id == 0
                     && let Some((a, slot)) = &mut self.rel
                 {

@@ -522,6 +522,16 @@ function Body({
       ? open.ids.filter((id) => isOn(roster, id)).length
       : 0;
   const nowToo = takes && running > 0;
+  /** Those to remove, of which `runs` run in this run. */
+  const removed = (runs: readonly string[]): Removed => {
+    const others = open?.kind === 'remove' ? open.ids.filter((id) => !runs.includes(id)) : [];
+    const stopped = stale ? [] : others.filter((id) => standingOf(roster, id) !== null);
+    return {
+      runs: runs.length,
+      stopped: stopped.length,
+      fresh: others.length - stopped.length,
+    };
+  };
   /** What is left of the one to close at once, while this run can close it. */
   const closing = open?.kind === 'close' && takes ? standingOf(roster, open.id) : null;
   const rest = closing?.state === 'closing' ? closing : null;
@@ -867,7 +877,7 @@ function Body({
           {nowToo ? (
             <>
               <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
-                {`From next run: ${keepsText(running, open.ids.length)}`}
+                {`From next run: ${keepsText(removed(open.ids.filter((id) => isOn(roster, id))))}`}
               </p>
               <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
                 {`Now: ${stopText(running)}`}
@@ -876,10 +886,11 @@ function Body({
           ) : (
             <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
               {removalText(
-                open.ids.filter(
-                  (id) => isOn(roster, id) && venue.actors.some((a) => a.entry === id),
-                ).length,
-                open.ids.length,
+                removed(
+                  open.ids.filter(
+                    (id) => isOn(roster, id) && venue.actors.some((a) => a.entry === id),
+                  ),
+                ),
               )}
             </p>
           )}
@@ -1029,23 +1040,44 @@ const leftText = (of: Standing | null) =>
     ? 'Nothing is left to close.'
     : `${xyz(of.left)} of ${xyz(of.of)} XYZ are left to close.`;
 
-/** What removing `all` actors from the next run on leaves of them in this one, which has `started`. */
-function keepsText(started: number, all: number): string {
-  const rest = all - started;
-  if (rest === 0) return `this run keeps ${all === 1 ? 'it' : 'them'} until it ends.`;
-  return `this run keeps ${String(started)} of them until it ends. No run will have the other ${rest === 1 ? 'one' : String(rest)}.`;
+/** Of the actors to remove, how many this run has, stopped, or never had. */
+interface Removed {
+  readonly runs: number;
+  readonly stopped: number;
+  readonly fresh: number;
 }
-
-/** What a removal does to `all` actors, of which this run started `started`. */
-function removalText(started: number, all: number): string {
-  const it = (n: number) => (n === 1 ? 'it' : 'them');
-  const rest = all - started;
-  if (started === 0)
-    return `${all === 1 ? 'It has' : 'They have'} not started: no run will have ${it(all)}.`;
-  const later = `To stop ${it(all)} for a while, deactivate instead.`;
-  if (rest === 0)
-    return `This run keeps ${it(all)} until it ends; no later run has ${it(all)}. ${later}`;
-  return `This run keeps ${String(started)} of them until it ends; no later run has ${it(started)}. The other ${rest === 1 ? 'one has' : `${String(rest)} have`} not started: no run will have ${it(rest)}. ${later}`;
+const it = (n: number) => (n === 1 ? 'it' : 'them');
+const stoppedText = (n: number, who: string) =>
+  `${who} ${n === 1 ? 'was' : 'were'} stopped in this run, and no later run will have ${it(n)}.`;
+/** What removing them from the next run on leaves of them in this one, which takes changes. */
+function keepsText({ runs, stopped, fresh }: Removed): string {
+  const all = runs + stopped + fresh;
+  return [
+    `this run keeps ${runs === all ? it(all) : `${String(runs)} of them`} until it ends.`,
+    ...(stopped === 0 ? [] : [stoppedText(stopped, `${String(stopped)} of them`)]),
+    ...(fresh === 0 ? [] : [`No run will have the other ${fresh === 1 ? 'one' : String(fresh)}.`]),
+  ].join(' ');
+}
+/** The same where they can go from the next run on only. */
+function removalText({ runs, stopped, fresh }: Removed): string {
+  const all = runs + stopped + fresh;
+  const alone = all === 1 ? 'It' : 'They';
+  return [
+    ...(runs === 0
+      ? []
+      : [
+          `This run keeps ${runs === all ? it(all) : `${String(runs)} of them`} until it ends; no later run has ${it(runs)}.`,
+        ]),
+    ...(stopped === 0
+      ? []
+      : [stoppedText(stopped, stopped === all ? alone : `${String(stopped)} of them`)]),
+    ...(fresh === 0
+      ? []
+      : [
+          `${fresh === all ? alone : `The other ${fresh === 1 ? 'one' : String(fresh)}`} ${fresh === 1 ? 'has' : 'have'} not started: no run will have ${it(fresh)}.`,
+        ]),
+    ...(runs === 0 ? [] : [`To stop ${it(all)} for a while, deactivate instead.`]),
+  ].join(' ');
 }
 
 function Confirm({
@@ -1334,7 +1366,7 @@ function LineDrawer({
           <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
             {standing.atOnce
               ? `Closing with market orders. ${leftText(standing)}`
-              : `Closing. ${leftText(standing)} A part goes to the market every 12 s, less often while the book takes none.`}
+              : `Closing. ${leftText(standing)} A part goes to the market every 12 s, or later when the book has too little for all that close.`}
           </p>
           {takes && !standing.atOnce && (
             <div className={ui.dialogActions}>

@@ -242,6 +242,48 @@ describe('the run under way', () => {
     ]);
   });
 
+  it('says of one that was stopped in this run that it was, alone and among others', async () => {
+    const entries = ['mm-spot-2', 'runs', 'off-1', 'off-2', 'new-1', 'new-2'].map((id) =>
+      entry(id, maker(), !id.startsWith('off')),
+    );
+    const stopped = (id: string): Standing => ({ ...closing, id, name: id, state: 'off' });
+    page(
+      roster({
+        actors: entries,
+        running: { revision: '3', source: 'stored', actors: entries.slice(0, 4) },
+        live: changes({ actors: [stopped('off-1'), stopped('off-2')] }),
+      }),
+    );
+    await screen.findByRole('button', { name: 'Add actor' });
+    const removing = async (...names: string[]) => {
+      const pick = async () => {
+        for (const n of names)
+          await userEvent.click(screen.getByRole('checkbox', { name: `Select ${n}` }));
+      };
+      await pick();
+      await click('Remove…');
+      const said = screen.getByRole('dialog').querySelector('p')?.textContent;
+      await inDialog('Cancel');
+      await pick();
+      return said;
+    };
+    expect(await removing('off-1')).toBe(
+      'It was stopped in this run, and no later run will have it.',
+    );
+    expect(await removing('off-1', 'off-2')).toBe(
+      'They were stopped in this run, and no later run will have them.',
+    );
+    expect(await removing('off-1', 'new-1')).toBe(
+      '1 of them was stopped in this run, and no later run will have it. The other one has not started: no run will have it.',
+    );
+    expect(await removing('mm-spot-2', 'off-1', 'off-2', 'new-1', 'new-2')).toBe(
+      'From next run: this run keeps 1 of them until it ends. 2 of them were stopped in this run, and no later run will have them. No run will have the other 2.',
+    );
+    expect(await removing('mm-spot-2', 'off-1')).toBe(
+      'From next run: this run keeps 1 of them until it ends. 1 of them was stopped in this run, and no later run will have it.',
+    );
+  });
+
   it('asks when to deactivate', async () => {
     const it = page(roster());
     await screen.findByRole('button', { name: 'Add actor' });
