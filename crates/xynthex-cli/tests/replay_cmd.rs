@@ -613,6 +613,7 @@ fn schema_5_carries_the_rule_liquidation_and_fund() {
     cfg.margin_rule = MarginRule::ScenarioPm(PmParams::default());
     cfg.liquidation = Some(LiquidationParams {
         max_slippage: rust_decimal::Decimal::new(5, 2),
+        option_max_slippage: None,
         max_levels: 10,
         target: Target::Maintenance,
         order: xynthex_core::liquidation::Order::LargestMm,

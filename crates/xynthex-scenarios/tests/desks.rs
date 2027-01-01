@@ -626,7 +626,10 @@ fn a_run_with_a_desk_replays_and_resimulates() {
         (outside, RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE),
         (before, RFULL_CONFIG_SCHEMA_MARKET_DESKS),
     ] {
-        let cfg = live(10, &[desk]);
+        let mut cfg = live(10, &[desk]);
+        // One slippage cap for all, as recorded before version 24, which
+        // would go around both.
+        cfg.liquidation.as_mut().unwrap().option_max_slippage = None;
         cfg.validate_serve().unwrap();
         let run = run_with_mode(&cfg, &mut Afap, true);
         let dir = support::RunDir::new(&format!("desk-resim-{version}"));

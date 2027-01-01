@@ -27,6 +27,12 @@ view that finds an account in liquidation `Healthy` tapes the end
 (section 2), and the live target leaves a cushion over maintenance
 (section 4.2).
 
+Amended 2027-01-01 by fix/p70-slippage (QA P70): the live market's
+slippage cap is 1 % on spot, the futures and the perpetual, and stays at
+5 % on options, through a cap of their own, `liq.option_max_slippage`
+(section 4.2, "The slippage cap"). The default of 5 % for all, and every
+run recorded before, stay.
+
 ## Decision
 
 ### 1. The plan decisions and the owner decisions
@@ -361,12 +367,82 @@ water. The presets `seconds`, `short` and `continuous` now declare
 
 | Parameter | Live value | Why |
 |---|---|---|
-| `liq.max_slippage` | 0.05 | the default of section 3 |
+| `liq.max_slippage` | 0.01 (since QA P70; 0.05, the default of section 3, until 1.2.119) | what a user can win by pushing a book into the liquidations of others; see "The slippage cap" |
+| `liq.option_max_slippage` | 0.05 (since QA P70; unset before, so `liq.max_slippage`) | after a fall the offers of an option rest further than 1 % from its mark; see "The slippage cap" |
 | `liq.max_levels` | 10 | the levels the layered base maker rests a side |
 | `liq.target` | `MaintenanceBuffer` (since 1.2.26; `Maintenance` in 1.2.25) | a pass closes what brings `collateral` to `mm` plus 10 % of it, not the whole book of a trader who is merely short of margin |
 | `liq.order` | `largest-mm` | the default; `cash-first` stays refused until the margin-rs release (XM6-19) |
 | `insurance.endowment_usdc` | 1,000,000 | a tenth of one agent's 10,000,000 USDC (`AGENT_CASH`), R-M3's covered variant's |
 | `adl.max_shift` | 0.10 | the default (O2) |
+
+**The slippage cap (QA P70).** Until 1.2.119 the live value was the default
+of 5 %. The pass of an account trades without latency with whatever rests
+within the cap, so a user with two accounts could rest a bid 4.6 % below a
+future, sell every other bid away with the second account, let the impact
+of that flow (ADR 0017) take the accounts near maintenance below it, and
+buy their positions at the far bid seconds before the index came back. The
+live preset was run with the market makers of the live roster and eight
+accounts long a dated future, 5 % above their maintenance margin; "others"
+is their notional together, and each figure is what the two accounts win:
+
+| Attack | Others | 5 % | 1 % |
+|---|---|---|---|
+| far bid, 10 s, three seeds | 8.1 M | 174,000 to 181,000 | -47,000 to -56,000 |
+| far bid, 10 s (60 s at 1 %) | 24.2 M | 724,000 | -74,000 |
+| bid just inside the 1 % cap, moved with the mark, 30 s, three seeds | 8.1 M | | -30,000 to -33,000 |
+| the same | 12.1 M | | 7,000 |
+| the same | 16.1 M | | 35,000 |
+| the same, two seeds | 24.2 M | | 62,000 to 80,000 |
+
+At 5 % the attack paid from about 3 M USDC of others' positions. At 1 % the
+cost of the push is above what the cap leaves to win. A cap of 2 % was not
+enough (the bid just inside it won 8,000 at 8.1 M), and one of 0.5 % closes
+less in a fall.
+
+*What it does not solve.* With more than about 12 M USDC of others'
+positions at the edge of their margin at the same time the attack still
+pays, if about a tenth as much: the cap bounds the prize of each lot, not
+the number of lots. What moves the marks is not changed.
+
+*What it costs in a real fall.* The index fell 8 % in 20 s and stayed
+there, three seeds, each followed for up to 25 minutes. Four of the eight
+accounts end below zero with either value, and by about as much. The
+fund pays 37,800 to 41,900 USDC at 1 % and 37,900 to 38,500 at 5 %, where
+two of the three runs ended with the fourth account still open and a
+further 1,500 to 2,500 below zero. They close sooner at 1 %: all four within
+66 to 184 s, where at 5 % the last took 390 s in one run and more than 1,400
+s in the others. With both values about a fifth of the lots are
+still open at the end, of accounts above zero: no bid is left in that
+future, and the cap does not change it.
+
+*Options keep 5 %.* `liq.option_max_slippage` is a cap of its own, a share of
+the option's mark. After the same fall the offers of a put rest 1.5 % to
+2.5 % above its mark, so a cap of 1 % (with the floor of 0.1 % of `I_t`,
+about 1.15 %) does not reach them: after 340 s it had closed 0.7 % of 80,000
+lots sold and 7 % of 8,000, where 5 % closed 2.1 % and 17 %. With 5 % on
+options and 1 % on the rest they close as with 5 % on all. The far bid or
+offer did not pay on options with either value. An option keeps the floors
+of section 3.
+
+*What each product is valued at.* The caps decide the orders. In the
+shortfall `X`, and so in the insurance draw and in ADL, futures, the
+perpetual and options are valued at their marks, with no cap, so the
+options' cap is not in them. Only XYZ is valued at its liquidation price
+there, and it keeps the common `liq.max_slippage`, the worst price its own
+sale accepts: two values for the same XYZ would draw on the fund for a loss
+the sale cannot make. At 1 % an account's XYZ is sold at no less than
+`0.99 * I_t` and counts as that, in place of `0.95 * I_t`: a smaller
+shortfall while it is unsold, never a larger one. A spot book with no bid
+within 1 % of the index leaves the XYZ unsold until the next view, as one
+with none within 5 % did. In the fall above, two seeds, eight accounts with
+50 XYZ each sold all of it for the same USDC with either value.
+
+*Record.* `liq.max_slippage` is in the risk record, so a run recorded before
+replays with its 5 %. The options' cap is not a field of that record, which
+has no version of its own: it goes around the fundamental block, at version
+24, only in a run that declares it, and a reader that does not know it
+refuses the run. Unset, an option takes `liq.max_slippage`, so a run recorded
+before means what it did.
 
 **The cushion (QA N34).** A pass under `Maintenance` closes the fewest
 lots that make the account `Healthy` at the marks of `t`, so it ends with
@@ -414,7 +490,8 @@ its rule. The option allowance, the orders a futile pass keeps and the
 taped `Recovered` of a view are not in the record: a run recorded by
 1.2.25 or before in which one of them occurs replays differently, as any
 core change does (ADR 0027 point 5, `verify --allow-core-drift`). `liq.order` is not in the record, as before:
-`largest-mm` is the only order a run can declare.
+`largest-mm` is the only order a run can declare. The options' slippage cap
+is the exception to "no new version": version 24, above.
 
 **What the fund may be made to pay (QA N32).** A live fund is worth
 draining: a user with two accounts sells to one from the other at a price

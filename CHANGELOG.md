@@ -35,6 +35,9 @@ the project uses [Semantic Versioning](https://semver.org/).
 - A deployment with saved actors keeps them and every value of them until "Factory settings". The fee of its
   arbitrageurs, the size from which an order on spot excites the volume (5,000 lots, from 450) and the end of the parity
   arbitrageur that no roster shows, which never traded, apply to it too.
+- A run of the live market records the slippage cap of options in version 24 of the manifest's fundamental block: the
+  block it had, then the cap. It is inside version 25, above, and that inside version 23 when the run has reserve
+  accounts. A build before this one refuses such a run. A run recorded before replays with the caps it was recorded with.
 
 ### Fixed
 
@@ -43,6 +46,14 @@ the project uses [Semantic Versioning](https://semver.org/).
   resting quotes, unless the requote would leave it outside too. At the limit of a series it no longer moves its other
   side at every mark. It applies to saved actors too. A run with one writes version 25 of the manifest; one of
   version 21 or 22 replays as it ran.
+
+### Security
+
+- A liquidation in the live market no longer sells a future, the perpetual or XYZ more than 1 % from its mark, where it
+  accepted 5 %. An account could empty a future's book for a few seconds and, with a second account, buy the liquidations
+  of others almost 5 % below the mark. Options keep 5 %, through a cap of their own (`liq.option_max_slippage`): after a
+  fall their offers rest further than 1 % from the mark. With more than about 12 M USDC of others' positions at the edge
+  of their margin at once the attack can still pay, about a tenth as much (ADR 0014, section 4.2; QA P70).
 
 ## [1.2.120] - 2027-01-01
 

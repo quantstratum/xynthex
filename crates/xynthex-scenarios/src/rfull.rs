@@ -527,13 +527,17 @@ pub const MAX_CARRIED_WINDOWS: usize = 64;
 pub const MAX_CARRIED: usize = 65_536;
 
 /// The live market's `liq.*` (feat/liquidation-impact; ADR 0014 sections 3
-/// and 4.1): the default slippage cap of 5 % from the mark, ten levels a
-/// book offered to the plan, the `MaintenanceBuffer` target (a pass closes
+/// and 4.2): a slippage cap of 1 % from the mark on spot, the futures and the
+/// perpetual, where the core's default is 5 % (QA P70: an account that emptied
+/// a future's book for a few seconds bought the liquidations of others 5 %
+/// below the mark); the 5 % stays on options, whose offers after a fall rest
+/// further than 1 % from the mark; ten levels a book offered to the plan, the `MaintenanceBuffer` target (a pass closes
 /// what brings the account back above maintenance with a tenth to spare, QA
 /// N34; `Maintenance` until 1.2.25) and the default `largest-mm` order (XM6-19:
 /// `cash-first` is refused until the margin-rs release that supports it).
 pub const LIVE_LIQUIDATION: LiquidationParams = LiquidationParams {
-    max_slippage: Decimal::from_parts(5, 0, 0, false, 2),
+    max_slippage: Decimal::from_parts(1, 0, 0, false, 2),
+    option_max_slippage: Some(Decimal::from_parts(5, 0, 0, false, 2)),
     max_levels: 10,
     target: xynthex_core::liquidation::Target::MaintenanceBuffer,
     order: xynthex_core::liquidation::Order::LargestMm,
@@ -1856,6 +1860,7 @@ impl RFullConfig {
         Self {
             liquidation: Some(LiquidationParams {
                 max_slippage: Decimal::new(5, 2),
+                option_max_slippage: None,
                 max_levels: 10,
                 target: xynthex_core::liquidation::Target::Flat,
                 order: xynthex_core::liquidation::Order::LargestMm,
@@ -1979,7 +1984,8 @@ impl RFullConfig {
     /// (feat/liquidation-impact; ADR 0014 amendment): [`LIVE_LIQUIDATION`]
     /// and the insurance fund [`LIVE_FUND`]. Recorded in the risk record of
     /// the initial config block, which every R-FULL version from 2 carries,
-    /// so no version moves.
+    /// so only the options' own slippage cap moves the version
+    /// ([`crate::run_files::RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE`]).
     #[must_use]
     pub fn with_live_liquidation(self) -> Self {
         Self {

@@ -562,6 +562,7 @@ fn the_margin_view_equals_the_core_view_at_the_same_seq() {
 fn liq(target: Target) -> LiquidationParams {
     LiquidationParams {
         max_slippage: dec!(0.05),
+        option_max_slippage: None,
         max_levels: 10,
         target,
         order: xynthex_core::liquidation::Order::LargestMm,
