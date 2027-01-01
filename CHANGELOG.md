@@ -13,8 +13,6 @@ the project uses [Semantic Versioning](https://semver.org/).
 - Market makers have a "Weight of the fair price": how far from the mark of their book and toward the index with its
   carry they quote. 0, the mark, is what every saved maker has. A run with one above 0 writes version 24 of the
   manifest (ADR 0035).
-- The order book scrolls through every level of the feed, not 20 a side: the spread row stays in place, and "Best ask"
-  and "Best bid" go back to the top of the book.
 
 ### Changed
 
@@ -25,8 +23,8 @@ the project uses [Semantic Versioning](https://semver.org/).
   where 60 of 124 had fewer than 20, and the arbitrageurs together end positive in the four, and in twelve others. The
   median spread of a future goes from 2.1 to between 1.3 and 1.4 basis points. In exchange, a large order takes a book
   further from its mark, and a run writes 3 % more. The two calendar arbitrageurs are gone: they lost in every form
-  tried. The estimate of orders a second is 2,718. The venue has 1 to 8 % more inputs a second than before on average, and a
-  quarter less in the worst bursts after a mark: the far makers rest their size in half the levels.
+  tried. The estimate of orders a second is 2,718. The venue has 1 to 8 % more inputs a second than before on average,
+  and a quarter less in the worst bursts after a mark: the far makers rest their size in half the levels.
 - The mark of a future follows the middle of its book with a half life of 5 s, and not of 60 s, in the `seconds` and
   `short` presets (ADR 0035 section 6). The makers of those books now move them by several basis points after a large
   order, and with the minute the mark was outside the best bid and ask for up to 84 % of a run; it is now there for 7 to
@@ -37,11 +35,6 @@ the project uses [Semantic Versioning](https://semver.org/).
 - A deployment with saved actors keeps them and every value of them until "Factory settings". The fee of its
   arbitrageurs, the size from which an order on spot excites the volume (5,000 lots, from 450) and the end of the parity
   arbitrageur that no roster shows, which never traded, apply to it too.
-- A market maker takes up to 250 levels a side: one of one book had 128 and one of several books 20. The total of 7,300
-  orders a second, the 5 % price band and the inventory limit stay, and a ladder that breaks one of them is refused with
-  the cause and what to lower (ADR 0034, section 9).
-- The arbitrageurs of one fixed latency share one copy of the books, and one that would find what another just found at
-  the same instant does not look again. No result of a run changes.
 
 ### Fixed
 
@@ -50,6 +43,21 @@ the project uses [Semantic Versioning](https://semver.org/).
   resting quotes, unless the requote would leave it outside too. At the limit of a series it no longer moves its other
   side at every mark. It applies to saved actors too. A run with one writes version 24 of the manifest; one of
   version 21 or 22 replays as it ran.
+
+## [1.2.119] - 2027-01-01
+
+### Added
+
+- The order book scrolls through every level of the feed, not 20 a side: the spread row stays in place, and "Best ask"
+  and "Best bid" go back to the top of the book.
+
+### Changed
+
+- A market maker takes up to 250 levels a side: one of one book had 128 and one of several books 20. The total of 7,300
+  orders a second, the 5 % price band and the inventory limit stay, and a ladder that breaks one of them is refused with
+  the cause and what to lower (ADR 0034, section 9).
+- The arbitrageurs of one fixed latency share one copy of the books, and one that would find what another just found at
+  the same instant does not look again. No result of a run changes.
 
 ## [1.2.118] - 2027-01-01
 
