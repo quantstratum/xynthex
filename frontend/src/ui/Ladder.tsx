@@ -423,9 +423,12 @@ export function Ladder({
       ro.disconnect();
     };
   }, [fit, show, ready]);
-  // Another instrument, grouping or choice of sides starts at the best levels.
-  const view = `${id.toString()} ${group.toString()} ${show}`;
+  // Another instrument, grouping or choice of sides starts at the best
+  // levels, and so does a book that went away and is back (a new run).
+  const view = `${id.toString()} ${group.toString()} ${show} ${ready ? 'held' : 'none'}`;
   const [scrolled, setScrolled] = useState<Scrolled>({ key: view, ask: 0, bid: 0 });
+  // Its panes are new ones, at their start: also those of a view left scrolled before.
+  if (scrolled.key !== view) setScrolled({ key: view, ask: 0, bid: 0 });
   const from = (side: Side) => (scrolled.key === view ? scrolled[side] : 0);
   const scrolledTo = (side: Side, pane: HTMLElement) => {
     if (fitted === null) return;
