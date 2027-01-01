@@ -26,8 +26,8 @@ the project uses [Semantic Versioning](https://semver.org/).
   seven arbitrageurs of the perpetual basis and of cash and carry, with a taker fee of 0.25 basis points, close what
   those orders open. In 1,200 s with seeds 11, 23, 5 and 42 every linear maker has at least 82 fills, where 60 of 124
   had fewer than 20, and the arbitrageurs together end positive in the four, and in 15 of 16 others. In the twenty runs
-  each of them trades, the last one 11 minutes after the start. The median spread of a future goes from 2.1 to between
-  1.3 and 1.4 basis points. In exchange, a large order takes a book further from its mark, and a run writes 5 to 10 %
+  each of them trades, the last one 11 minutes after the start; in another, in real time, one took 17. The median spread of a future goes from 2.1 to about
+  1.4 basis points. In exchange, a large order takes a book further from its mark, and a run writes 5 to 10 %
   more. The arbitrageurs of parity and of calendars are gone: the first found nothing while a mark is inside its quotes,
   and the second lost in every form tried. The estimate of orders a second is 2,752. The venue has 2 to 12 % more inputs
   a second than before on average, and a quarter less in the worst bursts after a mark.
