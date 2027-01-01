@@ -8,6 +8,8 @@ import { readFileSync } from 'node:fs';
 
 import { MarketClient } from '../src/client/market';
 import { Ladder, OVERSCAN, OVERSCAN_AT_BEST, SCROLL_REST_MS } from '../src/ui/Ladder';
+import { CLICK_WAIT_MS } from '../src/ui/press';
+import { installReveal } from '../src/ui/reveal';
 import { definition, FakeNet, FakeTimers, released } from './fake';
 
 /** An observer that reports each box once as it starts. */
@@ -364,6 +366,33 @@ describe('the level with the keyboard focus', () => {
     expect(inView('bids')).toEqual(prices(2899, -1));
   });
 
+  it('scrolls nothing as the focus passes to another level, and shows one the keys go to', () => {
+    const into = vi.fn();
+    Element.prototype.scrollIntoView = into;
+    // Every level is out of the window, so cut off.
+    vi.spyOn(HTMLButtonElement.prototype, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(0, -40, 50, 16),
+    );
+    const stop = installReveal(document);
+    try {
+      show(book());
+      focus(/^bid 1,499\.50:/);
+      into.mockClear();
+      for (const to of [40, 80, 120]) scroll('bids', to);
+      expect(focused()).not.toBe('bid 2999');
+      expect(focused()).toMatch(/^bid /);
+      expect(into).not.toHaveBeenCalled();
+      key('ArrowDown');
+      expect(into).toHaveBeenCalledTimes(1);
+      // And one that Tab comes to.
+      focus(/^ask 1,500\.50:/);
+      expect(into).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+    }
+  });
+
   it('does not hold the side for a level a pointer picked', () => {
     const b = book();
     show(b);
@@ -384,6 +413,160 @@ describe('the level with the keyboard focus', () => {
     });
     fireEvent.click(back);
     expect(focused()).toBe('bid 2999');
+  });
+});
+
+describe('a press on a level', () => {
+  const onPick = vi.fn();
+  beforeEach(() => {
+    vi.useFakeTimers();
+    onPick.mockClear();
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      // The rows keep the height they are taken to have with no layout.
+      return this.tagName === 'TR' ? new DOMRect() : new DOMRect(0, 0, 300, 400);
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const at = (clientX = 20, clientY = 200, more: object = {}) => ({
+    pointerId: 1,
+    isPrimary: true,
+    button: 0,
+    pointerType: 'mouse',
+    clientX,
+    clientY,
+    ...more,
+  });
+  const best = () => screen.getByRole('button', { name: /^bid 1,499\.50:/ });
+  const wait = (ms: number) => {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  };
+  /** Released over whatever is there now: the browser sends its click there. */
+  const release = (on: Element, more: object = {}) => {
+    fireEvent.pointerUp(on, at(20, 200, more));
+    fireEvent.click(on, { detail: 1 });
+  };
+
+  it('takes the price there was, though the row is another by the release', () => {
+    const b = book();
+    show(b, { onPick });
+    fireEvent.pointerDown(best(), at());
+    b.delta('bid', 2999, 0);
+    b.delta('bid', 3000, 50);
+    expect(onPick).not.toHaveBeenCalled();
+    release(screen.getByRole('button', { name: /^bid 1,500\.00:/ }));
+    wait(1_000);
+    expect(onPick.mock.calls).toEqual([[2999n]]);
+  });
+
+  it('takes it with no click from the browser, by mouse at once and by finger a little later', () => {
+    const b = book();
+    show(b, { onPick });
+    fireEvent.pointerDown(best(), at());
+    b.delta('bid', 2999, 0);
+    fireEvent.pointerUp(scroller('bids'), at());
+    wait(0);
+    expect(onPick.mock.calls).toEqual([[2999n]]);
+    b.delta('bid', 2999, 100);
+    const finger = { pointerType: 'touch' };
+    const level = best();
+    fireEvent.pointerDown(level, at(20, 200, finger));
+    b.delta('bid', 2999, 0);
+    // A level that left the book tells only itself of the release.
+    fireEvent.pointerUp(level, at(20, 200, finger));
+    wait(CLICK_WAIT_MS - 1);
+    expect(onPick).toHaveBeenCalledTimes(1);
+    wait(1);
+    expect(onPick).toHaveBeenCalledTimes(2);
+  });
+
+  it('takes it once where the row stayed, and from the keyboard and a screen reader', () => {
+    show(book(), { onPick });
+    fireEvent.pointerDown(best(), at());
+    release(best());
+    wait(1_000);
+    expect(onPick.mock.calls).toEqual([[2999n]]);
+    // Enter, Space and most screen readers: a click with no pointer.
+    fireEvent.click(best(), { detail: 0 });
+    expect(onPick).toHaveBeenCalledTimes(2);
+  });
+
+  it('takes a click that no press of a pointer came before', () => {
+    show(book(), { onPick });
+    fireEvent.click(best(), { detail: 1 });
+    expect(onPick).toHaveBeenCalledTimes(1);
+  });
+
+  it('takes nothing where the pointer moved, scrolled, was taken away or is not the main button', () => {
+    const b = book();
+    show(b, { onPick });
+    const not: (() => void)[] = [
+      () => {
+        fireEvent.pointerUp(best(), at(20, 215));
+        fireEvent.click(best(), { detail: 1 });
+      },
+      () => {
+        fireEvent.pointerUp(document.body, at(-5, 200));
+      },
+      () => {
+        fireEvent.pointerCancel(best(), at());
+        fireEvent.pointerUp(best(), at());
+      },
+      () => {
+        fireEvent.wheel(best());
+        fireEvent.pointerUp(best(), at());
+      },
+      () => {
+        scroll('bids', 1);
+        fireEvent.pointerUp(best(), at());
+      },
+    ];
+    for (const end of not) {
+      fireEvent.pointerDown(best(), at(end === not[1] ? 2 : 20));
+      end();
+      wait(1_000);
+    }
+    fireEvent.pointerDown(best(), at(20, 200, { button: 2 }));
+    fireEvent.pointerUp(best(), at(20, 200, { button: 2 }));
+    wait(1_000);
+    expect(onPick).not.toHaveBeenCalled();
+  });
+
+  it('takes nothing in another view than the one it began in', () => {
+    const b = book();
+    const view = (group: bigint) => (
+      <Ladder store={b.store} id={42} fit onPick={onPick} group={group} />
+    );
+    const { rerender } = render(view(1n));
+    fireEvent.pointerDown(best(), at());
+    rerender(view(5n));
+    fireEvent.pointerUp(scroller('bids'), at());
+    rerender(view(1n));
+    fireEvent.pointerDown(best(), at(20, 200, { pointerType: 'touch' }));
+    fireEvent.pointerUp(best(), at(20, 200, { pointerType: 'touch' }));
+    rerender(view(5n));
+    wait(1_000);
+    expect(onPick).not.toHaveBeenCalled();
+  });
+
+  it('ends the touch of a level that left the book, so the side is held again', () => {
+    const b = book();
+    let t = 0;
+    show(b, { now: () => t });
+    const level = best();
+    fireEvent.touchStart(level);
+    rest('bids', 100);
+    expect(level.isConnected).toBe(false);
+    fireEvent.touchEnd(level);
+    scroll('bids', 120);
+    t = 5_000;
+    b.delta('bid', 3000, 50);
+    expect(scroller('bids').scrollTop).toBe(20 * 121);
   });
 });
 

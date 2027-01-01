@@ -8,6 +8,13 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A click on a level of the order book takes the price there was as it was pressed, where a row that changed before the
+  release lost the click, or gave a finger another price.
+- The wheel scrolls the order book as far as it turns with the keyboard focus on a level: the focus pulled it back each
+  time it passed to another level.
+
 ## [1.2.119] - 2027-01-01
 
 ### Added

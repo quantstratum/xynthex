@@ -23,6 +23,8 @@ import {
 import type { InstrumentId, Side } from '../wire/messages';
 import type { BarMode } from './bookPrefs';
 import { useStoreKey } from './hooks';
+import { Press } from './press';
+import { focusInPlace } from './reveal';
 import { StreamBadge } from './StreamBadge';
 import styles from './Book.module.css';
 import ui from './ui.module.css';
@@ -384,7 +386,8 @@ class Place {
 
   constructor(private readonly side: Side) {}
 
-  private moving(now: number): boolean {
+  /** The user is scrolling it. */
+  moving(now: number): boolean {
     return (this.finger && this.dragged) || now - this.movedAt < SCROLL_REST_MS;
   }
 
@@ -622,6 +625,11 @@ export function Ladder({
   const sectionRef = useRef<HTMLElement>(null);
   const [places] = useState(() => new Places());
   const [, redraw] = useReducer((n: number) => n + 1, 0);
+  const [press] = useState(() => new Press());
+  const pickRef = useRef(onPick);
+  useLayoutEffect(() => {
+    pickRef.current = onPick;
+  });
   const follow = () => {
     const to = places.going();
     if (to !== null) currentRef.current = focusedRef.current = to;
@@ -641,7 +649,10 @@ export function Ladder({
     rove(asksPaneRef.current, bidsPaneRef.current, currentRef.current);
     // One the user scrolled away from stays so.
     const seen = places.watched?.seen ?? true;
-    next.focus({ preventScroll: true });
+    // One the keys went to is in its pane by now, and comes into the window
+    // too. One that stands for a level that went scrolls nothing.
+    if (to !== null) next.focus({ preventScroll: true });
+    else focusInPlace(next);
     places.watch(currentRef.current, seen);
   };
   // After every render (a level came or went) and when a pane resizes.
@@ -698,6 +709,13 @@ export function Ladder({
   // levels, and so does a book that went away and is back (a new run).
   const view = `${id.toString()} ${group.toString()} ${show} ${ready ? 'held' : 'none'}`;
   places.of(view);
+  // A press on a level of another view picks nothing in this one.
+  useEffect(
+    () => () => {
+      press.drop();
+    },
+    [press, view],
+  );
   const toBest = (side: Side, level: BookLevel | undefined) => {
     places[side].best();
     // Its button goes: the focus it had goes to the level it leads to.
@@ -881,11 +899,13 @@ export function Ladder({
           style={fitted === null ? undefined : { maxHeight: px(fitted.levels) }}
           onScroll={(e) => {
             if (places[side].scrolled(e.currentTarget, places.watched, now())) redraw();
+            if (places[side].moving(now())) press.cancel();
           }}
           onScrollEnd={(e) => {
             if (places[side].ended(e.currentTarget, places.watched, now())) redraw();
           }}
           onWheel={() => {
+            press.cancel();
             places[side].begins(now());
           }}
           onKeyDown={(e) => {
@@ -894,11 +914,17 @@ export function Ladder({
           onTouchMove={() => {
             places[side].begins(now());
           }}
-          onTouchStart={() => {
-            places[side].touch(true);
-          }}
-          onTouchEnd={() => {
-            places[side].touch(false);
+          onTouchStart={(e) => {
+            const place = places[side];
+            place.touch(true);
+            // On the level touched: its touch ends there, also when it left the book.
+            e.target.addEventListener(
+              'touchend',
+              () => {
+                place.touch(false);
+              },
+              { once: true },
+            );
           }}
         >
           <div
@@ -932,8 +958,19 @@ export function Ladder({
       data-show={show}
       data-fit={fit}
       style={{ ['--gutter' as string]: `${(fitted?.gutter ?? 0).toString()}px` }}
-      onPointerDown={() => {
+      onPointerDown={(e) => {
         places.input(false);
+        // The level is the one pressed, though its row may be another by the release.
+        const level = (e.target as HTMLElement).closest<HTMLElement>('button[data-level]');
+        const price = ticksFromText(level?.dataset.level?.split(' ')[1] ?? '');
+        if (price === null || !e.isPrimary || e.button !== 0 || e.ctrlKey) return;
+        press.begin(e.nativeEvent, e.currentTarget, () => {
+          pickRef.current?.(price);
+        });
+      }}
+      onClickCapture={(e) => {
+        const level = (e.target as HTMLElement).closest('button[data-level]');
+        if (level !== null && press.took(e.nativeEvent)) e.stopPropagation();
       }}
       onFocus={(e) => {
         const level = e.target.dataset.level;
