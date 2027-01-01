@@ -238,12 +238,28 @@ html:has(.chosen) {
 .split:has(.drawer) .table .wrap {
   min-width: 140px;
 }
+/* Beside the detail the names and the types give way, so that a status with
+   its button fits. */
+.split:has(.drawer) .table .name {
+  min-width: 80px;
+}
+.split:has(.drawer) .table .about:not([data-label]) {
+  min-width: 48px;
+}
+.split:has(.drawer) .table thead th {
+  height: 36px;
+  white-space: normal;
+}
 /* A name may have 40 letters: it goes on in the next line. */
 .table .name {
   min-width: 120px;
   max-width: 260px;
   overflow-wrap: anywhere;
   white-space: normal;
+}
+/* Words where the others have a figure. */
+.table .quiet {
+  font-family: var(--font-ui);
 }
 /* What an actor is, and its books: several go on in the next line. */
 .table .about {
@@ -496,11 +512,46 @@ html:has(.chosen) {
   align-items: center;
   gap: 2px 8px;
 }
+/* One thing under another: what follows the badge does not widen its column. */
+.stack {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding-block: 4px;
+}
+.then {
+  display: inline-flex;
+  align-items: baseline;
+}
+.then > button {
+  padding-inline: 8px;
+}
 .fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: start;
-  gap: 12px 8px;
+  column-gap: 8px;
+}
+/* A long label goes on in a second line, not over the next one. The two fields
+   of a row share its lines (label, box, hint, error): their boxes stay level. */
+.fields > div {
+  display: grid;
+  grid-row: span 4;
+  grid-template-rows: subgrid;
+  row-gap: 0;
+}
+.fields > div:nth-child(n + 3) {
+  margin-top: 12px;
+}
+.fields > div > * + * {
+  margin-top: 4px;
+}
+.fields label {
+  align-self: end;
+}
+.fields label > :first-child {
+  white-space: normal;
 }
 .checks {
   display: flex;

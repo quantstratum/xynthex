@@ -143,6 +143,7 @@ fn routes() -> Vec<(Method, String)> {
         (Method::POST, "/session/active".to_owned()),
         (Method::GET, "/roster".to_owned()),
         (Method::PUT, "/roster".to_owned()),
+        (Method::POST, "/roster/close".to_owned()),
     ];
     for what in ["reset-password", "disable", "enable", "close-sessions"] {
         all.push((Method::POST, format!("/administrators/x/{what}")));
@@ -158,6 +159,7 @@ fn body_for(path: &str) -> Option<Value> {
         "/run/speed" => Some(json!({ "speed": "2" })),
         "/run/stop" => Some(json!({ "runId": "r-1" })),
         "/roster" => Some(json!({ "revision": "0", "actors": null })),
+        "/roster/close" => Some(json!({ "revision": "0", "actor": "a" })),
         _ => None,
     }
 }
@@ -561,7 +563,21 @@ async fn fake_serve() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>)
     }
     async fn kept() -> axum::Json<Value> {
         let one = json!([{ "id": "a", "name": "first", "enabled": true }]);
-        axum::Json(json!({ "revision": "3", "actors": one, "factory": one }))
+        let closing = json!([{ "id": "a", "name": "first", "state": "closing", "left": "1.5" }]);
+        axum::Json(json!({
+            "revision": "3", "actors": one, "factory": one, "live": { "actors": closing },
+            "running": { "actors": [
+                { "id": "a", "name": "first", "enabled": true },
+                { "id": "r", "name": "runs", "enabled": true },
+            ] },
+        }))
+    }
+    async fn close(axum::Json(v): axum::Json<Value>) -> (StatusCode, axum::Json<Value>) {
+        if v["actor"] == "a" && v["revision"] == "3" {
+            return (StatusCode::OK, axum::Json(json!({ "revision": "3" })));
+        }
+        let said = json!({ "error": "it is not closing", "actor": v["actor"] });
+        (StatusCode::BAD_REQUEST, axum::Json(said))
     }
     async fn keep(axum::Json(v): axum::Json<Value>) -> (StatusCode, axum::Json<Value>) {
         if v["revision"] != "3" {
@@ -572,6 +588,20 @@ async fn fake_serve() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>)
             let said = json!({ "error": "enabled", "actor": "a" });
             return (StatusCode::BAD_REQUEST, axum::Json(said));
         }
+        // Asked for now, one waits; the other was waiting before.
+        if v["now"] == json!(["a"]) {
+            let waiting = json!([
+                { "id": "a", "name": "first", "reason": "no account left" },
+                { "id": "b", "name": "second", "reason": "another book" },
+            ]);
+            let said = json!({ "revision": "4", "live": { "waiting": waiting } });
+            return (StatusCode::OK, axum::Json(said));
+        }
+        if v["now"] == json!(["a", "nobody"]) {
+            let said = json!({ "error": "no such actor", "actor": "nobody" });
+            return (StatusCode::BAD_REQUEST, axum::Json(said));
+        }
+        assert!(v.get("now").is_none() || v["now"] == json!(["a", "r"]));
         (StatusCode::OK, axum::Json(json!({ "revision": "4" })))
     }
     let sent = Sent::default();
@@ -594,6 +624,7 @@ async fn fake_serve() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>)
         .route("/api/v1/run/speed", post(change))
         .route("/api/v1/run/stop", post(change))
         .route("/api/v1/admin/roster", get(kept).put(keep))
+        .route("/api/v1/admin/roster/close", post(close))
         .with_state(sent.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -786,4 +817,103 @@ async fn a_change_of_the_actors_is_recorded_with_what_changed() {
         why(2),
         (&refused, &json!("the roster changed since it was read"))
     );
+}
+
+/// Several removed now, one of them only saved and another only in the run
+/// (P65): all of them are in the log, and one that is nowhere is refused.
+#[tokio::test]
+async fn several_removed_now_are_all_recorded() {
+    let (serve, _) = fake_serve().await;
+    let site = spawn_with(true, Some(serve)).await;
+    let me = site.ready().await;
+    for (now, status) in [
+        (["a", "nobody"], StatusCode::BAD_REQUEST),
+        (["a", "r"], StatusCode::OK),
+    ] {
+        let sent = json!({ "revision": "3", "actors": [], "now": now });
+        let r = site.send(Method::PUT, "/roster", &me, Some(sent)).await;
+        assert_eq!(r.status(), status, "{now:?}");
+    }
+    let log = body(site.send(Method::GET, "/audit", &me, None).await).await;
+    let (last, refused) = (&log["entries"][0], &log["entries"][1]);
+    assert_eq!(
+        (&last["action"], &last["target"], &last["result"]),
+        (
+            &json!("Change actors now"),
+            &json!("2 actors"),
+            &json!("ok")
+        )
+    );
+    let gone = last["changes"]["actors"].as_array().expect("a list");
+    let gone: Vec<_> = gone.iter().map(|c| (&c["actor"], &c["change"])).collect();
+    let removed = json!("removed");
+    assert_eq!(
+        gone,
+        [(&json!("first"), &removed), (&json!("runs"), &removed)]
+    );
+    assert_eq!(refused["reason"], "nobody: no such actor");
+}
+
+/// ADR 0033 section 4: a change for the run under way says so in the log,
+/// with what of it waits for the next one, and so does a position closed at
+/// once.
+#[tokio::test]
+async fn a_change_of_the_run_under_way_is_recorded_with_what_waits() {
+    let (serve, _) = fake_serve().await;
+    let site = spawn_with(true, Some(serve)).await;
+    let me = site.ready().await;
+    let actors = json!([{ "id": "a", "name": "first", "enabled": false }]);
+    let sent = json!({ "revision": "3", "actors": actors, "now": ["a"] });
+    let r = site.send(Method::PUT, "/roster", &me, Some(sent)).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(body(r).await["live"]["waiting"][0]["id"], "a");
+    for (actor, status) in [("a", StatusCode::OK), ("b", StatusCode::BAD_REQUEST)] {
+        let sent = json!({ "revision": "3", "actor": actor });
+        let r = site
+            .send(Method::POST, "/roster/close", &me, Some(sent))
+            .await;
+        assert_eq!(r.status(), status, "{actor}");
+    }
+    let log = body(
+        site.send(Method::GET, "/audit?area=actors", &me, None)
+            .await,
+    )
+    .await;
+    let line = |n: usize| {
+        ["action", "target", "before", "after", "result", "reason"]
+            .map(|k| log["entries"][n][k].as_str().unwrap_or("").to_owned())
+    };
+    assert_eq!(
+        line(0),
+        [
+            "Close position now",
+            "b",
+            "",
+            "",
+            "refused",
+            "b: it is not closing"
+        ]
+    );
+    assert_eq!(
+        line(1),
+        [
+            "Close position now",
+            "first",
+            "1.5 XYZ open",
+            "closing at once",
+            "ok",
+            ""
+        ]
+    );
+    let why = "at the next run: first: no account left";
+    let want = [
+        "Change actors now",
+        "first",
+        "revision 3",
+        "revision 4",
+        "ok",
+        why,
+    ];
+    assert_eq!(line(2), want);
+    assert_eq!(log["entries"][2]["changes"]["actors"][0]["enabled"], false);
 }

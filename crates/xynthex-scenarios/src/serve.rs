@@ -1816,14 +1816,23 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
     let packages = Arc::new(xynthex_ws::status::Packages::default());
     run_state.set_packages(Arc::clone(&packages));
     let runs = cfg.continuity.accounts.as_deref().and_then(Path::parent);
-    let roster = runs.and_then(|r| crate::roster::RosterStore::open(&cfg.scenario, r));
+    let mut roster = runs.and_then(|r| crate::roster::RosterStore::open(&cfg.scenario, r));
     let mut actors = crate::board::actors(&cfg.scenario);
     if let Some(r) = &roster {
         r.name(&mut actors, &cfg.scenario);
     }
     let venue = Arc::new(xynthex_ws::venue_state::VenueState::new(actors));
     run_state.set_venue(Arc::clone(&venue));
-    let watch = crate::rfull::Watch { packages, venue };
+    // The changes of the actors while this run goes on (ADR 0033).
+    let changes = Arc::new(crate::live_actors::LiveActors::default());
+    if let Some(r) = &mut roster {
+        r.attach(&cfg.scenario, Arc::clone(&changes), Arc::clone(&venue));
+    }
+    let watch = crate::rfull::Watch {
+        packages,
+        venue,
+        live: roster.is_some().then(|| Arc::clone(&changes)),
+    };
     // The revocations of earlier runs (issue #26), next to the kept
     // accounts: this run's verifier refuses them from its start.
     let revocations = cfg.continuity.accounts.as_deref().map(|accounts| {
@@ -2178,6 +2187,15 @@ pub fn serve_with<W: WallSource + Clone + Send + 'static>(
         Ok(manifest) => manifest,
         Err(e) => return Err(started.fail(AbortReason::RunFiles, ServeError::RunFiles(e))),
     };
+    // Before the commit: a run whose actors changed is never one that looks
+    // as its manifest says (ADR 0033 section 5).
+    if let Err(e) = changes.mark(&cfg.run_dir, &manifest.run.run_id) {
+        eprintln!("serve: the changes of the actors were not written: {e}");
+        return Err(started.fail(
+            AbortReason::RunFiles,
+            ServeError::RunFiles(crate::run_files::RunFileError::Io(e.to_string())),
+        ));
+    }
     // The carry for the next run (soft continuity), taken now and written
     // only once the run is committed (below).
     let carry = cfg
@@ -3102,15 +3120,30 @@ impl xynthex_ws::RunControl for ServeControl {
     fn roster_problem(&self) -> Option<serde_json::Value> {
         self.roster.as_ref()?.problem()
     }
+    fn off_actors(&self) -> Vec<u32> {
+        let roster = self.roster.as_ref();
+        roster.map_or_else(Vec::new, crate::roster::RosterStore::off)
+    }
     fn set_roster(
         &self,
         revision: u64,
         actors: Option<serde_json::Value>,
+        now: Vec<String>,
     ) -> Result<serde_json::Value, xynthex_ws::RosterRefused> {
         self.roster
             .as_ref()
             .ok_or(xynthex_ws::RosterRefused::Unsupported)?
-            .keep(revision, actors)
+            .keep_and_take(revision, actors, &now)
+    }
+    fn close_actor(
+        &self,
+        revision: u64,
+        actor: &str,
+    ) -> Result<serde_json::Value, xynthex_ws::RosterRefused> {
+        self.roster
+            .as_ref()
+            .ok_or(xynthex_ws::RosterRefused::Unsupported)?
+            .close(revision, actor)
     }
     fn stop(&self) -> Result<(), xynthex_ws::RunControlRefused> {
         self.send(Control::Stop)

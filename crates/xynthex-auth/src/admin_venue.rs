@@ -319,9 +319,127 @@ pub(crate) struct RosterBody {
     /// a body cut short does not.
     #[serde(deserialize_with = "Deserialize::deserialize")]
     actors: Option<Vec<Value>>,
+    /// The ids of those that change in the run under way too.
+    #[serde(default)]
+    now: Vec<String>,
 }
 
-/// `PUT /auth/admin/roster`: keeps the actors of the next runs.
+/// Which changes asked for now wait for the next run, and why, for the audit
+/// log; empty when none does.
+fn left_waiting(kept: &Value, now: &[String]) -> String {
+    let all = kept["live"]["waiting"].as_array();
+    let asked = all.into_iter().flatten().filter(|w| {
+        w["id"]
+            .as_str()
+            .is_some_and(|id| now.iter().any(|n| n == id))
+    });
+    let each: Vec<String> = asked
+        .map(|w| {
+            let text = |k: &str| w[k].as_str().unwrap_or("?");
+            format!("{}: {}", text("name"), text("reason"))
+        })
+        .collect();
+    if each.is_empty() {
+        return String::new();
+    }
+    let all = format!("at the next run: {}", each.join("; "));
+    short(&all, REASON_CHARS)
+}
+
+/// The answer to a refusal of `serve` about the actors.
+fn refused_roster(status: StatusCode, said: &Value) -> Response {
+    let status = if matches!(status, StatusCode::BAD_REQUEST | StatusCode::CONFLICT) {
+        status
+    } else {
+        eprintln!("xynthex-auth: admin: roster: serve answered {status}");
+        StatusCode::BAD_GATEWAY
+    };
+    let why = said["error"].as_str().unwrap_or("the venue refused it");
+    (
+        status,
+        Json(json!({ "error": why, "actor": said["actor"] })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CloseBody {
+    revision: String,
+    /// The id of the actor.
+    actor: String,
+}
+
+/// `POST /auth/admin/roster/close`: closes at once the rest of the position
+/// of an actor that is being taken out of the run.
+pub(crate) async fn close_actor(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    JsonBody(req): JsonBody<CloseBody>,
+) -> Response {
+    let by = match require_admin(&state, &headers) {
+        Ok((_, a)) => a.username,
+        Err(r) => return *r,
+    };
+    // As in `control`: to its end, also when the browser goes away.
+    let done = tokio::spawn(async move {
+        let kept = match ask(&state, ROSTER, None).await {
+            Ok(v) => v,
+            Err(_) => return no_run(),
+        };
+        let all = kept["live"]["actors"].as_array();
+        let actor = all.and_then(|all| all.iter().find(|a| a["id"] == *req.actor));
+        let text = |k: &str| actor.and_then(|a| a[k].as_str());
+        let target = short(text("name").unwrap_or(&req.actor), REASON_CHARS);
+        let before = text("left").map_or(String::new(), |left| format!("{left} XYZ open"));
+        let entry = NewAudit {
+            by: &by,
+            area: "actors",
+            action: "Close position now",
+            target: &target,
+            before: &before,
+            after: "",
+            result: "requested",
+        };
+        let request = match state.db.admin_audit(&entry, now_unix_secs()) {
+            Ok(id) => id,
+            Err(e) => return db_failed(&e),
+        };
+        let body = json!({ "revision": req.revision, "actor": req.actor });
+        let path = format!("{ROSTER}/close");
+        let (after, result, reason, response) =
+            match ask(&state, &path, Some(Change::Post(body))).await {
+                Ok(v) => (
+                    "closing at once",
+                    "ok",
+                    String::new(),
+                    Json(v).into_response(),
+                ),
+                Err(NoAnswer::Down) => ("", "no live run", String::new(), no_run()),
+                Err(NoAnswer::Refused(s, said)) => {
+                    ("", "refused", reason_of(&said), refused_roster(s, &said))
+                }
+            };
+        let answer = NewAudit {
+            after,
+            result,
+            ..entry
+        };
+        if let Err(e) =
+            state
+                .db
+                .admin_audit_answer(&answer, Some(request), &reason, now_unix_secs())
+        {
+            return db_failed(&e);
+        }
+        response
+    });
+    done.await
+        .unwrap_or_else(|_| json_err(StatusCode::INTERNAL_SERVER_ERROR, "the change failed"))
+}
+
+/// `PUT /auth/admin/roster`: keeps the actors of the next runs, and changes
+/// those `now` names in the one under way.
 pub(crate) async fn set_roster(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -342,14 +460,33 @@ pub(crate) async fn set_roster(
             .as_deref()
             .or_else(|| kept["factory"].as_array().map(Vec::as_slice))
             .unwrap_or_default();
-        let old = kept["actors"].as_array().map_or(&[][..], Vec::as_slice);
-        let change = RosterChange::between(old, next);
+        let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+        let runs = list(&kept["running"]["actors"]);
+        let mut old = list(&kept["actors"]);
+        // One that was saved without before and leaves the run now is removed
+        // by this change too.
+        let only_runs = |a: &&Value| {
+            let has = |all: &[Value]| all.iter().any(|b| b["id"] == a["id"]);
+            req.now.iter().any(|id| a["id"] == **id) && !has(&old) && !has(next)
+        };
+        let leave: Vec<Value> = runs.iter().filter(only_runs).cloned().collect();
+        old.extend(leave);
+        let mut change = RosterChange::between(&old, next);
+        if change == RosterChange::default() && !req.now.is_empty() {
+            // Saved before, and now for the run under way: what it changes there.
+            let of_now = |all: &[Value]| -> Vec<Value> {
+                let asked = |a: &&Value| req.now.iter().any(|id| a["id"] == **id);
+                all.iter().filter(asked).cloned().collect()
+            };
+            change = RosterChange::between(&of_now(&runs), &of_now(next));
+        }
         let target = change.target();
         let before = format!("revision {}", kept["revision"].as_str().unwrap_or("?"));
-        let action = if req.actors.is_some() {
-            "Change actors"
-        } else {
-            "Factory actors"
+        let action = match (&req.actors, req.now.is_empty()) {
+            (Some(_), true) => "Change actors",
+            (Some(_), false) => "Change actors now",
+            (None, true) => "Factory actors",
+            (None, false) => "Factory actors now",
         };
         let entry = NewAudit {
             by: &by,
@@ -367,29 +504,21 @@ pub(crate) async fn set_roster(
             Ok(id) => id,
             Err(e) => return db_failed(&e),
         };
-        let body = json!({ "revision": req.revision, "actors": req.actors });
+        let mut body = json!({ "revision": req.revision, "actors": req.actors });
+        if !req.now.is_empty() {
+            body["now"] = json!(req.now);
+        }
         let answer = ask(&state, ROSTER, Some(Change::Put(body))).await;
         let (after, result, reason, response) = match answer {
             Ok(v) => {
                 let after = format!("revision {}", v["revision"].as_str().unwrap_or("?"));
-                (after, "ok", String::new(), Json(v).into_response())
+                let waits = left_waiting(&v, &req.now);
+                (after, "ok", waits, Json(v).into_response())
             }
             Err(NoAnswer::Down) => (String::new(), "no live run", String::new(), no_run()),
             Err(NoAnswer::Refused(s, said)) => {
-                let status = if matches!(s, StatusCode::BAD_REQUEST | StatusCode::CONFLICT) {
-                    s
-                } else {
-                    eprintln!("xynthex-auth: admin: roster: serve answered {s}");
-                    StatusCode::BAD_GATEWAY
-                };
-                let why = said["error"].as_str().unwrap_or("the venue refused it");
-                let answer = json!({ "error": why, "actor": said["actor"] });
-                (
-                    String::new(),
-                    "refused",
-                    reason_of(&said),
-                    (status, Json(answer)).into_response(),
-                )
+                let answer = refused_roster(s, &said);
+                (String::new(), "refused", reason_of(&said), answer)
             }
         };
         let answer = NewAudit {

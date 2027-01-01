@@ -480,6 +480,10 @@ pub struct RelationArbitrageur {
     max_packages: Option<usize>,
     /// One contract a lot ([`RelationArbitrageur::with_lot_contracts`]).
     lot_contracts: bool,
+    /// Whether the next evaluation of the candidates fills `seen`.
+    look: bool,
+    /// What the best candidate left at the last look.
+    seen: Option<Decimal>,
 }
 
 struct Candidate {
@@ -550,6 +554,8 @@ impl RelationArbitrageur {
             last_scan: None,
             max_packages: None,
             lot_contracts: false,
+            look: false,
+            seen: None,
         }
     }
 
@@ -575,6 +581,21 @@ impl RelationArbitrageur {
     pub const fn with_max_packages(mut self, max: usize) -> Self {
         self.max_packages = Some(max);
         self
+    }
+
+    /// What its best package left after fees when it last looked, if its books
+    /// priced one, and what a package has to leave more than. It looks again
+    /// at its next evaluation of the candidates. An operator reads it;
+    /// nothing it decides does (ADR 0033).
+    pub const fn look(&mut self) -> (Option<Decimal>, Decimal) {
+        self.look = true;
+        (self.seen, self.params.tau)
+    }
+
+    /// Starts no more packages: it only works those it has (ADR 0033, an
+    /// actor about to be changed or removed).
+    pub fn wind_down(&mut self) {
+        self.max_packages = Some(self.records.len());
     }
 
     /// Every package started, in order.
@@ -1239,7 +1260,11 @@ impl RelationArbitrageur {
             slippage: self.params.slippage,
         };
         let mut best: Option<Candidate> = None;
-        for c in self.candidates(&ctx) {
+        let candidates = self.candidates(&ctx);
+        if std::mem::take(&mut self.look) {
+            self.seen = candidates.iter().map(|c| c.net).max();
+        }
+        for c in candidates {
             if c.net <= self.params.tau {
                 continue;
             }

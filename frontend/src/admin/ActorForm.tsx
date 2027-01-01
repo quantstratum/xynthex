@@ -18,6 +18,7 @@ import {
   RELATIONS,
   SEVERAL,
   shownOf,
+  takesChanges,
   TYPES,
   valueAt,
   withBooks,
@@ -147,6 +148,7 @@ export const ActorForm = memo(function ActorForm({
   isNew,
   draft = null,
   roster,
+  pending = false,
   onDraft,
   onSave,
   onCancel,
@@ -154,13 +156,15 @@ export const ActorForm = memo(function ActorForm({
 }: {
   of: Entry;
   isNew: boolean;
+  /** Saved, and not so in this run yet. */
+  pending?: boolean;
   /** What it starts with; later ones are its own. */
   draft?: Draft | null;
   roster: Roster;
   /** What is not saved of it now, `null` when nothing is. */
   onDraft?: (id: string, draft: Draft | null) => void;
-  /** Keeps these actors for the next runs. */
-  onSave: (actors: readonly Entry[], said: string) => Promise<void>;
+  /** Keeps these actors for the next runs, and changes those of `now` in this one. */
+  onSave: (actors: readonly Entry[], said: string, now: readonly string[]) => Promise<void>;
   onCancel: () => void;
   onError: (e: unknown) => boolean;
 }) {
@@ -245,8 +249,10 @@ export const ActorForm = memo(function ActorForm({
     ? new Map<string, string>()
     : conflictsOf(roster, actor, isNew ? null : of.id, copiesToAdd);
 
-  const save = async () => {
-    if (busy || !edited) return;
+  const live = takesChanges(roster) && !off;
+  const runs = roster.running.actors.some((e) => e.id === of.id && e.enabled);
+  const save = async (now: boolean) => {
+    if (busy || !(edited || (now && pending))) return;
     setChecked(true);
     setFailed(null);
     if (
@@ -274,6 +280,7 @@ export const ActorForm = memo(function ActorForm({
         isNew
           ? `${names.length === 1 ? (names[0] ?? '') : `${String(names.length)} actors`} added.`
           : `${name} saved.`,
+        !now ? [] : isNew ? names.map((x, k) => ids[k] ?? x) : [of.id],
       );
       onDraft?.(of.id, null);
     } catch (e) {
@@ -283,7 +290,7 @@ export const ActorForm = memo(function ActorForm({
   };
 
   return (
-    <form ref={form} className={styles.form} noValidate onSubmit={onSubmit(save)}>
+    <form ref={form} className={styles.form} noValidate onSubmit={onSubmit(() => save(false))}>
       {isNew && (
         <Select
           label="Type"
@@ -433,12 +440,16 @@ export const ActorForm = memo(function ActorForm({
       <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
         {off
           ? 'It is off: changes are saved, and it starts when you activate it.'
-          : 'The next run starts with it, and so do later ones, until you change it again. This run stays as it is.'}
+          : !live
+            ? 'The next run starts with it, and so do later ones, until you change it again. This run stays as it is.'
+            : isNew || !runs
+              ? `Saved, it starts with the next run. ${isNew ? 'Added' : 'Applied'} now, it starts in this one within seconds. Both last until you change it again.`
+              : 'Saved, it changes with the next run. Applied now, its orders are cancelled and it starts again in this one, with the position it has. Both last until you change it again.'}
       </p>
       <div className={`${ui.dialogActions} ${styles.actions}`}>
         <button
           type="button"
-          className={`${ui.button} ${ui.secondaryButton}`}
+          className={`${ui.button} ${live ? ui.ghostButton : ui.secondaryButton}`}
           onClick={() => {
             onDraft?.(of.id, null);
             onCancel();
@@ -446,6 +457,17 @@ export const ActorForm = memo(function ActorForm({
         >
           Cancel
         </button>
+        {live && (
+          <button
+            type="button"
+            className={`${ui.button} ${ui.secondaryButton}`}
+            aria-disabled={busy || !(edited || pending)}
+            data-shut={busy || !(edited || pending) || undefined}
+            onClick={() => void save(true)}
+          >
+            {isNew ? 'Add now' : 'Apply now'}
+          </button>
+        )}
         <button
           type="submit"
           className={ui.button}

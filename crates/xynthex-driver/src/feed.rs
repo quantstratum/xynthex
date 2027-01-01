@@ -171,6 +171,43 @@ impl Feed {
         })
     }
 
+    /// A feed `id` of `instruments` that starts now from the books this one
+    /// follows, as the core left them (ADR 0033: an actor added while the
+    /// run goes on). From here on it delivers as [`Feed::new`] does, every
+    /// delta.
+    #[must_use]
+    pub fn fork(
+        &self,
+        id: u32,
+        instruments: impl IntoIterator<Item = InstrumentId>,
+        latency: LatencyModel,
+        run_seed: u64,
+    ) -> Self {
+        let instruments: BTreeSet<InstrumentId> = instruments.into_iter().collect();
+        let source: BTreeMap<_, _> = self
+            .source
+            .iter()
+            .filter(|((i, _, _), _)| instruments.contains(i))
+            .map(|(level, lots)| (*level, *lots))
+            .collect();
+        Self {
+            instruments,
+            conflation: Conflation::EveryDelta,
+            latency: Latency::new(latency, run_seed, Domain::LAT_MD, id),
+            levels: source.clone(),
+            source,
+            last_delivery: None,
+            dirty: BTreeSet::new(),
+            next_top: None,
+        }
+    }
+
+    /// Delivers at `latency` from now on, drawn on feed `id` of `run_seed`.
+    /// What is on its way arrives first.
+    pub fn set_latency(&mut self, id: u32, latency: LatencyModel, run_seed: u64) {
+        self.latency = Latency::new(latency, run_seed, Domain::LAT_MD, id);
+    }
+
     fn top_of(
         levels: &BTreeMap<(InstrumentId, Side, Ticks), Lots>,
         instrument: InstrumentId,
@@ -358,6 +395,15 @@ impl ReportRouter {
     ) -> Self {
         self.accounts.extend(accounts);
         self
+    }
+
+    /// Reports reach `agent` at `latency` from now on, drawn as
+    /// [`ReportRouter::new`] draws it in `run_seed`.
+    pub fn set_latency(&mut self, agent: AgentId, latency: LatencyModel, run_seed: u64) {
+        self.outbound.insert(
+            agent,
+            Latency::new(latency, run_seed, Domain::LAT_OUT, agent.get()),
+        );
     }
 
     /// The reports of one batch at `t`: `(agent, deliver at, output)`, in

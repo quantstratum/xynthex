@@ -47,8 +47,11 @@ export interface Roster {
   readonly running: {
     readonly revision: string;
     readonly source: 'stored' | 'factory';
+    /** What it runs now, its changes included. */
     readonly actors: readonly Entry[];
   };
+  /** What changed in the run under way; `null` for one that takes no change. */
+  readonly live?: Changes | null;
   /** Why no run uses the saved actors, until others are saved. */
   readonly problem: RosterProblem | null;
   readonly limits: { readonly ordersPerSecond: number };
@@ -56,10 +59,122 @@ export interface Roster {
   readonly ordersPerSecond: { readonly all: number; readonly base: number };
 }
 
+/** The most actors a line names. */
+const NAMED = 3;
+
+/** An actor that a change of this run touched. */
+export interface Standing {
+  readonly id: string;
+  readonly name: string;
+  /** `changing`: its orders are being cancelled, or it has not started again yet. */
+  readonly state: 'running' | 'off' | 'changing' | 'closing';
+  /** XYZ of its positions still open, of those it had when it began to close. */
+  readonly left: string;
+  readonly of: string;
+  readonly atOnce: boolean;
+}
+
+/** The changes of the run under way (roster.rs `Live`). */
+export interface Changes {
+  /** The run ended: it takes no more. */
+  readonly over: boolean;
+  /** How many it took. */
+  readonly changes: number;
+  readonly actors: readonly Standing[];
+  /** Those asked for now that only the next run can take. */
+  readonly waiting: readonly {
+    readonly id: string;
+    readonly name: string | null;
+    readonly reason: string;
+  }[];
+}
+
 export const readRoster = () => call<Roster>('GET', '/roster');
-/** `null` goes back to the actors of the build. */
-export const saveRoster = (revision: string, actors: readonly Entry[] | null) =>
-  call<Roster>('PUT', '/roster', { revision, actors });
+/**
+ * Keeps `actors` for the next runs, and changes those of `now`, by id, in the
+ * one under way. `null` goes back to the actors of the build.
+ */
+export const saveRoster = (
+  revision: string,
+  actors: readonly Entry[] | null,
+  now: readonly string[] = [],
+) => call<Roster>('PUT', '/roster', { revision, actors, ...(now.length === 0 ? {} : { now }) });
+/** Closes at once what is left of an actor that is closing. */
+export const closeNow = (revision: string, actor: string) =>
+  call<Roster>('POST', '/roster/close', { revision, actor });
+
+/** Whether the run under way takes changes. */
+export const takesChanges = (roster: Roster | null): boolean => roster?.live?.over === false;
+export const standingOf = (roster: Roster | null, id: string | null): Standing | null =>
+  roster?.live?.actors.find((a) => a.id === id) ?? null;
+/** Whether a change of this run is still on its way. */
+export const isMoving = (roster: Roster | null): boolean =>
+  roster?.live?.actors.some((a) => a.state === 'changing' || a.state === 'closing') ?? false;
+/** Why what was asked of `id` for now waits for the next run. */
+export const waitsOf = (roster: Roster | null, id: string | null): string | null => {
+  const why = roster?.live?.waiting.find((w) => w.id === id)?.reason;
+  return why === undefined ? null : sentence(why);
+};
+
+/**
+ * What became of a change of `now` over the roster `before`: who has it, who
+ * was not running, and who waits and why.
+ */
+export function takenText(roster: Roster, now: readonly string[], before: Roster): string {
+  const waiting = roster.live?.waiting.filter((w) => now.includes(w.id)) ?? [];
+  const done = now.filter((id) => !waiting.some((w) => w.id === id));
+  // One removed has its name in the roster before only.
+  const all = [
+    ...roster.actors,
+    ...roster.running.actors,
+    ...before.actors,
+    ...before.running.actors,
+  ];
+  const named = (ids: readonly string[]) =>
+    ids.length > NAMED
+      ? `${String(ids.length)} actors`
+      : ids
+          .map((id) => all.find((e) => e.id === id)?.name ?? standingOf(roster, id)?.name ?? id)
+          .join(', ');
+  const runs = (id: string) =>
+    [before, roster].some((r) => r.running.actors.some((e) => e.id === id && e.enabled));
+  const saved = (id: string) => roster.actors.some((e) => e.id === id);
+  const idle = done.filter((id) => !runs(id));
+  return [
+    [done.filter(runs), () => 'changed in this run, and saved for the next ones.'] as const,
+    [
+      idle.filter(saved),
+      (one: boolean) =>
+        `saved for the next runs. ${one ? 'It is' : 'They are'} not running in this one.`,
+    ] as const,
+    [
+      idle.filter((id) => !saved(id)),
+      (one: boolean) => `removed. ${one ? 'It was' : 'They were'} not running in this run.`,
+    ] as const,
+  ]
+    .filter(([ids]) => ids.length > 0)
+    .map(([ids, what]) => `${named(ids)}: ${what(ids.length === 1)}`)
+    .concat(
+      waiting
+        .slice(0, NAMED)
+        .map((w) => `${w.name ?? w.id} waits for the next run. ${sentence(w.reason)}`),
+      waiting.length > NAMED
+        ? [`${String(waiting.length - NAMED)} more wait for the next run.`]
+        : [],
+    )
+    .join(' ');
+}
+/** The ids of those that are not in this run as they are in `actors`. */
+export const unlike = (roster: Roster, actors: readonly Entry[]): readonly string[] => {
+  const all = new Map(roster.running.actors.map((e) => [e.id, e]));
+  const is = new Map(actors.map((e) => [e.id, e]));
+  return [...new Set([...all.keys(), ...is.keys()])].filter((id) => {
+    const [a, b] = [all.get(id), is.get(id)];
+    const on = a?.enabled === true;
+    if (on !== (b?.enabled === true)) return true;
+    return on && b !== undefined && !same(a, b);
+  });
+};
 
 // ----- the fields -----
 
@@ -777,7 +892,6 @@ export function bookOf(c: Config): string {
 const same = (a: Entry, b: Entry) =>
   a.name === b.name && JSON.stringify(a.actor) === JSON.stringify(b.actor);
 
-const NAMED = 3;
 /** The actors that come, go or change from `from` to `to`, a few by name. */
 export function differences(
   from: readonly Entry[],
@@ -816,6 +930,9 @@ const kindOf = (kind: string, c: Config | undefined) =>
   (c === undefined ? undefined : typeOf(c)?.label) ??
   (kind === 'Linear' || kind === 'Desk' || kind === 'Options' ? 'Market maker' : kind);
 
+/** What is said of one removed from this run too: the next one changes nothing. */
+export const GONE = 'Removed';
+
 export function linesOf(actors: readonly Actor[], roster: Roster | null): readonly Line[] {
   const next = new Map((roster?.actors ?? []).map((e) => [e.id, e]));
   const ran = new Map((roster?.running.actors ?? []).map((e) => [e.id, e]));
@@ -825,9 +942,12 @@ export function linesOf(actors: readonly Actor[], roster: Roster | null): readon
     const e = next.get(id);
     const was = ran.get(id);
     if (roster === null) return null;
-    if (e === undefined) return `Removed ${when}`;
-    if (!e.enabled) return `Off ${when}`;
-    return was !== undefined && same(e, was) ? null : `Changed ${when}`;
+    // Stopped in this run already, an actor has nothing left to change.
+    const on = was?.enabled === true;
+    if (e === undefined) return on ? `Removed ${when}` : GONE;
+    if (!e.enabled) return on ? `Off ${when}` : null;
+    if (!on) return `Starts ${when}`;
+    return same(e, was) ? null : `Changed ${when}`;
   };
   const running = actors.map((a): Line => {
     const { name, family, kind, book, entry } = a;

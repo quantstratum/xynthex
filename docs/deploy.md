@@ -292,6 +292,13 @@ actors of the build and the panel says why. The runs after it have them too, unt
 an administrator deactivates enough actors in one change or goes back to
 "Factory settings".
 
+A change can also be applied to the run under way ("Apply now", "Remove now").
+It is saved too, so it stays after the run. The run then has a
+`changes.json` in its folder: it is verified as any other, and the registry
+refuses it, since its manifest does not say all that ran. Each run keeps 71 empty
+accounts for the actors added to it, about 12 MB of its folder; when those of a
+type are used up, an added actor waits for the next run and the panel says so.
+
 With a fixed `XYNTHEX_SEED`, every continued run draws the same shocks
 from its own start: the paths differ in level but repeat their returns.
 The default seed is random each run.

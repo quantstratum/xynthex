@@ -13,7 +13,7 @@
 //! the first input, are stored with that input and keep their own `seq`.
 
 use crate::Lines;
-use crate::rfull::{MarketProfile, RFullConfig, RFullRun};
+use crate::rfull::{MarketProfile, RFullConfig, RFullRun, Reserves};
 use crate::rm2::{
     ARB, Constants, FUNDAMENTAL_STREAM, GridConfig, Lifecycle, Recorded, ReplayError, Rm2Config,
     Rm2Run, START, agents, constants, fundamental_params, listings, replay_venue_paced,
@@ -2192,6 +2192,20 @@ struct FundamentalConfigDesksOwnMove {
 record!(FundamentalConfigDesksOwnMove {
     desks: FundamentalConfigDesks,
     own_moves: Vec<Option<Decimal>>,
+});
+
+/// The fundamental block of a run with reserve accounts, version
+/// [`RFULL_CONFIG_SCHEMA_MARKET_RESERVES`]: the block it has without them,
+/// then the makers', the takers', the arbitrageurs' and the desks'.
+struct FundamentalConfigReserves {
+    version: u16,
+    block: Vec<u8>,
+    reserves: (u32, u32, u32, u32),
+}
+record!(FundamentalConfigReserves {
+    version: u16,
+    block: Vec<u8>,
+    reserves: (u32, u32, u32, u32),
 });
 
 /// The continuous market settings of a run (XM9-M4),
@@ -4435,6 +4449,13 @@ pub const RFULL_CONFIG_SCHEMA_MARKET_DESKS: u16 = 21;
 /// replays and re-simulates as it ran.
 pub const RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE: u16 = 22;
 
+/// The R-FULL fundamental block version of a run with reserve accounts
+/// (ADR 0033, [`crate::rfull::RFullConfig::reserves`]): the version and the
+/// bytes of the block the same run without them has, then how many of each
+/// there are, at least one. A run without them keeps that block byte for
+/// byte, so every run recorded before replays and re-simulates as it ran.
+pub const RFULL_CONFIG_SCHEMA_MARKET_RESERVES: u16 = 23;
+
 /// True for a fundamental block version only the fundamental block
 /// carries (a market profile or a continuous run), the other blocks
 /// keeping their base version.
@@ -5267,7 +5288,51 @@ fn rfull_base_version(cfg: &RFullConfig) -> u16 {
 }
 
 fn rfull_blocks(cfg: &RFullConfig) -> Result<[Block; 3], XencError> {
-    rfull_blocks_at(cfg, rfull_fundamental_version(cfg))
+    with_reserves(cfg, rfull_blocks_at(cfg, rfull_fundamental_version(cfg))?)
+}
+
+/// `blocks` of `cfg` with its reserve accounts recorded around the
+/// fundamental one, if it has any.
+fn with_reserves(cfg: &RFullConfig, blocks: [Block; 3]) -> Result<[Block; 3], XencError> {
+    let r = cfg.reserves;
+    if r == Reserves::NONE {
+        return Ok(blocks);
+    }
+    let [initial, agents, inner] = blocks;
+    let fundamental = block(
+        SCHEMA_RFULL_FUNDAMENTAL,
+        RFULL_CONFIG_SCHEMA_MARKET_RESERVES,
+        &FundamentalConfigReserves {
+            version: inner.version,
+            block: inner.bytes,
+            reserves: (r.makers, r.takers, r.arbitrageurs, r.desks),
+        },
+    )?;
+    Ok([initial, agents, fundamental])
+}
+
+/// The fundamental block of a run without its reserve accounts, and they.
+fn without_reserves(b: &Block) -> Result<(Block, Reserves), RunFileError> {
+    if b.schema != SCHEMA_RFULL_FUNDAMENTAL || b.version != RFULL_CONFIG_SCHEMA_MARKET_RESERVES {
+        return Ok((b.clone(), Reserves::NONE));
+    }
+    let f: FundamentalConfigReserves = decode_block(b, "fundamental")?;
+    let (makers, takers, arbitrageurs, desks) = f.reserves;
+    let reserves = Reserves {
+        makers,
+        takers,
+        arbitrageurs,
+        desks,
+    };
+    if reserves == Reserves::NONE || !is_market_version(f.version) {
+        return Err(RunFileError::InvalidConfig { field: "reserves" });
+    }
+    let inner = Block {
+        schema: b.schema,
+        version: f.version,
+        bytes: f.block,
+    };
+    Ok((inner, reserves))
 }
 
 /// The fundamental block version of `cfg`: [`RFULL_CONFIG_SCHEMA_MARKET`]
@@ -5979,10 +6044,11 @@ fn carried_of(manifest: &Manifest) -> Result<CarryRows, RunFileError> {
 /// [`rfull_config_of`] from the three configuration blocks.
 fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileError> {
     let version = manifest.initial_config.version;
+    let (recorded, reserves) = without_reserves(&manifest.fundamental)?;
     // A feedback run's fundamental block is version 7 and names the base
     // version of the other blocks (ADR 0017 section 2).
     let (f, feedback, market, continuous, takers, impact) =
-        rfull_fundamental_of(&manifest.fundamental, version)?;
+        rfull_fundamental_of(&recorded, version)?;
     for (b, name, schema) in [
         (
             &manifest.initial_config,
@@ -6163,7 +6229,7 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
         // activity; version 17 is version 16 with the arbitrage desks'
         // terms.
         funding_on_grid: matches!(
-            manifest.fundamental.version,
+            recorded.version,
             RFULL_CONFIG_SCHEMA_MARKET_GRID
                 | RFULL_CONFIG_SCHEMA_MARKET_POPULATION
                 | RFULL_CONFIG_SCHEMA_MARKET_ACTIVITY
@@ -6175,7 +6241,8 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
                 | RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE
         ),
         takers,
-        desks: rfull_desks_of(&manifest.fundamental)?,
+        desks: rfull_desks_of(&recorded)?,
+        reserves,
     };
     cfg.validate()
         .map_err(|field| RunFileError::InvalidConfig { field })?;
@@ -6191,7 +6258,9 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
         (None, None, Feedback::Exogenous) => version,
         (None, None, Feedback::LinearImpact(_)) => RFULL_CONFIG_SCHEMA_FEEDBACK,
     };
-    let [i, a, f] = rfull_blocks_at(&cfg, at).map_err(RunFileError::Body)?;
+    let [i, a, f] = rfull_blocks_at(&cfg, at)
+        .and_then(|b| with_reserves(&cfg, b))
+        .map_err(RunFileError::Body)?;
     if i != manifest.initial_config || a != manifest.agents || f != manifest.fundamental {
         return Err(RunFileError::ConfigMismatch);
     }

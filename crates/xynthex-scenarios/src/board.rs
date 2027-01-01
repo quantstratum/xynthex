@@ -4,9 +4,11 @@
 //!
 //! The board reads the venue's outputs as the host routes them and writes
 //! to a [`VenueState`] that nothing in the run reads, so a run's records and
-//! hashes are the same with it and without.
+//! hashes are the same with it and without. Only a change an administrator
+//! makes in the run under way reads the board itself: which orders and
+//! positions an actor that stops still has.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use xynthex_agents::desk_mm::HedgeBook;
@@ -15,7 +17,7 @@ use xynthex_agents::relation_arb::Relation;
 use xynthex_agents::signal_taker::Signal;
 use xynthex_core::ledger::collateral::{AccountState, CollateralView};
 use xynthex_core::liquidation::{LiquidationRecord, Outcome};
-use xynthex_core::orders::Owner;
+use xynthex_core::orders::{Owner, Side};
 use xynthex_core::outputs::CoreOutput;
 use xynthex_core::reference::MarkEvent;
 use xynthex_core::venue::VenueOutput;
@@ -23,12 +25,12 @@ use xynthex_driver::feed::LatencyModel;
 use xynthex_gateway::feeds::PositionBook;
 use xynthex_types::{
     AccountId, Decimal, InstrumentId, InstrumentKind, OrderId, SessionId, SimDuration, SimTime,
-    ValidatedSpec,
+    Ticks, ValidatedSpec,
 };
 use xynthex_ws::render::{outcome as outcome_name, position_side};
 use xynthex_ws::venue_state::{
-    AccountLine, Actor, BooksLine, Family, LiquidationLine, Param, PositionLine, VenueNow,
-    VenueState,
+    AccountLine, Actor, BooksLine, EdgeLine, Family, LiquidationLine, Param, PositionLine,
+    QuoteLine, VenueNow, VenueState,
 };
 use xynthex_ws::wire::{Digits, Published};
 
@@ -47,6 +49,8 @@ const PUBLISH_EVERY: SimDuration = SimDuration(1_000_000_000);
 const CASH_SCALE: u32 = 6;
 /// Decimals of a net delta in XYZ.
 const DELTA_PLACES: u32 = 6;
+/// Decimals of how far a quote is from the middle, in basis points.
+const BPS_PLACES: u32 = 2;
 
 // ----- the accounts, live -----
 
@@ -86,6 +90,8 @@ struct Line {
     open_orders: u64,
     orders: u64,
     rejected: u64,
+    requotes: u64,
+    trades: u64,
     volume: Decimal,
     liquidated: Option<LiquidationLine>,
     sessions: u32,
@@ -193,6 +199,17 @@ struct Flow {
     volume: Decimal,
 }
 
+/// An order in a book.
+#[derive(Debug, Clone, Copy)]
+struct Open {
+    account: AccountId,
+    /// Its place in [`KINDS`].
+    kind: usize,
+    instrument: InstrumentId,
+    side: Side,
+    price: Ticks,
+}
+
 /// The run's accounts and books as its outputs leave them.
 #[derive(Debug)]
 pub struct Board {
@@ -200,7 +217,7 @@ pub struct Board {
     lines: BTreeMap<AccountId, Line>,
     books: BTreeMap<InstrumentId, Book>,
     flows: [Flow; KINDS.len()],
-    orders: BTreeMap<OrderId, (AccountId, usize)>,
+    orders: BTreeMap<OrderId, Open>,
     sessions: BTreeMap<SessionId, AccountId>,
     positions: PositionBook,
     /// XYZ of one base quantum: the spot lot.
@@ -209,6 +226,10 @@ pub struct Board {
     next: SimTime,
     /// The net delta each market maker that hedges goes by, and its hedges.
     desks: BTreeMap<AccountId, (Decimal, u64)>,
+    /// What the best package of each arbitrageur leaves, and what it has to
+    /// leave more than.
+    edges: BTreeMap<AccountId, (Option<Decimal>, Decimal)>,
+    hidden: BTreeSet<AccountId>,
 }
 
 const KINDS: [&str; 4] = ["spot", "perpetual", "future", "option"];
@@ -261,6 +282,8 @@ impl Board {
             index: Decimal::ZERO,
             next: SimTime(0),
             desks: BTreeMap::new(),
+            edges: BTreeMap::new(),
+            hidden: BTreeSet::new(),
         }
     }
 
@@ -278,11 +301,57 @@ impl Board {
             .extend(desks.into_iter().map(|(id, of)| (AccountId(id), of)));
     }
 
+    /// What each arbitrageur that is on waits for, by account: what its best
+    /// package left at its last look, and what one has to leave more than.
+    pub fn set_edges(
+        &mut self,
+        edges: impl IntoIterator<Item = (u32, (Option<Decimal>, Decimal))>,
+    ) {
+        self.edges = edges
+            .into_iter()
+            .map(|(id, of)| (AccountId(id), of))
+            .collect();
+    }
+
     /// The accounts that start the run in hedge mode (ADR 0028).
     #[must_use]
     pub fn with_hedged(mut self, accounts: impl IntoIterator<Item = AccountId>) -> Self {
         self.positions.set_hedged(accounts);
         self
+    }
+
+    /// What has no actor yet is not shown: `hidden` are the reserve accounts
+    /// of the run (ADR 0033).
+    #[must_use]
+    pub fn with_hidden(mut self, hidden: impl IntoIterator<Item = AccountId>) -> Self {
+        self.hidden.extend(hidden);
+        self
+    }
+
+    /// `account` has an actor from now on.
+    pub(crate) fn unhide(&mut self, account: AccountId) {
+        self.hidden.remove(&account);
+    }
+
+    /// `account` goes by what the venue says of it: its agent that hedges is
+    /// off.
+    pub(crate) fn forget_desk(&mut self, account: AccountId) {
+        self.desks.remove(&account);
+    }
+
+    /// The open orders of `account`, ascending.
+    pub(crate) fn open_orders(&self, account: AccountId) -> Vec<OrderId> {
+        let orders = self.orders.iter();
+        let own = orders.filter(|(_, o)| o.account == account);
+        own.map(|(id, _)| *id).collect()
+    }
+
+    /// The net positions of `account` in lots, spot as what it traded in the
+    /// run, each with its XYZ a lot.
+    pub(crate) fn nets(&self, account: AccountId) -> Vec<(InstrumentId, i64, Decimal)> {
+        let nets = self.positions.nets(account);
+        nets.filter_map(|(id, q)| Some((id, q, self.books.get(&id)?.lot)))
+            .collect()
     }
 
     fn account_of(&self, owner: Owner) -> Option<AccountId> {
@@ -294,11 +363,59 @@ impl Board {
         }
     }
 
+    /// Of each account that quotes and has not traded, the quote nearest to
+    /// the best one of its book.
+    fn quotes(&self) -> BTreeMap<AccountId, QuoteLine> {
+        let idle = |o: &&Open| self.lines.get(&o.account).is_some_and(|l| l.trades == 0);
+        if !self.orders.values().any(|o| idle(&o)) {
+            return BTreeMap::new();
+        }
+        let mut tops: BTreeMap<InstrumentId, [Option<u128>; 2]> = BTreeMap::new();
+        for o in self.orders.values() {
+            let [bid, ask] = tops.entry(o.instrument).or_default();
+            match o.side {
+                Side::Buy => *bid = (*bid).max(Some(o.price.0)),
+                Side::Sell => *ask = Some(ask.map_or(o.price.0, |a| a.min(o.price.0))),
+            }
+        }
+        let mut near: BTreeMap<AccountId, (Decimal, QuoteLine)> = BTreeMap::new();
+        for o in self.orders.values().filter(idle) {
+            let Some([Some(bid), Some(ask)]) = tops.get(&o.instrument).copied() else {
+                continue;
+            };
+            // Twice the middle, and twice how far each is from it.
+            let middle = bid.saturating_add(ask);
+            let of = |far: u128| {
+                let far = Decimal::from(far).checked_mul(Decimal::from(10_000))?;
+                far.checked_div(Decimal::from(middle))
+            };
+            let far = o.price.0.saturating_mul(2).abs_diff(middle);
+            let (Some(own), Some(best)) = (of(far), of(ask.saturating_sub(bid))) else {
+                continue;
+            };
+            let gap = own.saturating_sub(best);
+            if near.get(&o.account).is_some_and(|(least, _)| *least <= gap) {
+                continue;
+            }
+            let Some(book) = self.books.get(&o.instrument) else {
+                continue;
+            };
+            let line = QuoteLine {
+                symbol: book.symbol.clone(),
+                own: own.round_dp(BPS_PLACES).normalize().into(),
+                best: best.round_dp(BPS_PLACES).normalize().into(),
+            };
+            near.insert(o.account, (gap, line));
+        }
+        near.into_iter().map(|(a, (_, line))| (a, line)).collect()
+    }
+
     fn traded(&mut self, account: AccountId, instrument: InstrumentId, lots: u64) {
         let Some(book) = self.books.get(&instrument) else {
             return;
         };
         let line = self.lines.entry(account).or_default();
+        line.trades += 1;
         line.volume = line.volume.saturating_add(xyz(i128::from(lots), book.lot));
     }
 
@@ -308,16 +425,31 @@ impl Board {
                 order,
                 owner,
                 instrument,
+                limit,
+                side,
                 ..
             } => {
                 let kind = self.books.get(instrument).map(|b| kind_at(b.kind));
                 if let (Some(account), Some(kind)) = (self.account_of(*owner), kind) {
-                    self.orders.insert(*order, (account, kind));
+                    let open = Open {
+                        account,
+                        kind,
+                        instrument: *instrument,
+                        side: *side,
+                        price: *limit,
+                    };
+                    self.orders.insert(*order, open);
                     let line = self.lines.entry(account).or_default();
                     line.orders += 1;
                     line.open_orders += 1;
                     self.flows[kind].orders += 1;
                     self.flows[kind].open_orders += 1;
+                }
+            }
+            CoreOutput::Replaced { order, price, .. } => {
+                if let Some(open) = self.orders.get_mut(order) {
+                    open.price = *price;
+                    self.lines.entry(open.account).or_default().requotes += 1;
                 }
             }
             CoreOutput::Rejected { owner, .. } => {
@@ -326,7 +458,7 @@ impl Board {
                 }
             }
             CoreOutput::Done { order, .. } => {
-                if let Some((account, kind)) = self.orders.remove(order) {
+                if let Some(Open { account, kind, .. }) = self.orders.remove(order) {
                     let line = self.lines.entry(account).or_default();
                     line.open_orders = line.open_orders.saturating_sub(1);
                     let flow = &mut self.flows[kind];
@@ -435,9 +567,11 @@ impl Board {
         for book in self.books.values() {
             instruments[kind_at(book.kind)] += 1;
         }
+        let mut quotes = self.quotes();
         let accounts = self
             .lines
             .iter()
+            .filter(|(account, _)| !self.hidden.contains(account))
             .filter_map(|(account, line)| {
                 let view = line.seen?.1.view;
                 let (change, trading) = line.result(self.base);
@@ -479,6 +613,7 @@ impl Board {
                         })
                     })
                     .collect();
+                let edge = self.edges.get(account).filter(|_| line.trades == 0);
                 Some(AccountLine {
                     id: account.0,
                     cash: usdc(cash(view.cash_usdc)),
@@ -494,6 +629,8 @@ impl Board {
                     open_orders: Digits(line.open_orders),
                     orders: Digits(line.orders),
                     rejected: Digits(line.rejected),
+                    requotes: Digits(line.requotes),
+                    trades: Digits(line.trades),
                     volume: line.volume.normalize().into(),
                     liquidated: line.liquidated,
                     sessions: line.sessions,
@@ -501,6 +638,11 @@ impl Board {
                     positions: lines.len(),
                     net: net.normalize().into(),
                     hedges: desk.map(|d| Digits(d.1)),
+                    quote: quotes.remove(account),
+                    edge: edge.map(|(best, above)| EdgeLine {
+                        best: best.map(usdc),
+                        above: above.normalize().into(),
+                    }),
                     lines,
                 })
             })
@@ -870,7 +1012,7 @@ fn takers(t: &crate::takers::TakerProfile, noise: u32, all: &mut Vec<Actor>) {
             id: nth(NOISE_FIRST, n),
             name: format!("retail-{}", n + 1),
             family: Family::Retail,
-            kind: "Random",
+            kind: "Retail",
             book: weights_name(&s.weights),
             params: vec![
                 time("One order every", s.mean_gap),

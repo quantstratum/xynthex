@@ -582,6 +582,78 @@ impl DeskHost {
         }
     }
 
+    /// Desk `n` of `layout` in place of the one there was, or a new one after
+    /// the others for agent `id` (ADR 0033): on `specs`, the instruments
+    /// listed, with the positions `held`. It quotes from the next marks on.
+    pub(crate) fn start<S: ArrivalSink<AgentArrival>>(
+        &mut self,
+        cx: &mut S,
+        (n, id): (Option<usize>, u32),
+        layout: &DeskLayout,
+        specs: &[ValidatedSpec],
+        held: &[CoreOutput],
+        inbound: SimDuration,
+    ) -> usize {
+        if layout.books.option && !self.options {
+            self.options = true;
+            self.series = specs
+                .iter()
+                .filter(|s| matches!(s.spec().kind, InstrumentKind::Option { .. }))
+                .map(|s| (s.spec().id, s.clone()))
+                .collect();
+        }
+        let maker = layout.maker(self.options);
+        let refill = layout.linear.map(|l| l.refill).filter(|r| r.0 != 0);
+        let n = match n.filter(|n| *n < self.desks.len()) {
+            Some(n) => {
+                let d = &mut self.desks[n];
+                (d.maker, d.refill, d.armed) = (maker, refill, false);
+                n
+            }
+            None => {
+                let slot = AgentSlot::new(AgentId(id), AccountId(id), maker.descriptor(), inbound);
+                self.desks.push(Desk {
+                    maker,
+                    slot,
+                    refill,
+                    armed: false,
+                    peak: Decimal::ZERO,
+                });
+                self.desks.len() - 1
+            }
+        };
+        let d = &mut self.desks[n];
+        for spec in specs {
+            let event = DeskEvent::Listed(spec.clone());
+            d.maker
+                .on_event(&mut AgentApi::new(&mut d.slot, cx), &event);
+        }
+        for report in held {
+            let event = DeskEvent::Report(report.clone());
+            d.maker
+                .on_event(&mut AgentApi::new(&mut d.slot, cx), &event);
+        }
+        n
+    }
+
+    /// Desk `n` cancels its quotes and sends nothing more.
+    pub(crate) fn withdraw<S: ArrivalSink<AgentArrival>>(&mut self, cx: &mut S, n: usize) {
+        if let Some(d) = self.desks.get_mut(n) {
+            d.maker.on_event(
+                &mut AgentApi::new(&mut d.slot, cx),
+                &DeskEvent::Withdraw(true),
+            );
+        }
+    }
+
+    pub(crate) fn slot(&mut self, n: usize) -> Option<&mut AgentSlot> {
+        self.desks.get_mut(n).map(|d| &mut d.slot)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.desks.is_empty()
+    }
+
     /// The net delta of each desk now, in XYZ, and the hedges it sent.
     pub(crate) fn deltas_now(&self) -> impl Iterator<Item = (Decimal, u64)> + '_ {
         self.desks.iter().map(|d| (d.maker.net(), d.maker.hedges()))

@@ -144,6 +144,10 @@ pub struct Arbitrageur {
     executed: BTreeMap<Decimal, u64>,
     /// The most packages it starts; `None` has no bound.
     max_packages: Option<u64>,
+    /// Whether the next market data fills `seen`.
+    look: bool,
+    /// What the best package left at the last look.
+    seen: Option<Decimal>,
 }
 
 fn ms(t: SimTime) -> Timestamp {
@@ -178,6 +182,8 @@ impl Arbitrageur {
             started: 0,
             executed: BTreeMap::new(),
             max_packages: None,
+            look: false,
+            seen: None,
         }
     }
 
@@ -189,6 +195,21 @@ impl Arbitrageur {
     pub const fn with_max_packages(mut self, max: u64) -> Self {
         self.max_packages = Some(max);
         self
+    }
+
+    /// What its best package left after fees when it last looked, if its books
+    /// priced one, and what a package has to leave more than. It looks again
+    /// at its next market data with no package under way. An operator reads
+    /// it; nothing it decides does (ADR 0033).
+    pub const fn look(&mut self) -> (Option<Decimal>, Decimal) {
+        self.look = true;
+        (self.seen, self.params.tau)
+    }
+
+    /// Starts no more packages: it only works the one under way to its end
+    /// (ADR 0033, an actor about to be changed or removed).
+    pub const fn wind_down(&mut self) {
+        self.max_packages = Some(self.started);
     }
 
     /// Moves to the chain of `strikes` after a roll (XM9-M4): the chain it
@@ -378,6 +399,13 @@ impl Arbitrageur {
         }
         if self.max_packages.is_some_and(|m| self.started >= m) {
             return;
+        }
+        if std::mem::take(&mut self.look) {
+            let q = self.params.package;
+            let strikes = self.params.strikes.iter();
+            self.seen = strikes
+                .filter_map(|s| executable_edge(s, tops, discount, index, q, t))
+                .max();
         }
         let at = ms(t);
         let deadline = t.checked_add(self.params.deadline).ok().map(ms);

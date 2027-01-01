@@ -5,7 +5,7 @@
 //! ([`crate::status::Packages`]): nothing in the run reads it back, so no
 //! record and no hash depends on it.
 
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
 use xynthex_types::{Decimal, SimTime};
@@ -88,6 +88,27 @@ pub struct LiquidationLine {
     pub outcome: Option<&'static str>,
 }
 
+/// How far a quote is from the middle of its book, beside the best one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QuoteLine {
+    /// The book.
+    pub symbol: String,
+    /// Its distance, in basis points of the middle price.
+    pub own: Published,
+    /// That of the best bid and the best ask: half the spread.
+    pub best: Published,
+}
+
+/// What an arbitrageur waits for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EdgeLine {
+    /// USDC the best package left after its fees at the last look; `null`
+    /// when the books could not price any.
+    pub best: Option<Published>,
+    /// USDC one has to leave more than.
+    pub above: Published,
+}
+
 /// What one account has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -119,6 +140,11 @@ pub struct AccountLine {
     pub orders: Digits,
     /// Its orders rejected in the run.
     pub rejected: Digits,
+    /// The times it moved an order of its own in the run: a market maker
+    /// keeps its orders and changes their price.
+    pub requotes: Digits,
+    /// Its trades in the run, one for each fill.
+    pub trades: Digits,
     /// XYZ traded in the run.
     pub volume: Published,
     /// Its liquidations in the run; `null` without one.
@@ -139,6 +165,12 @@ pub struct AccountLine {
     /// The hedges it sent in the run; `null` for an account that is of no
     /// market maker that hedges.
     pub hedges: Option<Digits>,
+    /// While it has not traded and quotes: its quote nearest to the best one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quote: Option<QuoteLine>,
+    /// While it has not traded and looks for packages: what it waits for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edge: Option<EdgeLine>,
     /// The positions, left out of the list of accounts.
     #[serde(skip)]
     pub lines: Vec<PositionLine>,
@@ -183,7 +215,7 @@ pub struct VenueNow {
 /// Where the run writes its state and the edge reads it.
 #[derive(Debug, Default)]
 pub struct VenueState {
-    actors: OnceLock<Vec<Actor>>,
+    actors: Mutex<Arc<Vec<Actor>>>,
     now: Mutex<Option<Arc<VenueNow>>>,
 }
 
@@ -192,14 +224,20 @@ impl VenueState {
     #[must_use]
     pub fn new(actors: Vec<Actor>) -> Self {
         let this = Self::default();
-        let _ = this.actors.set(actors);
+        this.set_actors(actors);
         this
     }
 
-    /// The run's actors.
+    /// The run's actors: each that runs, and those a change stopped while
+    /// it went on, whose accounts stay (ADR 0033).
     #[must_use]
-    pub fn actors(&self) -> &[Actor] {
-        self.actors.get().map_or(&[], Vec::as_slice)
+    pub fn actors(&self) -> Arc<Vec<Actor>> {
+        Arc::clone(&self.actors.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Replaces the actors, after a change of them while the run goes on.
+    pub fn set_actors(&self, actors: Vec<Actor>) {
+        *self.actors.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(actors);
     }
 
     /// Replaces the state.

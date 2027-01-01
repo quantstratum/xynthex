@@ -433,6 +433,18 @@ fn add_refuses_an_unsealed_run() {
     ));
 }
 
+/// ADR 0033: its manifest does not say which actors ran.
+#[test]
+fn add_refuses_a_run_whose_actors_changed() {
+    assert_eq!(
+        refused("changed", |d, _| {
+            let name = xynthex_scenarios::live_actors::CHANGES_FILE;
+            fs::write(d.join(name), "{}").unwrap();
+        }),
+        AddError::ActorsChanged
+    );
+}
+
 #[test]
 fn add_refuses_format_identity_and_execution_faults() {
     assert!(matches!(

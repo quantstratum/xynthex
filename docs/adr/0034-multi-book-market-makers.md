@@ -237,6 +237,10 @@ marks, more the tighter the quotes. It is from above: a desk changed 723, 612,
 bps, the last with a requote every 60 s, and the estimate is 1,280, 1,280, 581,
 386 and 108.
 
+The estimate is of the mean over a run, not of its peak. Runs of the factory
+roster, at 4,187 by it, had a mean of 1,787 to 1,868 orders a second, and single
+seconds reached 4,785.
+
 An order of a taker counts five: the market makers put back what it took, and
 by what a run writes it weighs about as much as five quotes. The roster answer
 has the limit and the estimate, and the panel refuses in the form with the same

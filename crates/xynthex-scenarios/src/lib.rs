@@ -13,6 +13,7 @@ pub mod board;
 pub mod desks;
 pub mod library;
 pub mod live;
+pub mod live_actors;
 pub mod lockstep;
 pub mod lockstep_rfull;
 pub mod noise;

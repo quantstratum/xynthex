@@ -2125,18 +2125,24 @@ fn a_roster_kept_in_a_run_starts_the_next_one() {
         cfg
     };
     // Runs `cfg` until `work`, given the edge's address, is done.
-    let during = |cfg: &ServeConfig, work: fn(SocketAddr) -> serde_json::Value| {
+    let during = |cfg: &ServeConfig, whole: bool, work: fn(SocketAddr) -> serde_json::Value| {
         let (ready_tx, ready_rx) = channel::<Vec<(Protocol, SocketAddr)>>();
         let (_tx, rx) = channel();
+        let wall = HeldWall::new();
+        let released = std::sync::Arc::clone(&wall.released);
         let probe = std::thread::spawn(move || {
             let addr = ws_addr(&ready_rx.recv().unwrap());
             let seen = work(addr);
-            post(addr, "/api/v1/run/stop", "op-token", "");
+            if whole {
+                released.store(true, std::sync::atomic::Ordering::SeqCst);
+            } else {
+                post(addr, "/api/v1/run/stop", "op-token", "");
+            }
             seen
         });
         let served = serve_with(
             cfg,
-            HeldWall::new(),
+            wall,
             &rx,
             |_| Vec::new(),
             |bound| ready_tx.send(bound.to_vec()).unwrap(),
@@ -2147,7 +2153,7 @@ fn a_roster_kept_in_a_run_starts_the_next_one() {
     let first = live("roster-first");
     // One no run can use (N236): the state says so until a good one is kept.
     std::fs::write(runs.join("roster.json"), "{").unwrap();
-    let (_, kept) = during(&first, |addr| {
+    let (_, kept) = during(&first, false, |addr| {
         let path = "/api/v1/admin/roster";
         let problem = || {
             let (_, body) = get(addr, "/api/v1/admin/state", Some("op-token"));
@@ -2213,7 +2219,7 @@ fn a_roster_kept_in_a_run_starts_the_next_one() {
     let mut second = live("roster-second");
     let said = restore_roster(&mut second.scenario, &runs);
     assert_eq!(said.as_deref(), Some("roster of revision 1"));
-    let (served, state) = during(&second, |addr| {
+    let (served, state) = during(&second, false, |addr| {
         let (_, body) = get(addr, "/api/v1/admin/state", Some("op-token"));
         serde_json::from_str(&body).unwrap()
     });
@@ -2224,11 +2230,48 @@ fn a_roster_kept_in_a_run_starts_the_next_one() {
     assert!(has("mm-desk-1"));
     assert_eq!(
         served.manifest.fundamental.version,
-        xynthex_scenarios::run_files::RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE
+        xynthex_scenarios::run_files::RFULL_CONFIG_SCHEMA_MARKET_RESERVES
     );
     let results = served.manifest.results.as_ref().unwrap();
     let replayed = replay_rfull_dir(&second.run_dir, &fingerprint_input()).unwrap();
     assert_eq!(replayed.output_hash, results.output_hash);
+    let changes = xynthex_scenarios::live_actors::CHANGES_FILE;
+    assert!(!second.run_dir.join(changes).exists());
+
+    // Section 4: changed while it runs, it replays and is marked.
+    let mut third = live("roster-third");
+    third.scenario.measured = SimDuration(2_000_000_000);
+    restore_roster(&mut third.scenario, &runs);
+    let (served, doc) = during(&third, true, |addr| {
+        let path = "/api/v1/admin/roster";
+        let (_, body) = get(addr, path, Some("op-token"));
+        let mut doc: serde_json::Value = serde_json::from_str(&body).unwrap();
+        for a in doc["actors"].as_array_mut().unwrap() {
+            if a["id"] == "mm-perp-2" {
+                a["enabled"] = false.into();
+            }
+        }
+        let close = r#"{"revision":"1","actor":"mm-perp-2"}"#;
+        let status = post(addr, "/api/v1/admin/roster/close", "op-token", close);
+        assert!(status.contains(" 400 "), "{status}");
+        let status = post(addr, "/api/v1/admin/roster/close", "pw", close);
+        assert!(status.contains(" 403 "), "{status}");
+        let now = serde_json::json!({
+            "revision": "1", "actors": doc["actors"], "now": ["mm-perp-2"],
+        });
+        let (status, answer) = put(addr, path, "op-token", &now.to_string());
+        assert!(status.contains(" 200 "), "{status} {answer}");
+        serde_json::from_str(&answer).unwrap()
+    });
+    assert_eq!(doc["revision"], "2");
+    assert_eq!(doc["live"]["actors"][0]["id"], "mm-perp-2");
+    let results = served.manifest.results.as_ref().unwrap();
+    let replayed = replay_rfull_dir(&third.run_dir, &fingerprint_input()).unwrap();
+    assert_eq!(replayed.output_hash, results.output_hash);
+    let mark = std::fs::read_to_string(third.run_dir.join(changes)).unwrap();
+    let mark: serde_json::Value = serde_json::from_str(&mark).unwrap();
+    assert_eq!(mark["changes"][0]["actor"], "mm-perp-2");
+    assert_eq!(mark["runId"], served.manifest.run.run_id.as_str());
 }
 
 /// XM4-15 through `serve` (XM4-20's frontend test needs it): an account's

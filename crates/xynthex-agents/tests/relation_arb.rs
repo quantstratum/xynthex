@@ -454,6 +454,19 @@ fn a_disabled_relation_is_not_traded() {
     assert!(r.market().is_empty());
 }
 
+/// An operator reads what the best package leaves, and reading it changes
+/// nothing of what is sent.
+#[test]
+fn a_look_shows_the_best_edge_and_changes_nothing() {
+    let (mut looked, mut plain) = (run(params(&every())), run(params(&every())));
+    cash_and_carry_tops(&mut looked);
+    cash_and_carry_tops(&mut plain);
+    assert_eq!(looked.arb.look(), (None, d("0.01")));
+    assert_eq!(looked.market(), plain.market());
+    let net = plain.arb.records()[0].expected_net;
+    assert_eq!(looked.arb.look().0, Some(net));
+}
+
 #[test]
 fn tau_gates_the_start() {
     let mut p = params(&every());

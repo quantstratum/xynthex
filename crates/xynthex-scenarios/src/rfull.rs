@@ -43,6 +43,8 @@
 //! journal entries), with counting sinks, so B4 pays the tape cost and
 //! reports the tape bytes per simulated second without keeping them.
 
+mod changes;
+
 use crate::gate::RelationReport;
 use crate::live::Arrival;
 use crate::rm2::{Control, FUNDAMENTAL_STREAM, MAX_HORIZON, Out, constants, fundamental_params};
@@ -426,6 +428,81 @@ pub struct RFullConfig {
     /// unchanged. Recorded in the fundamental block (schema
     /// [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_DESKS`]).
     pub desks: Vec<crate::desks::DeskLayout>,
+    /// The accounts with nothing in them that an administrator's change
+    /// gives to new actors while the run goes on (ADR 0033). Only beside a
+    /// taker profile; [`Reserves::NONE`] everywhere but in the hosted
+    /// venue, so every other run is unchanged. Recorded in the fundamental
+    /// block (schema
+    /// [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_RESERVES`]).
+    pub reserves: Reserves,
+}
+
+/// The reserve accounts of a run by what an actor of theirs needs
+/// ([`RFullConfig::reserves`]): they start empty, and no agent trades for
+/// them until an administrator adds one. Those of the arbitrageurs have
+/// their fee tier, which the venue fixes at its start.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Reserves {
+    /// Makers of one linear book; one of the futures takes five.
+    pub makers: u32,
+    /// Takers of every type: retail, momentum, limit, value.
+    pub takers: u32,
+    /// Parity and relation arbitrageurs.
+    pub arbitrageurs: u32,
+    /// Market makers of several books and of the options.
+    pub desks: u32,
+}
+
+/// The id of the first reserve account: after every other agent's, and far
+/// below the accounts from outside.
+pub const RESERVE_FIRST: u32 = 12_001;
+
+/// The most reserve accounts of a run.
+pub const MAX_RESERVES: u32 = 1_000;
+
+impl Reserves {
+    /// None, as every run but those of the hosted venue.
+    pub const NONE: Self = Self {
+        makers: 0,
+        takers: 0,
+        arbitrageurs: 0,
+        desks: 0,
+    };
+
+    /// Those of the hosted venue (measured in ADR 0033).
+    pub const LIVE: Self = Self {
+        makers: 15,
+        takers: 40,
+        arbitrageurs: 8,
+        desks: 8,
+    };
+
+    /// All of them.
+    #[must_use]
+    pub const fn total(&self) -> u32 {
+        self.makers
+            .saturating_add(self.takers)
+            .saturating_add(self.arbitrageurs)
+            .saturating_add(self.desks)
+    }
+
+    /// The ids of its accounts, in order: makers, takers, arbitrageurs,
+    /// desks.
+    #[must_use]
+    pub fn ids(&self) -> [core::ops::Range<u32>; 4] {
+        let mut next = RESERVE_FIRST;
+        [self.makers, self.takers, self.arbitrageurs, self.desks].map(|n| {
+            let first = next;
+            next = next.saturating_add(n);
+            first..next
+        })
+    }
+
+    /// True for one of its accounts.
+    #[must_use]
+    pub const fn has(&self, id: u32) -> bool {
+        id >= RESERVE_FIRST && id < RESERVE_FIRST.saturating_add(self.total())
+    }
 }
 
 /// The most carried settlement windows a run declares (ADR 0025
@@ -1399,6 +1476,7 @@ impl RFullConfig {
             funding_on_grid: false,
             takers: None,
             desks: Vec::new(),
+            reserves: Reserves::NONE,
         }
     }
 
@@ -2098,6 +2176,14 @@ impl RFullConfig {
         if !crate::desks::valid(self) {
             return Err("desks");
         }
+        // Recorded beside a population, whose parameters they take.
+        if self.reserves != Reserves::NONE
+            && (self.takers.is_none()
+                || self.impact_level_cap.is_none()
+                || self.reserves.total() > MAX_RESERVES)
+        {
+            return Err("reserves");
+        }
         if self.extra_feeds > MAX_EXTRA_FEEDS {
             return Err("extra_feeds");
         }
@@ -2447,7 +2533,7 @@ fn limit_notional(
 /// account, the controlled agents, the noise traders, the other takers of
 /// a taker profile ([`crate::takers`]), the extra linear makers of a
 /// roster ([`extra_makers`]), the makers of several books
-/// ([`crate::desks`]).
+/// ([`crate::desks`]), the reserve accounts ([`Reserves`]).
 ///
 /// Ascending is a rule, not a habit: the venue registers the accounts in
 /// this order and reports them in it (the collateral step's views), while
@@ -2475,7 +2561,58 @@ pub(crate) fn agent_ids(cfg: &RFullConfig) -> Vec<u32> {
     }
     ids.extend(extra_maker_ids(cfg));
     ids.extend(crate::desks::desk_ids(cfg));
+    ids.extend(cfg.reserves.ids().into_iter().flatten());
     ids
+}
+
+/// A maker of a roster on `book` and its refill delay.
+fn linear_maker(
+    book: xynthex_agents::linear_mm::LinearBook,
+    layout: &MakerLayout,
+) -> (LinearMarketMaker, Option<SimDuration>) {
+    let refill = (layout.refill.0 != 0).then_some(layout.refill);
+    let m = LinearMarketMaker::new(LinearMmConfig {
+        book,
+        size: layout.size,
+        half_spread: layout.half_spread,
+        skew: layout.skew,
+        limit: layout.limit,
+    })
+    .with_ladder(Ladder {
+        levels: layout.levels,
+        step: layout.step,
+    })
+    .with_size_step(layout.size_step)
+    .with_requote_move(layout.requote_move)
+    .with_refill(refill.is_some());
+    (m, refill)
+}
+
+/// What agent `id` starts the run with: cash and base quanta.
+fn endowment_of(cfg: &RFullConfig, id: u32) -> (i128, i128) {
+    if cfg.reserves.has(id) {
+        return (0, 0);
+    }
+    if let Some(l) = cfg.levered
+        && id == LEVERED
+    {
+        return (l.endowment, 0);
+    }
+    // An extra maker is endowed for its inventory limit, a maker of several
+    // books for all of them.
+    let desk = crate::desks::desk_ids(cfg)
+        .zip(&cfg.desks)
+        .find(|(desk, _)| *desk == id);
+    let cash = match desk {
+        Some((_, d)) => crate::desks::desk_endowment(cfg, d),
+        None => extra_makers(cfg)
+            .into_iter()
+            .find(|(maker, _, _)| *maker == id)
+            .map_or(AGENT_CASH, |(_, book, layout)| {
+                maker_endowment(cfg, book, layout.limit)
+            }),
+    };
+    (cash, AGENT_BASE)
 }
 
 /// The real calendar, expiries at 08:00 UTC, a one hour listing lead.
@@ -2567,28 +2704,11 @@ fn venue(cfg: &RFullConfig) -> (Venue, BookClockSetter) {
     let accounts: Vec<AccountId> = agent_ids(cfg).into_iter().map(AccountId).collect();
     let (clock, setter) = SimBookClock::pair();
     let router = Router::new(clock, Uuid::from_u64_pair(k.namespace, cfg.seed), false);
-    let extra = extra_makers(cfg);
     let mut grants: Vec<(AccountId, CashQ, BaseQ)> = accounts
         .iter()
-        .map(|a| match cfg.levered {
-            Some(l) if a.0 == LEVERED => (*a, CashQ(l.endowment), BaseQ(0)),
-            _ => {
-                // An extra maker is endowed for its inventory limit, a
-                // maker of several books for all of them.
-                let desk = crate::desks::desk_ids(cfg)
-                    .zip(&cfg.desks)
-                    .find(|(id, _)| *id == a.0);
-                let cash = match desk {
-                    Some((_, d)) => crate::desks::desk_endowment(cfg, d),
-                    None => extra
-                        .iter()
-                        .find(|(id, _, _)| *id == a.0)
-                        .map_or(10_000_000_000_000, |(_, book, layout)| {
-                            maker_endowment(cfg, *book, layout.limit)
-                        }),
-                };
-                (*a, CashQ(cash), BaseQ(100_000_000))
-            }
+        .map(|a| {
+            let (cash, base) = endowment_of(cfg, a.0);
+            (*a, CashQ(cash), BaseQ(base))
         })
         .collect();
     grants.extend(cfg.external.iter().map(|e| (e.account, e.cash, e.base)));
@@ -2601,7 +2721,8 @@ fn venue(cfg: &RFullConfig) -> (Venue, BookClockSetter) {
         .as_ref()
         .and_then(|t| t.arbitrage.map(|a| (t, a)))
     {
-        for id in t.arbitrageur_ids() {
+        let [_, _, reserves, _] = cfg.reserves.ids();
+        for id in t.arbitrageur_ids().into_iter().chain(reserves) {
             ledger
                 .set_taker_tier(AccountId(id), a.taker_bps)
                 .expect("fee tier: an agent account, validated with the profile");
@@ -2892,8 +3013,14 @@ pub struct RFullHooks {
     /// Where the arbitrageurs' packages are counted for the run's status;
     /// written only, so no output depends on it.
     packages: Option<Arc<xynthex_ws::status::Packages>>,
-    /// What an operator sees of the run (ADR 0033), likewise written only.
+    /// What an operator sees of the run (ADR 0033), written only but for the
+    /// changes below, which read what an actor has.
     board: Option<crate::board::Board>,
+    /// The changes of the actors while the run goes on (ADR 0033); `None`
+    /// without a gateway.
+    changes: Option<changes::Changes>,
+    /// Orders sent, and late ones, of retail traders a change replaced.
+    noise_past: (u64, u64),
 }
 
 /// How long before an expiry the makers of a continuous run stop quoting
@@ -3046,21 +3173,7 @@ impl RFullHooks {
         // The roster's extra makers, after the base makers: each its own
         // agent and account, with its own layout.
         for (id, book, layout) in extra_makers(cfg) {
-            let refill = delay(layout.refill);
-            let m = LinearMarketMaker::new(LinearMmConfig {
-                book,
-                size: layout.size,
-                half_spread: layout.half_spread,
-                skew: layout.skew,
-                limit: layout.limit,
-            })
-            .with_ladder(Ladder {
-                levels: layout.levels,
-                step: layout.step,
-            })
-            .with_size_step(layout.size_step)
-            .with_requote_move(layout.requote_move)
-            .with_refill(refill.is_some());
+            let (m, refill) = linear_maker(book, &layout);
             who.insert(AgentId(id), Who::Linear(linear.len()));
             refills.push((refill, false));
             let slot = AgentSlot::new(AgentId(id), AccountId(id), m.descriptor(), inbound);
@@ -3228,6 +3341,8 @@ impl RFullHooks {
             }),
             packages: None,
             board: None,
+            changes: None,
+            noise_past: (0, 0),
         }
     }
 
@@ -3806,7 +3921,15 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
         let t = key.t;
         if let Some(board) = &mut self.board {
             if board.due(t) {
-                board.set_desks(self.desk_ids.iter().copied().zip(self.desks.deltas_now()));
+                let changes = self.changes.as_ref();
+                let on = |id: u32| !changes.is_some_and(|c| c.is_muted(AgentId(id)));
+                let desks = self.desk_ids.iter().copied().zip(self.desks.deltas_now());
+                board.set_desks(desks.filter(|(id, _)| on(*id)));
+                let edges = self.takers.as_mut().map(|t| t.edges());
+                let mut edges = edges.unwrap_or_default();
+                edges.extend(self.arb.as_mut().map(|(a, _, _)| (ARB, a.look())));
+                edges.extend(self.rel.as_mut().map(|(a, _)| (RELARB, a.look())));
+                board.set_edges(edges.into_iter().filter(|(id, _)| on(*id)));
             }
             board.observe(t, outputs);
         }
@@ -4007,6 +4130,15 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     roll.top_ups.cash += adjust.cash;
                     roll.top_ups.base += adjust.base;
                 }
+            }
+        }
+        // What an actor that is about to start needs, the same way.
+        if let Some(changes) = &mut self.changes
+            && let Ok(at) = key.t.checked_add(SimDuration(1))
+            && at <= self.end
+        {
+            for adjust in changes.take_grants() {
+                cx.push_control(at, Control::Adjust(adjust))?;
             }
         }
         let Some(slot) = Slot::from_key(key.class, key.sub) else {
@@ -4290,8 +4422,9 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                 // With a roster a book has several makers: each moves the
                 // side that leads first, then each the other side, so no
                 // maker's new quote trades with another's stale one.
-                let passes =
-                    self.cfg.market.is_some_and(|m| m.has_roster()) || !self.cfg.desks.is_empty();
+                let passes = self.cfg.market.is_some_and(|m| m.has_roster())
+                    || !self.desks.is_empty()
+                    || self.linear.len() > LINEAR_BOOKS as usize;
                 self.desks.deltas(cx, &marks);
                 for m in &marks {
                     if passes {
@@ -4345,12 +4478,16 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     t.marks(cx, &marks, index);
                 }
                 self.arm_requotes(cx)?;
+                self.follow_changes(cx);
             }
             Delivery::Feed(id, msg, index, _) => {
                 let Some(feed) = self.feeds.get_mut(id as usize) else {
                     return Ok(());
                 };
                 feed.deliver(&msg);
+                if id == 0 {
+                    self.refilled(cx, &msg);
+                }
                 if id == 0
                     && let Some((a, slot)) = &mut self.rel
                 {
@@ -4426,6 +4563,7 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     );
                 }
             }
+            Delivery::Report(agent, _) if self.muted(agent) => {}
             Delivery::Report(agent, report) => match self.who.get(&agent) {
                 Some(Who::Linear(n)) => {
                     if let Some((m, slot)) = self.linear.get_mut(*n) {
@@ -4582,6 +4720,9 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     }
                 }
             }
+            Delivery::Wake(agent)
+                if matches!(self.who.get(&agent), Some(Who::Noise(n))
+                    if !self.wakes(*n, agent, cx.now())) => {}
             Delivery::Wake(agent) => {
                 // The market's activity at this wakeup sets the next gap
                 // (feat/volume-activity).
@@ -5198,19 +5339,23 @@ pub fn run_with_ingress_and_hub<
     run_live(cfg, mode, ingress, hub, None)
 }
 
-/// Where a run writes what its operator sees of it. Nothing in the run reads
-/// it back.
+/// Where a run writes what its operator sees of it, and takes the changes of
+/// its actors from.
 #[derive(Debug, Clone)]
 pub struct Watch {
     /// The arbitrageurs' packages, for the run's status.
     pub packages: Arc<xynthex_ws::status::Packages>,
     /// The accounts and the books, once a second (ADR 0033).
     pub venue: Arc<xynthex_ws::venue_state::VenueState>,
+    /// The changes of the actors while the run goes on, the one thing here
+    /// the run reads: each is on the tape by what it causes.
+    pub live: Option<Arc<crate::live_actors::LiveActors>>,
 }
 
 /// As [`run_with_ingress_and_hub`], writing what an operator sees of the run
-/// to `watch`. Nothing in the run reads it, so its records and hashes are
-/// the same with it and without.
+/// to `watch`. The run reads the changes of the actors from it and nothing
+/// else, so without one its records and hashes are the same with it and
+/// without.
 ///
 /// # Panics
 ///
@@ -5233,13 +5378,24 @@ pub fn run_live<
         true,
         None,
         |d, h, c, t, s| {
+            let mut live = None;
             if let Some(w) = watch {
                 h.packages = Some(w.packages);
-                let board = crate::board::Board::new(w.venue);
-                h.board = Some(board.with_hedged(cfg.hedged.iter().copied()));
+                let reserves = cfg.reserves.ids().into_iter().flatten().map(AccountId);
+                let board = crate::board::Board::new(w.venue)
+                    .with_hedged(cfg.hedged.iter().copied())
+                    .with_hidden(reserves);
+                h.board = Some(board);
+                h.changes = w.live.clone().map(changes::Changes::new);
+                live = w.live;
             }
-            d.run_with_ingress_and_hub(h, c, t, s, mode, ingress, hub)
-                .ok()
+            let results = d
+                .run_with_ingress_and_hub(h, c, t, s, mode, ingress, hub)
+                .ok();
+            if let Some(live) = live {
+                live.end();
+            }
+            results
         },
     )
 }
@@ -5319,8 +5475,9 @@ fn run_inner<'a>(
         &mut setter,
     );
     let summary = tape.writer.seal().expect("tape seal");
-    let noise_sent = hooks.noise.iter().map(|(n, _)| n.sent()).sum();
-    let noise_late = hooks.noise.iter().map(|(n, _)| n.late()).sum();
+    let noise = hooks.noise.iter();
+    let noise_sent = noise.clone().map(|(n, _)| n.sent()).sum::<u64>() + hooks.noise_past.0;
+    let noise_late = noise.map(|(n, _)| n.late()).sum::<u64>() + hooks.noise_past.1;
     let requotes = hooks.options.iter().map(|(m, _)| m.requotes()).sum();
     let relation_arb = hooks.rel.take().map(|(a, _)| a);
     RFullRun {

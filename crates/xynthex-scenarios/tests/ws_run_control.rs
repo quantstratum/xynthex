@@ -386,6 +386,8 @@ fn only_the_operator_reads_the_state_of_the_venue() {
             open_orders: Digits(2),
             orders: Digits(3),
             rejected: Digits(0),
+            requotes: Digits(5),
+            trades: Digits(1),
             volume: p("0"),
             liquidated: Some(LiquidationLine {
                 count: 2,
@@ -397,6 +399,8 @@ fn only_the_operator_reads_the_state_of_the_venue() {
             positions: 1,
             net: p("-1"),
             hedges: None,
+            quote: None,
+            edge: None,
             lines: vec![PositionLine {
                 symbol: "XYZ-PERP".to_owned(),
                 side: Some("short"),
@@ -412,6 +416,9 @@ fn only_the_operator_reads_the_state_of_the_venue() {
         (Some("5"), Some("1"))
     );
     assert_eq!(v["accounts"][0]["openOrders"], "2");
+    assert_eq!(v["accounts"][0]["requotes"], "5");
+    assert_eq!(v["accounts"][0]["trades"], "1");
+    assert_eq!(v["accounts"][0].get("quote"), None);
     assert_eq!(v["accounts"][0]["hedge"], true);
     assert_eq!(
         v["accounts"][0]["liquidated"],
