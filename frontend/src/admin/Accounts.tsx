@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { onTabKeys, tabProps } from '../ui/tabs';
 import ui from '../ui/ui.module.css';
 import { grouped, messageOf, utc } from './api';
@@ -200,11 +200,14 @@ function Body({
   const [limit, setLimit] = useState(PAGE);
   /** Its number, as the address has it. */
   const [chosen, setChosen] = useState<string | null>(first.number === '' ? null : first.number);
+  /** The row's button that opened the drawer; none when the address did. */
+  const opener = useRef<HTMLElement | null>(null);
   // Another address of this section: a link, or the browser's Back.
   useEffect(() => {
     const onHash = () => {
       if (location.hash.split('/')[0] !== '#accounts') return;
       const asked = askedOf(location.hash);
+      opener.current = null;
       setTab(asked.tab);
       setSearch(asked.number);
       setLimit(PAGE);
@@ -332,7 +335,8 @@ function Body({
                         type="button"
                         className={`${styles.rowLink} ${ui.num}`}
                         aria-expanded={isOpen(r)}
-                        onClick={() => {
+                        onClick={(e) => {
+                          opener.current = e.currentTarget;
                           setChosen(isOpen(r) ? null : String(r.id));
                         }}
                       >
@@ -416,6 +420,7 @@ function Body({
           over={over}
           at={at}
           onError={onError}
+          openerRef={opener}
           onClose={() => {
             setChosen(null);
           }}
@@ -444,6 +449,7 @@ function AccountDrawer({
   over,
   at,
   onError,
+  openerRef,
   onClose,
 }: {
   row: Row;
@@ -453,6 +459,7 @@ function AccountDrawer({
   /** The reading's instant: the positions are read again with each one. */
   at: number;
   onError: (e: unknown) => boolean;
+  openerRef: RefObject<HTMLElement | null>;
   onClose: () => void;
 }) {
   const { id, user, actor, account } = row;
@@ -490,7 +497,7 @@ function AccountDrawer({
       : [user.email ?? 'no email', `since ${utc(user.createdAt).slice(0, 10)}`]),
   ];
   return (
-    <Drawer title={String(id)} caption={about.join(' · ')} onClose={onClose}>
+    <Drawer title={String(id)} caption={about.join(' · ')} openerRef={openerRef} onClose={onClose}>
       {account === undefined ? (
         <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
           {over

@@ -18,8 +18,11 @@ export function Drawer({
 }: {
   title: string;
   caption: string;
-  /** The button that opened it, when it is not its row's. */
-  openerRef?: RefObject<HTMLElement | null>;
+  /**
+   * The button that opened it; none when it opened with the page, or by a link of another
+   * section. Not what has the focus: that is the row of the drawer this one took the place of.
+   */
+  openerRef: RefObject<HTMLElement | null>;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -32,13 +35,11 @@ export function Drawer({
     close.current = onClose;
   });
   useEffect(() => {
-    // Opened by a link of another section, which is gone: closed, it leaves
-    // the focus on its row.
-    const at = openerRef?.current ?? document.activeElement;
+    // With no button to go back to, closed, it leaves the focus on its row.
     const from =
-      at === null || at === document.body
-        ? document.querySelector('main tr[data-chosen] [aria-expanded="true"]')
-        : at;
+      openerRef.current ??
+      document.querySelector('main tr[data-chosen] [aria-expanded="true"]') ??
+      document.activeElement;
     heading.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented) close.current();

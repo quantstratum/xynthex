@@ -18,13 +18,16 @@ the project uses [Semantic Versioning](https://semver.org/).
 ### Added
 
 - The admin panel warns, in Actors and in the form of a market maker, when the inventory limits of the active market
-  makers of a future add up to less than 250,000 lots, in this run or in the next one.
+  makers of a future add up to less than 250,000 lots, in this run or in the next one. The message of a save that
+  changes one of them says it too, and screen readers hear both.
 
 ### Fixed
 
 - After "Best ask" or "Best bid" by keyboard, the order book stays at the best price as better ones come. The focus stays
   on the button until an arrow, Home, End or Tab takes it on, so a screen reader does not read every change.
 - Closing a dialog of the admin panel gives the focus back to its button in Safari too, where it fell to the page.
+- In Actors, Accounts and the audit log of the admin panel, closing or saving a detail opened while another was open
+  leaves the focus on its own row, where it went to the row of the first one.
 - No new administrator can be called "unknown" or "deployment", the names the audit log gives the system.
 - Enter or Space on a level of the order book picks the price it was pressed on, once, or none if that level went before
   Space was let go.

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState, type RefObject } from 'react';
 import { Icon } from '../ui/Icon';
 import ui from '../ui/ui.module.css';
 import {
@@ -59,17 +59,24 @@ function Result({ of }: { of: string }) {
 function ChangeDrawer({
   of: e,
   changes,
+  openerRef,
   onClose,
 }: {
   of: AuditEntry;
   changes: RosterChange;
+  openerRef: RefObject<HTMLElement | null>;
   onClose: () => void;
 }) {
   const configured = changes.actors
     .map((c) => ({ c, rows: changedOf(c) }))
     .filter((a) => a.rows.length > 0);
   return (
-    <Drawer title={e.action} caption={`${utc(e.at, 'second')} · by ${e.by}`} onClose={onClose}>
+    <Drawer
+      title={e.action}
+      caption={`${utc(e.at, 'second')} · by ${e.by}`}
+      openerRef={openerRef}
+      onClose={onClose}
+    >
       {changes.cut > 0 && (
         <p
           className={`${ui.caption} ${styles.warn} ${styles.flat}`}
@@ -119,6 +126,8 @@ export function AuditLog({ onError }: { onError: (e: unknown) => boolean }) {
   const [olderFailed, setOlderFailed] = useState<{ of: AuditFilter; why: string } | null>(null);
   /** The entry whose whole change is shown. */
   const [open, setOpen] = useState<number | null>(null);
+  /** Its row's button. */
+  const opener = useRef<HTMLElement | null>(null);
   const rows = useRef<HTMLTableSectionElement>(null);
   const olderButton = useRef<HTMLButtonElement>(null);
   /** Where the entries just asked for start, when the focus goes to them. */
@@ -301,7 +310,8 @@ export function AuditLog({ onError }: { onError: (e: unknown) => boolean }) {
                               type="button"
                               className={styles.rowLink}
                               aria-expanded={e.id === open}
-                              onClick={() => {
+                              onClick={(click) => {
+                                opener.current = click.currentTarget;
                                 setOpen(e.id === open ? null : e.id);
                               }}
                             >
@@ -372,6 +382,7 @@ export function AuditLog({ onError }: { onError: (e: unknown) => boolean }) {
             key={opened.id}
             of={opened}
             changes={opened.changes}
+            openerRef={opener}
             onClose={() => {
               setOpen(null);
             }}

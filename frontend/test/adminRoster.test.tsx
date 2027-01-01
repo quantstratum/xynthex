@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // The actors of the next runs (ADR 0033 section 3), changed in the panel.
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -469,6 +469,8 @@ describe('what the market makers of the futures may hold', () => {
   });
 
   it('warns in the page and as it is typed, and does not stop the save', async () => {
+    const toView = vi.fn();
+    Element.prototype.scrollIntoView = toView;
     const big = entry('mm-fut-2', { ...maker('future'), limit: 500_000 });
     const all = [entry('mm-spot-2', maker('spot')), big, entry('retail-1', retail)];
     const it = page(roster(all, { running: { revision: '3', source: 'stored', actors: all } }));
@@ -482,12 +484,75 @@ describe('what the market makers of the futures may hold', () => {
       `With these settings, the inventory limits on each future add up to 30,000 lots from the next run. ${WHY}`,
     );
     await userEvent.click(screen.getByRole('button', { name: 'Save for next run' }));
-    await screen.findByText('mm-fut-2 saved.');
-    expect(it.sent[0]?.actors?.[1]?.actor.limit).toBe(20_000);
     // The service's answer has the actors of the build in this run: 5,000 and the base.
-    screen.getByText(
-      `The inventory limits on each future add up to 15,000 lots in this run and 30,000 lots from the next. ${WHY}`,
+    const low = `The inventory limits on each future add up to 15,000 lots in this run and 30,000 lots from the next. ${WHY}`;
+    // Said where the page goes after the save too, and read out (N262).
+    const said = await screen.findByText(`mm-fut-2 saved. ${low}`);
+    expect(said.closest('[role="status"]')).not.toBeNull();
+    // The focus is on its row again: the message comes into view by itself.
+    expect(document.activeElement?.textContent).toBe('mm-fut-2.f1');
+    expect(toView.mock.contexts).toEqual([said]);
+    expect(it.sent[0]?.actors?.[1]?.actor.limit).toBe(20_000);
+    screen.getByText(low);
+    // Not with the save of one that has no part in it.
+    await userEvent.click(screen.getByRole('button', { name: 'mm-spot-2' }));
+    const levels = screen.getByLabelText('Levels a side');
+    await userEvent.clear(levels);
+    await userEvent.type(levels, '7');
+    await userEvent.click(screen.getByRole('button', { name: 'Save for next run' }));
+    await screen.findByText('mm-spot-2 saved.');
+    expect(toView).toHaveBeenCalledTimes(1);
+    screen.getByText(low);
+  });
+
+  it('is read out in the form once the typing rests (N262)', async () => {
+    page();
+    await screen.findByRole('button', { name: 'Add actor' });
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'mm-fut-2.f1' }));
+      const limit = screen.getByLabelText('Inventory limit');
+      const form = within(limit.closest('form') as HTMLFormElement);
+      const status = form.getByRole('status');
+      const heard: string[] = [];
+      for (const typed of ['2', '20', '200', '2000', '20000']) {
+        fireEvent.change(limit, { target: { value: typed } });
+        act(() => {
+          vi.advanceTimersByTime(300);
+        });
+        heard.push(status.textContent);
+      }
+      expect(heard).toEqual(['', '', '', '', '']);
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(status.textContent).toMatch(
+        /^With these settings, .* 30,000 lots from the next run\./,
+      );
+      // The one on screen is the same, and is not read twice.
+      expect(form.getByText(status.textContent, { selector: 'p' }).ariaHidden).toBe('true');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('is not said while the limit is wrong (N263)', async () => {
+    const several = entry(
+      'mm-desk-1',
+      withValue(newDesk(['spot', 'future']), 'linear.limit', '100'),
     );
+    const all = [several, entry('retail-1', retail)];
+    page(roster(all, { running: { revision: '3', source: 'stored', actors: all } }));
+    await screen.findByRole('button', { name: 'Add actor' });
+    fireEvent.click(screen.getByRole('button', { name: 'mm-desk-1' }));
+    const limit = screen.getByLabelText('Inventory limit a book');
+    const low = () => screen.queryAllByText(/^With these settings/, { selector: 'p' }).length;
+    expect(low()).toBe(1);
+    fireEvent.change(limit, { target: { value: '1880' } });
+    expect(limit.getAttribute('aria-invalid')).toBe('true');
+    expect(low()).toBe(0);
+    fireEvent.change(limit, { target: { value: '200' } });
+    expect(low()).toBe(1);
   });
 });
 
@@ -541,6 +606,18 @@ describe('the page', () => {
     expect(screen.getByText('1 change starts with the next run.')).toBeDefined();
   });
 
+  it('saved from a form opened over another, leaves the focus on its own row (N264)', async () => {
+    page(roster([entry('mm-spot-2', maker('spot')), entry('mm-fut-2', maker('future'))]));
+    await userEvent.click(await screen.findByRole('button', { name: 'mm-fut-2.f1' }));
+    await userEvent.click(screen.getByRole('button', { name: 'mm-spot-2' }));
+    const levels = screen.getByLabelText('Levels a side');
+    await userEvent.clear(levels);
+    await userEvent.type(levels, '7');
+    await userEvent.click(screen.getByRole('button', { name: 'Save for next run' }));
+    await screen.findByText(/^mm-spot-2 saved/);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'mm-spot-2' }));
+  });
+
   it('leaves the actors every run has alone', async () => {
     page();
     await screen.findByRole('button', { name: 'Add actor' });
@@ -556,7 +633,9 @@ describe('the page', () => {
     await userEvent.click(row('mm-fut-2.f1').getByRole('checkbox'));
     expect(row('mm-fut-2.f2').getByRole<HTMLInputElement>('checkbox').checked).toBe(true);
     await userEvent.click(screen.getByRole('button', { name: 'Deactivate' }));
-    const said = await screen.findByText('mm-fut-2 off from the next run.');
+    const said = await screen.findByText(
+      /^mm-fut-2 off from the next run\. The inventory limits on each future add up to /,
+    );
     // The button is gone: the focus is on what it did.
     expect(document.activeElement).toBe(said);
     expect(it.sent[0]?.actors?.map((e) => e.enabled)).toEqual([true, false, true]);
