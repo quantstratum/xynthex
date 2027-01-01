@@ -37,6 +37,14 @@ the project uses [Semantic Versioning](https://semver.org/).
   side at every mark. It applies to saved actors too. A run with one writes version 24 of the manifest; one of
   version 21 or 22 replays as it ran.
 
+## [1.2.117] - 2027-01-01
+
+### Changed
+
+- The simulated clock falls behind less after each mark: the arbitrageur keeps the best prices of its books and looks
+  again only at the strikes whose prices changed, where it read every book again at each message. No result of a run
+  changes.
+
 ## [1.2.116] - 2027-01-01
 
 ### Added
