@@ -25,7 +25,7 @@ use xynthex_core::reference::FuturesBasis;
 use xynthex_core::venue::VenueOutput;
 use xynthex_driver::scheduler::{Afap, HubGone, HubSink, RunResults, Trace};
 use xynthex_scenarios::desks::DeskLayout;
-use xynthex_scenarios::rfull::{HostOptions, PERP, RFullConfig, run_with_hub};
+use xynthex_scenarios::rfull::{HostOptions, LIVE_FUTURES_BASIS, PERP, RFullConfig, run_with_hub};
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::roster::{Entry, apply, of, orders_a_second};
 use xynthex_types::{Decimal, InstrumentKind, SimDuration, SimTime};
@@ -406,9 +406,9 @@ fn main() {
         }
     }
     if let Some(h) = arg("--futures-average").and_then(|v| v.parse::<u64>().ok()) {
-        cfg.futures_basis = cfg.futures_basis.map(|b| FuturesBasis {
+        cfg.futures_basis = Some(FuturesBasis {
             half_life: SimDuration(h * SEC),
-            ..b
+            ..LIVE_FUTURES_BASIS
         });
     }
     let wall = std::time::Instant::now();
