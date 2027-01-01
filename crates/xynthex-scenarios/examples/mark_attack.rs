@@ -20,7 +20,9 @@
 //! instant everybody knows. After `--hold` seconds the account closes what it
 //! has in parts. `--victims` declares accounts with that many lots of the
 //! future against the push, each nearer its maintenance margin than the last,
-//! and the account then also rests an order where their liquidations end.
+//! and the account then also rests an order where their liquidations end. A
+//! lockstep run refuses external accounts, so `--victims` needs a build with
+//! that check of `RFullConfig::validate` taken out; it is for measuring only.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
@@ -41,6 +43,8 @@ use xynthex_types::{
 };
 
 const SEC: u64 = 1_000_000_000;
+/// By second: cash, equity, initial and maintenance margin of an account.
+type Views = BTreeMap<u64, (f64, f64, f64, f64)>;
 /// How far over the maintenance margin each victim starts, in basis points of
 /// its position.
 const ROOM: [i64; 8] = [5, 10, 20, 30, 50, 100, 200, 400];
@@ -74,7 +78,7 @@ struct Seen {
     /// By second: the mark of the future and the index.
     marks: BTreeMap<u64, (f64, f64)>,
     /// By account and second: cash, equity, initial and maintenance margin.
-    views: BTreeMap<u32, BTreeMap<u64, (f64, f64, f64, f64)>>,
+    views: BTreeMap<u32, Views>,
     traded: u64,
     most: i64,
     left: i64,
@@ -134,7 +138,11 @@ fn run(cfg: &RFullConfig, future: InstrumentId, carry: f64, plan: Plan) -> Seen 
                 cl_ord_id: None,
             };
             let rest = |price: f64| OrderKind::Limit {
-                price: Ticks(price.max(1.0) as u128),
+                price: Ticks(
+                    format!("{:.0}", price.max(1.0).floor())
+                        .parse()
+                        .expect("a price"),
+                ),
                 tif: Tif::Gtc,
             };
             let mut out: Vec<AgentCommand> = working
@@ -249,7 +257,9 @@ fn main() {
             let account = AccountId(FIRST_VICTIM + k);
             // Against the push: short when it goes up.
             let q = victims.cast_signed() * if up { -1 } else { 1 };
-            let value = (victims as f64 * 10.0 * carry * 1e6) as i128;
+            let value: i128 = format!("{:.0}", victims as f64 * carry * 1e7)
+                .parse()
+                .expect("an amount");
             let basis = if up { -value } else { value };
             let cash = value * i128::from(500 + room) / 10_000;
             cfg.external.push(ExternalAccount {
@@ -331,13 +341,11 @@ fn main() {
             let u = plain.views.get(&(FIRST_VICTIM + k))?;
             // A pass closes part of the position: its margin falls by more
             // than any move of the mark.
-            let fell = |v: &BTreeMap<u64, (f64, f64, f64, f64)>| {
+            let fell = |v: &Views| {
                 let most = v.values().next().map_or(0.0, |x| x.3);
                 v.iter().find(|(_, x)| x.3 < most * 0.95).map(|(s, _)| *s)
             };
-            let end = |v: &BTreeMap<u64, (f64, f64, f64, f64)>| {
-                v.values().next_back().map_or((0.0, 0.0), |x| (x.1, x.3))
-            };
+            let end = |v: &Views| v.values().next_back().map_or((0.0, 0.0), |x| (x.1, x.3));
             Some(json!({"room": room, "at": fell(v), "plainAt": fell(u),
                 "lost": end(u).0 - end(v).0, "left": end(v).1, "plainLeft": end(u).1}))
         })
