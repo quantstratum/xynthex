@@ -5,14 +5,17 @@ import { grouped, messageOf, utc } from './api';
 import { Drawer } from './Drawer';
 import {
   accountsOf,
+  activityFacts,
   count,
   hedgeFacts,
   liquidationFacts,
   money,
   netText,
   readAccount,
+  rests,
   sideText,
   targetOf,
+  whyIdle,
   xyz,
   type Account,
   type AccountDetail,
@@ -238,6 +241,7 @@ function Body({
   const nothing = here.length === 0;
   // Before the first second of a run nobody knows: that is not "none".
   const unknown = state.venue?.accounts === undefined;
+  const actors = new Map((state.venue?.actors ?? []).map((a) => [a.id, a]));
   return (
     <div className={styles.split}>
       <section className={styles.panel} aria-label="Accounts">
@@ -315,6 +319,7 @@ function Body({
                   <th>Equity, USDC</th>
                   <th>Positions</th>
                   <th>Live orders</th>
+                  <th>Trades, run</th>
                   <th>Sessions</th>
                   <th>Last seen</th>
                 </tr>
@@ -364,7 +369,14 @@ function Body({
                       {r.account?.positions ?? '—'}
                     </td>
                     <td data-label="Live orders">
-                      {r.account === undefined ? '—' : count(r.account.openOrders)}
+                      {r.account === undefined
+                        ? '—'
+                        : rests(actors.get(r.id))
+                          ? count(r.account.openOrders)
+                          : 'n/a'}
+                    </td>
+                    <td data-label="Trades">
+                      {r.account?.trades === undefined ? '—' : count(r.account.trades)}
                     </td>
                     <td data-label="Sessions">{r.account?.sessions ?? '—'}</td>
                     <td data-label="Last seen">
@@ -445,6 +457,11 @@ function AccountDrawer({
 }) {
   const { id, user, actor, account } = row;
   const here = account !== undefined;
+  const of = venue?.actors.find((a) => a.id === id);
+  const idle =
+    over || of === undefined || account === undefined || venue?.off?.includes(id) === true
+      ? null
+      : whyIdle(of, account);
   const [detail, setDetail] = useState<AccountDetail | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   useEffect(() => {
@@ -491,18 +508,14 @@ function AccountDrawer({
               ['Equity change, run', <Pnl key="pnl" of={account.change} />],
               ['Volume, run', `${xyz(account.volume)} XYZ`],
               ['Net delta, XYZ', <Net key="net" of={account.net} />],
-              ...hedgeFacts(
-                venue?.actors.find((a) => a.id === id),
-                account,
-              ),
-              ['Live orders', count(account.openOrders)],
-              ['Orders, run', count(account.orders)],
-              ['Rejected, run', count(account.rejected)],
+              ...hedgeFacts(of, account),
+              ...activityFacts(of, account),
               ...liquidationFacts(account.liquidated),
               ['Open sessions', grouped(account.sessions)],
               ['Position mode', account.hedge ? 'Hedge' : 'One way'],
             ]}
           />
+          {idle !== null && <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>{idle}</p>}
           <p className={`${ui.caption} ${ui.muted} ${styles.flat}`}>
             Trading PnL leaves out what the price did to the XYZ the account started the run with;
             the equity change has it. {netText(account)}

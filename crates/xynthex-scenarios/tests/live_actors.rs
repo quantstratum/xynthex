@@ -1,6 +1,7 @@
 //! The changes of the actors while a run goes on (ADR 0033 sections 4 and
 //! 5), and the reserve accounts they use.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -8,6 +9,7 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 use xynthex_core::ledger::{Asset, LedgerAccount};
+use xynthex_core::orders::Owner;
 use xynthex_core::outputs::CoreOutput;
 use xynthex_core::venue::{AccountAdjust, VenueInput, VenueOutput, VenueStep};
 use xynthex_driver::scheduler::{
@@ -27,7 +29,7 @@ use xynthex_scenarios::run_files::{
 };
 use xynthex_types::{AccountId, Decimal, Seq, SimTime};
 use xynthex_ws::RosterRefused;
-use xynthex_ws::venue_state::VenueState;
+use xynthex_ws::venue_state::{AccountLine, VenueState};
 
 #[path = "support/mod.rs"]
 mod support;
@@ -140,6 +142,9 @@ struct Admin<'a> {
     last: SimTime,
     /// Orders accepted of each account, by second.
     orders: BTreeMap<u32, BTreeSet<u64>>,
+    /// The new orders of each second, by account, refused ones too, and the
+    /// requotes of all.
+    sent: BTreeMap<u64, (BTreeMap<u32, u64>, u64)>,
     /// Cash and base quanta that came into the venue.
     came: (i128, i128),
 }
@@ -153,9 +158,24 @@ impl HubSink<Out> for Admin<'_> {
         self.last = t;
         let second = (t.0 - self.from.0) / 1_000_000_000;
         for o in outputs {
+            if let VenueOutput::Core(c) = &o.0 {
+                let of = self.sent.entry(second).or_default();
+                match c {
+                    CoreOutput::Accepted {
+                        owner: Owner::Agent(a),
+                        ..
+                    }
+                    | CoreOutput::Rejected {
+                        owner: Owner::Agent(a),
+                        ..
+                    } => *of.0.entry(a.0).or_default() += 1,
+                    CoreOutput::Replaced { .. } => of.1 += 1,
+                    _ => {}
+                }
+            }
             match &o.0 {
                 VenueOutput::Core(CoreOutput::Accepted {
-                    owner: xynthex_core::orders::Owner::Agent(a),
+                    owner: Owner::Agent(a),
                     ..
                 }) => {
                     self.orders.entry(a.0).or_default().insert(second);
@@ -184,6 +204,7 @@ struct Ran {
     /// The ids of the accounts an operator is shown.
     shown: BTreeSet<u32>,
     orders: BTreeMap<u32, BTreeSet<u64>>,
+    sent: BTreeMap<u64, (BTreeMap<u32, u64>, u64)>,
     dir: support::RunDir,
     runs: PathBuf,
     store: RosterStore,
@@ -217,11 +238,23 @@ impl Ran {
 /// administrator who does `script`. Checks what every such run must keep:
 /// no money but what the adjustments brought, and a replay that verifies.
 fn changed(name: &str, seconds: u64, script: Script<'_>) -> (Ran, Arc<VenueState>) {
+    changed_with(name, seconds, Some(2), script)
+}
+
+/// As [`changed`], with `strikes` a chain or those of the hosted market.
+fn changed_with(
+    name: &str,
+    seconds: u64,
+    strikes: Option<u32>,
+    script: Script<'_>,
+) -> (Ran, Arc<VenueState>) {
     let runs = std::env::temp_dir().join(format!("xynthex-live-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&runs);
     std::fs::create_dir_all(&runs).expect("runs");
     let mut cfg = RFullConfig::hosted_market(7, seconds);
-    cfg.strikes.count = 2;
+    if let Some(n) = strikes {
+        cfg.strikes.count = n;
+    }
     assert_eq!(restore_roster(&mut cfg, &runs), None);
     let mut store = RosterStore::open(&cfg, &runs).expect("the live market");
     let mut rows = actors(&cfg);
@@ -245,6 +278,7 @@ fn changed(name: &str, seconds: u64, script: Script<'_>) -> (Ran, Arc<VenueState
         board: Board::new(Arc::default()),
         last: cfg.start,
         orders: BTreeMap::new(),
+        sent: BTreeMap::new(),
         came: (0, 0),
     };
     let watch = Watch {
@@ -279,6 +313,7 @@ fn changed(name: &str, seconds: u64, script: Script<'_>) -> (Ran, Arc<VenueState
         .map(|a| (a.id, (u128::from(a.open_orders.0), a.positions)))
         .collect();
     let orders = std::mem::take(&mut hub.orders);
+    let sent = std::mem::take(&mut hub.sent);
     drop(hub);
 
     let dir = support::RunDir::new(&format!("live-{name}"));
@@ -286,11 +321,18 @@ fn changed(name: &str, seconds: u64, script: Script<'_>) -> (Ran, Arc<VenueState
     replay_any(&dir, &fingerprint_input(), false).expect("replays");
     live.mark(&dir, &m.run.run_id).expect("marked");
     let shown = venue.now().expect("written");
+    // What an arbitrageur waits for, while it has not traded.
+    let waits = |a: &&AccountLine| a.edge.as_ref().is_some_and(|e| e.best.is_some());
+    assert!(shown.accounts.iter().any(|a| waits(&a)));
+    for a in shown.accounts.iter().filter(waits) {
+        assert_eq!(a.trades.0, 0, "{}", a.id);
+    }
     let shown = shown.accounts.iter().map(|a| a.id).collect();
     let ran = Ran {
         end,
         shown,
         orders,
+        sent,
         dir,
         runs,
         store,
@@ -498,6 +540,168 @@ fn actors_take_new_parameters() {
     assert_eq!(spot.params[0].value, "7", "{spot:?}");
     assert_eq!(row("retail-2").expect("its row").name, "slow");
     assert_eq!(ran.live("retail-2"), Value::Null, "nothing to change");
+}
+
+/// An arbitrageur that holds packages is not started again, which would
+/// forget them: it waits for the next run. It can be stopped.
+#[test]
+fn an_arbitrageur_keeps_its_packages() {
+    let ids = ["arb-relation-1", "arb-relation-4"];
+    let held = RefCell::new(Vec::new());
+    let tau = |s: &RosterStore, tau: &str| {
+        now(s, &ids, |a| {
+            for id in &ids {
+                let arb = &mut at(a, id)["actor"];
+                // The funding of a thousand intervals pays any fee.
+                arb["relations"] = json!(["perpBasis"]);
+                arb["basisIntervals"] = json!(1_000);
+                arb["tau"] = json!(tau);
+            }
+        })
+    };
+    let script: Script<'_> = vec![
+        (
+            5,
+            Box::new(|s| {
+                assert_eq!(tau(s, "0.001")["live"]["waiting"], json!([]));
+            }),
+        ),
+        (
+            120,
+            Box::new(|s| {
+                let doc = tau(s, "0.002");
+                for w in doc["live"]["waiting"].as_array().expect("a list") {
+                    let id = w["id"].as_str().expect("its id").to_owned();
+                    let why = w["reason"].as_str().expect("why");
+                    assert!(why.contains("lose track"), "{why}");
+                    let runs = at(&mut doc["running"]["actors"].clone(), &id).clone();
+                    assert_eq!(runs["actor"]["tau"], "0.001", "{id} runs as it did");
+                    held.borrow_mut().push(id);
+                }
+                assert!(!held.borrow().is_empty(), "one holds packages by now");
+            }),
+        ),
+        (
+            125,
+            Box::new(|s| {
+                let held = held.borrow();
+                let one = held[0].as_str();
+                let doc = now(s, &[one], |a| at(a, one)["enabled"] = json!(false));
+                assert_eq!(
+                    doc["live"]["waiting"].as_array().map(Vec::len),
+                    Some(held.len() - 1)
+                );
+            }),
+        ),
+        (
+            130,
+            Box::new(|s| {
+                // It closes what it held: not yet a new start either.
+                let held = held.borrow();
+                let one = held[0].as_str();
+                let doc = now(s, &[one], |a| at(a, one)["enabled"] = json!(true));
+                assert_eq!(
+                    doc["live"]["waiting"].as_array().map(Vec::len),
+                    Some(held.len())
+                );
+            }),
+        ),
+    ];
+    let (ran, venue) = changed("hold", 290, script);
+    let held = held.into_inner();
+    assert_eq!(ran.live(&held[0])["state"], "off");
+    let agents = ran.agents(&venue, &held[0]);
+    assert_eq!(ran.store.off(), agents);
+    for a in agents {
+        assert_eq!(ran.end.get(&a), Some(&(0, 0)), "it left something");
+    }
+}
+
+/// Forty traders with positions in hundreds of series, and the market maker
+/// that quotes them, close at once (P66): the orders of each second stay
+/// within the limit, with those of the actors that go on, and every one of
+/// them gets on with it.
+#[test]
+fn closing_stays_within_the_limit_of_orders() {
+    let traders: Vec<String> = (1..=40).map(|n| format!("retail-{n}")).collect();
+    let mut all: Vec<&str> = traders.iter().map(String::as_str).collect();
+    let room = RefCell::new(0);
+    let began = RefCell::new(BTreeMap::new());
+    let left = |s: &RosterStore| -> BTreeMap<String, Decimal> {
+        let doc = s.show();
+        let rows = doc["live"]["actors"].as_array().expect("a list");
+        let of = |a: &Value| {
+            let left = a["left"].as_str().expect("XYZ").parse().expect("decimal");
+            (a["id"].as_str().expect("its id").to_owned(), left)
+        };
+        rows.iter().map(of).collect()
+    };
+    let only = all.clone();
+    all.push("mm-options-2");
+    let script: Script<'_> = vec![
+        (
+            2,
+            Box::new(|s| {
+                let doc = now(s, &only, |a| {
+                    for id in &only {
+                        let t = &mut at(a, id)["actor"];
+                        t["meanGapNs"] = json!(100_000_000);
+                        (t["minLots"], t["maxLots"]) = (json!(1), json!(1));
+                        (t["spot"], t["option"]) = (json!(1), json!(10));
+                        (t["future"], t["perpetual"]) = (json!(0), json!(0));
+                    }
+                });
+                assert_eq!(doc["live"]["waiting"], json!([]), "{}", doc["live"]);
+            }),
+        ),
+        (
+            60,
+            Box::new(|s| {
+                let doc = now(s, &all, |a| {
+                    for id in &all {
+                        at(a, id)["enabled"] = json!(false);
+                    }
+                });
+                let runs = doc["live"]["ordersPerSecond"].as_u64().expect("a number");
+                *room.borrow_mut() = 7_300 - runs;
+            }),
+        ),
+        (
+            66,
+            Box::new(|s| {
+                *began.borrow_mut() = left(s);
+                let revision = s.show()["revision"].as_str().expect("one").parse();
+                let revision = revision.expect("a number");
+                for id in &all {
+                    s.close(revision, id).expect("it closes");
+                }
+            }),
+        ),
+    ];
+    let (ran, venue) = changed_with("limit", 105, None, script);
+    let (room, began) = (room.into_inner(), began.into_inner());
+    let closing: BTreeSet<u32> = all.iter().flat_map(|id| ran.agents(&venue, id)).collect();
+    assert_eq!(closing.len(), all.len());
+    let mut most = (0, 0);
+    for (_, (orders, requotes)) in ran.sent.range(64..) {
+        let of = orders.iter().filter(|(a, _)| closing.contains(a));
+        let closes: u64 = of.map(|(_, n)| n).sum();
+        let every: u64 = orders.values().sum::<u64>() + requotes;
+        most = (most.0.max(closes), most.1.max(every));
+    }
+    println!("most in a second: {most:?}, of {room} to close with");
+    assert!(most.0 <= room, "{most:?}, {room}");
+    assert!(most.1 <= 7_300, "{most:?}");
+    let held: u64 = ran.sent[&67].0.values().sum();
+    assert!(held > 500, "there is much to close: {held}");
+    let end = left(&ran.store);
+    for id in &all {
+        let (from, to) = (began[*id], end[*id]);
+        assert!(to < from, "{id} got on with it: {from} to {to}");
+    }
+    let (from, to): (Decimal, Decimal) = (began.values().sum(), end.values().sum());
+    println!("XYZ left: {from} to {to}");
+    assert!(to * Decimal::TWO < from, "{from} to {to}");
 }
 
 /// A change that the venue has no room for now waits, whatever the roster

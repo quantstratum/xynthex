@@ -238,12 +238,28 @@ html:has(.chosen) {
 .split:has(.drawer) .table .wrap {
   min-width: 140px;
 }
+/* Beside the detail the names and the types give way, so that a status with
+   its button fits. */
+.split:has(.drawer) .table .name {
+  min-width: 80px;
+}
+.split:has(.drawer) .table .about:not([data-label]) {
+  min-width: 48px;
+}
+.split:has(.drawer) .table thead th {
+  height: 36px;
+  white-space: normal;
+}
 /* A name may have 40 letters: it goes on in the next line. */
 .table .name {
   min-width: 120px;
   max-width: 260px;
   overflow-wrap: anywhere;
   white-space: normal;
+}
+/* Words where the others have a figure. */
+.table .quiet {
+  font-family: var(--font-ui);
 }
 /* What an actor is, and its books: several go on in the next line. */
 .table .about {
@@ -495,6 +511,21 @@ html:has(.chosen) {
   flex-wrap: wrap;
   align-items: center;
   gap: 2px 8px;
+}
+/* One thing under another: what follows the badge does not widen its column. */
+.stack {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding-block: 4px;
+}
+.then {
+  display: inline-flex;
+  align-items: baseline;
+}
+.then > button {
+  padding-inline: 8px;
 }
 .fields {
   display: grid;

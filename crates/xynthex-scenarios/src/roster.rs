@@ -1702,6 +1702,11 @@ struct Live {
     /// Changes that were asked for now and wait for the next run, each with
     /// why.
     waiting: BTreeMap<String, String>,
+    /// How many asks the run had.
+    asks: u64,
+    /// The asks of the arbitrageurs, which the run may refuse: each with its
+    /// number, its entry and what ran before it.
+    before: Vec<(u64, String, Option<Entry>)>,
 }
 
 fn entry<'a>(list: &'a [Entry], id: &str) -> Option<&'a Entry> {
@@ -1725,8 +1730,42 @@ fn with_one(list: &[Entry], next: &[Entry], id: &str) -> Vec<Entry> {
 const NO_RESERVE: &str = "this run has no account left for another actor of its type";
 const OTHER_SEAT: &str = "another type or another book: only a new run can change it";
 const RUN_OVER: &str = "the run ended before it";
+const HOLDS: &str = "it has packages open or closing, and would lose track of them";
 
 impl Live {
+    /// Takes back what the run refused: an arbitrageur that began a package
+    /// between the ask and the run's next second.
+    fn settle(&mut self, base: &RFullConfig) {
+        let refused = self.changes.refused();
+        for number in &refused {
+            let Some(n) = self.before.iter().position(|b| b.0 == *number) else {
+                continue;
+            };
+            let (_, id, was) = self.before.remove(n);
+            // Asked for again since, it is as it was asked then.
+            if let Some(later) = self.before[n..].iter_mut().find(|b| b.1 == id) {
+                later.2 = was;
+                continue;
+            }
+            self.running = with_one(&self.running, was.as_slice(), &id);
+            self.waiting.insert(id, HOLDS.to_owned());
+        }
+        if !refused.is_empty() {
+            self.name_rows(base);
+        }
+    }
+
+    /// The agents that were stopped in this run and have nothing left.
+    fn off(&self) -> Vec<u32> {
+        let agents = self.seats.values().flat_map(|s| &s.agents).copied();
+        let off = |a: &u32| {
+            self.changes
+                .standing(*a)
+                .is_some_and(|s| s.stage == Stage::Off)
+        };
+        agents.filter(off).collect()
+    }
+
     /// Makes the actors of `ids` what they are in `next`, those that can be;
     /// the others wait, with why.
     fn take(&mut self, ids: &[String], next: &[Entry], base: &RFullConfig) {
@@ -1754,6 +1793,11 @@ impl Live {
             let asked = taken.and_then(|()| self.asked(id, next));
             match asked {
                 Ok(more) => {
+                    let arbitrageur = |s: &Seated| reserve_of(&s.kind) == 2;
+                    if !more.is_empty() && self.seats.get(id).is_some_and(arbitrageur) {
+                        let was = entry(&self.running, id).cloned();
+                        self.before.push((self.asks, id.clone(), was));
+                    }
                     self.running = running;
                     changes.extend(more);
                 }
@@ -1779,11 +1823,14 @@ impl Live {
         if self.changes.is_over() {
             return Err(RUN_OVER.to_owned());
         }
+        self.asks = self.asks.saturating_add(1);
+        let number = self.asks;
         let old = entry(&self.running, id).filter(|e| e.enabled);
         let new = entry(next, id).filter(|e| e.enabled);
         let change = |agent: u32, ask: Ask| Change {
             agent,
             entry: id.to_owned(),
+            number,
             ask,
         };
         let Some(new) = new else {
@@ -1799,6 +1846,9 @@ impl Live {
                 if old.is_some_and(|o| o.actor == new.actor) {
                     // Another name at most.
                     return Ok(Vec::new());
+                }
+                if s.agents.iter().any(|a| self.changes.is_holding(*a)) {
+                    return Err(HOLDS.to_owned());
                 }
                 s.agents.clone()
             }
@@ -1825,6 +1875,9 @@ impl Live {
     /// The rows of the board after a change: each actor that runs as it runs
     /// now, and those that stopped as they were.
     fn name_rows(&self, base: &RFullConfig) {
+        // What closes shares the limit with what runs.
+        let runs = orders_a_second(&self.running, base);
+        self.changes.set_room(MAX_ORDERS.saturating_sub(runs));
         let Ok(cfg) = apply(&self.running, base) else {
             return;
         };
@@ -2034,12 +2087,23 @@ impl RosterStore {
             free: cfg.reserves.ids().map(Iterator::collect),
             reserves: cfg.reserves,
             waiting: BTreeMap::new(),
+            asks: 0,
+            before: Vec::new(),
         }));
     }
 
     fn live(&self) -> Option<MutexGuard<'_, Live>> {
         let live = self.live.as_ref()?;
-        Some(live.lock().unwrap_or_else(PoisonError::into_inner))
+        let mut live = live.lock().unwrap_or_else(PoisonError::into_inner);
+        live.settle(&self.base);
+        Some(live)
+    }
+
+    /// The agents that were stopped in this run and have nothing left: the
+    /// operator does not count them as running.
+    #[must_use]
+    pub fn off(&self) -> Vec<u32> {
+        self.live().map_or_else(Vec::new, |l| l.off())
     }
 
     /// Names the actors of the board after the roster the run started with,
@@ -2135,6 +2199,7 @@ impl RosterStore {
             let changes = agents.iter().map(|a| Change {
                 agent: *a,
                 entry: actor.to_owned(),
+                number: live.asks,
                 ask: Ask::CloseNow,
             });
             live.changes.ask(changes.collect())
@@ -2194,7 +2259,14 @@ impl RosterStore {
             let live = self.live();
             let running = live.as_ref().map_or(&[][..], |l| &l.running);
             let next = actors.as_deref().unwrap_or(&self.factory);
-            let gone = |id: &&String| entry(next, id).is_none() && entry(running, id).is_none();
+            let lists = [
+                next,
+                running,
+                kept.actors.as_deref().unwrap_or(&self.factory),
+            ];
+            // One that is only saved leaves the list; the run has nothing of
+            // it to change.
+            let gone = |id: &&String| lists.iter().all(|l| entry(l, id).is_none());
             if let Some(id) = now.iter().find(gone) {
                 return Err(RosterRefused::Invalid {
                     actor: Some(id.clone()),
@@ -2224,5 +2296,205 @@ impl RosterStore {
             live.take(now, next, &self.base);
         }
         Ok(self.document(&kept))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xynthex_types::SimTime;
+
+    const ID: &str = "arb-relation-1";
+
+    struct Run {
+        store: RosterStore,
+        changes: Arc<LiveActors>,
+        agent: u32,
+        runs: PathBuf,
+    }
+
+    impl Drop for Run {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.runs);
+        }
+    }
+
+    impl Run {
+        fn new(name: &str) -> Self {
+            let runs = std::env::temp_dir().join(format!("xynthex-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&runs);
+            std::fs::create_dir_all(&runs).expect("runs");
+            let cfg = RFullConfig::hosted_market(7, 60);
+            let mut store = RosterStore::open(&cfg, &runs).expect("the live market");
+            let mut rows = crate::board::actors(&cfg);
+            store.name(&mut rows, &cfg);
+            let agent = rows.iter().find(|a| a.entry.as_deref() == Some(ID));
+            let agent = agent.expect("its row").id;
+            let changes = Arc::new(LiveActors::default());
+            store.attach(&cfg, Arc::clone(&changes), Arc::new(VenueState::new(rows)));
+            Self {
+                store,
+                changes,
+                agent,
+                runs,
+            }
+        }
+
+        /// Asks for the arbitrageur as `f` leaves it, now.
+        fn ask(&self, f: impl FnOnce(&mut Value)) -> Value {
+            let doc = self.store.show();
+            let revision = doc["revision"].as_str().and_then(|r| r.parse().ok());
+            let mut actors = doc["actors"].clone();
+            let list = actors.as_array_mut().expect("a list");
+            f(list.iter_mut().find(|a| a["id"] == ID).expect("it"));
+            self.store
+                .keep_and_take(revision.expect("a number"), Some(actors), &[ID.to_owned()])
+                .expect("kept")
+        }
+
+        fn tau(&self, tau: &str) -> Value {
+            self.ask(|a| a["actor"]["tau"] = json!(tau))
+        }
+
+        /// The run's next second, which refuses to start it again as long as
+        /// `refuses` says so of the number of the ask.
+        fn second(&self, refuses: impl Fn(u64) -> bool) {
+            self.changes.take(SimTime(0), |c| {
+                !matches!(c.ask, Ask::Run(_)) || !refuses(c.number)
+            });
+        }
+
+        /// What runs now, and why the rest waits.
+        fn now(&self) -> (Value, Value) {
+            let doc = self.store.show();
+            let of = doc["running"]["actors"].as_array().expect("a list");
+            let runs = of.iter().find(|a| a["id"] == ID).expect("it").clone();
+            (runs, doc["live"]["waiting"].clone())
+        }
+    }
+
+    /// An arbitrageur that holds packages keeps them: new parameters wait
+    /// for the next run and say why, and stopping it does not.
+    #[test]
+    fn an_arbitrageur_that_holds_packages_waits() {
+        let run = Run::new("arb-holds");
+        let (was, _) = run.now();
+        run.changes.publish([], BTreeSet::from([run.agent]));
+        let doc = run.tau("0.017");
+        assert_eq!(doc["live"]["waiting"][0]["reason"], HOLDS);
+        assert_eq!(run.now().0, was);
+        run.second(|_| false);
+        assert_eq!(run.store.show()["live"]["changes"], 0);
+        // Another name alone forgets nothing.
+        let doc = run.ask(|a| {
+            a["actor"] = was["actor"].clone();
+            a["name"] = json!("carry");
+        });
+        assert_eq!(doc["live"]["waiting"], json!([]));
+        let doc = run.ask(|a| a["enabled"] = json!(false));
+        assert_eq!(doc["live"]["waiting"], json!([]));
+        assert_eq!(doc["live"]["actors"][0]["state"], "changing");
+        assert_eq!(run.store.off(), Vec::<u32>::new());
+        let off = Standing {
+            stage: Stage::Off,
+            left: Decimal::ZERO,
+            of: Decimal::ZERO,
+            at_once: false,
+        };
+        run.second(|_| false);
+        run.changes.publish([(run.agent, off)], BTreeSet::new());
+        assert_eq!(run.store.off(), [run.agent]);
+    }
+
+    /// Several removed now go together: those the run has, one that is only
+    /// saved and one that waits (P65). One that is nowhere refuses them all.
+    #[test]
+    fn several_are_removed_at_once() {
+        let run = Run::new("remove-several");
+        let put = |f: &dyn Fn(&mut Vec<Value>), now: &[&str]| {
+            let doc = run.store.show();
+            let revision = doc["revision"].as_str().and_then(|r| r.parse().ok());
+            let mut actors = doc["actors"].clone();
+            f(actors.as_array_mut().expect("a list"));
+            let now: Vec<String> = now.iter().map(|s| (*s).to_owned()).collect();
+            let revision = revision.expect("a number");
+            run.store.keep_and_take(revision, Some(actors), &now)
+        };
+        let add = |id: &'static str| {
+            move |all: &mut Vec<Value>| {
+                let mut e = all
+                    .iter()
+                    .find(|a| a["id"] == "retail-1")
+                    .expect("it")
+                    .clone();
+                (e["id"], e["name"]) = (json!(id), json!(id));
+                e["actor"]["buyPerMille"] = json!(480);
+                all.push(e);
+            }
+        };
+        put(&add("saved"), &[]).expect("kept");
+        // No account is left for this one.
+        run.store.live().expect("live").free = [const { Vec::new() }; 4];
+        let doc = put(&add("waits"), &["waits"]).expect("kept");
+        assert_eq!(doc["live"]["waiting"][0]["id"], "waits");
+
+        let gone = ["saved", "waits", "retail-1", "retail-2"];
+        let remove = |all: &mut Vec<Value>| {
+            all.retain(|a| !gone.iter().any(|id| a["id"] == *id));
+        };
+        let before = run.store.show();
+        let refused = put(&remove, &["saved", "retail-1", "nobody"]);
+        let nobody = RosterRefused::Invalid {
+            actor: Some("nobody".to_owned()),
+            reason: "no such actor".to_owned(),
+        };
+        assert_eq!(refused, Err(nobody));
+        assert_eq!(run.store.show(), before, "nothing was kept");
+
+        let doc = put(&remove, &gone).expect("all of them");
+        assert_eq!(doc["live"]["waiting"], json!([]));
+        let has = |list: &Value, id: &str| {
+            let all = list.as_array().expect("a list");
+            all.iter().any(|a| a["id"] == id)
+        };
+        for id in gone {
+            assert!(!has(&doc["actors"], id) && !has(&doc["running"]["actors"], id));
+            assert_eq!(has(&doc["live"]["actors"], id), id.starts_with("retail"));
+        }
+    }
+
+    /// One that begins a package between the ask and the run's next second
+    /// goes on as it was, however many times it was asked for meanwhile.
+    #[test]
+    fn what_the_run_refuses_is_taken_back() {
+        let run = Run::new("arb-refused");
+        let (was, _) = run.now();
+        let first = run.tau("0.017");
+        assert_eq!(first["live"]["waiting"], json!([]));
+        run.tau("0.018");
+        run.second(|_| true);
+        let (now, waiting) = run.now();
+        assert_eq!(now, was);
+        assert_eq!(waiting[0]["id"], ID);
+        assert_eq!(waiting[0]["reason"], HOLDS);
+        let live = &run.store.show()["live"];
+        assert_eq!((&live["changes"], &live["actors"]), (&json!(0), &json!([])));
+
+        // The last one is taken, and the one before it is not missed.
+        run.tau("0.019");
+        run.tau("0.022");
+        run.second(|n| n == 3);
+        let (now, waiting) = run.now();
+        assert_eq!(now["actor"]["tau"], "0.022");
+        assert_eq!(waiting, json!([]));
+
+        // Refused, and stopped before the roster heard of it.
+        run.tau("0.021");
+        run.ask(|a| a["enabled"] = json!(false));
+        run.second(|_| true);
+        let (now, waiting) = run.now();
+        assert_eq!(now["enabled"], false);
+        assert_eq!(waiting, json!([]));
+        assert_eq!(run.store.show()["live"]["changes"], 2);
     }
 }

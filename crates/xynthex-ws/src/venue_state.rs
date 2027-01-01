@@ -88,6 +88,27 @@ pub struct LiquidationLine {
     pub outcome: Option<&'static str>,
 }
 
+/// How far a quote is from the middle of its book, beside the best one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QuoteLine {
+    /// The book.
+    pub symbol: String,
+    /// Its distance, in basis points of the middle price.
+    pub own: Published,
+    /// That of the best bid and the best ask: half the spread.
+    pub best: Published,
+}
+
+/// What an arbitrageur waits for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EdgeLine {
+    /// USDC the best package left after its fees at the last look; `null`
+    /// when the books could not price any.
+    pub best: Option<Published>,
+    /// USDC one has to leave more than.
+    pub above: Published,
+}
+
 /// What one account has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -119,6 +140,11 @@ pub struct AccountLine {
     pub orders: Digits,
     /// Its orders rejected in the run.
     pub rejected: Digits,
+    /// The times it moved an order of its own in the run: a market maker
+    /// keeps its orders and changes their price.
+    pub requotes: Digits,
+    /// Its trades in the run, one for each fill.
+    pub trades: Digits,
     /// XYZ traded in the run.
     pub volume: Published,
     /// Its liquidations in the run; `null` without one.
@@ -139,6 +165,12 @@ pub struct AccountLine {
     /// The hedges it sent in the run; `null` for an account that is of no
     /// market maker that hedges.
     pub hedges: Option<Digits>,
+    /// While it has not traded and quotes: its quote nearest to the best one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quote: Option<QuoteLine>,
+    /// While it has not traded and looks for packages: what it waits for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edge: Option<EdgeLine>,
     /// The positions, left out of the list of accounts.
     #[serde(skip)]
     pub lines: Vec<PositionLine>,

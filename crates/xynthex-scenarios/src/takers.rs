@@ -1430,6 +1430,40 @@ impl TakerHost {
         }
     }
 
+    /// Whether `agent` is an arbitrageur with a package under way or open: it
+    /// alone knows which of its positions belong together.
+    pub(crate) fn has_packages(&self, agent: AgentId) -> bool {
+        self.is_working(agent)
+            || matches!(self.who.get(&agent), Some(Who::Relation(n))
+                if self.relation.get(*n).is_some_and(|r| !r.arb.positions().is_empty()))
+    }
+
+    /// What each arbitrageur waits for, those that are off too, by account.
+    pub(crate) fn edges(&mut self) -> Vec<(u32, (Option<Decimal>, Decimal))> {
+        let mut all = Vec::new();
+        for (agent, who) in &self.who {
+            let edge = match who {
+                Who::Parity(n) => {
+                    let arb = self.parity.get_mut(*n).and_then(|p| p.arb.as_mut());
+                    arb.map(|(a, _, _)| a.look())
+                }
+                Who::Relation(n) => self.relation.get_mut(*n).map(|r| r.arb.look()),
+                _ => None,
+            };
+            all.extend(edge.map(|e| (agent.0, e)));
+        }
+        all
+    }
+
+    /// The arbitrageurs, those that are off too.
+    pub(crate) fn arbitrageurs(&self) -> impl Iterator<Item = AgentId> {
+        let arb = |w: &Who| matches!(w, Who::Parity(_) | Who::Relation(_));
+        self.who
+            .iter()
+            .filter(move |(_, w)| arb(w))
+            .map(|(a, _)| *a)
+    }
+
     /// Starts the taker of `spec` in the place of the one `seat` names, or
     /// after the others of its type when the run never had it. False when
     /// the one there is of another type, or `spec` is not a taker's.
