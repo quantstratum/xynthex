@@ -13,6 +13,7 @@ the project uses [Semantic Versioning](https://semver.org/).
 - After "Best ask" or "Best bid" by keyboard, the order book stays at the best price as better ones come. The focus stays
   on the button until an arrow, Home, End or Tab takes it on, so a screen reader does not read every change.
 - Closing a dialog of the admin panel gives the focus back to its button in Safari too, where it fell to the page.
+- No new administrator can be called "unknown" or "deployment", the names the audit log gives the system.
 - Enter or Space on a level of the order book picks the price it was pressed on, once, or none if that level went before
   Space was let go.
 

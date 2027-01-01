@@ -230,7 +230,8 @@ export function AuditLog({ onError }: { onError: (e: unknown) => boolean }) {
                 }}
               >
                 <option value="">By anyone</option>
-                {[...names, ...OTHERS].map((n) => (
+                {/* An administrator of before may have one of those names. */}
+                {[...new Set([...names, ...OTHERS])].map((n) => (
                   <option key={n} value={n}>
                     {`By ${n}`}
                   </option>

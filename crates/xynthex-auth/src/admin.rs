@@ -141,6 +141,20 @@ fn username_problem(username: &str) -> Option<&'static str> {
     (!ok).then_some("username: 3 to 32 letters, digits or -")
 }
 
+/// Who the log names for what no administrator did: the deployment's secret
+/// and command, and a sign in that nobody known tried.
+pub(crate) const DEPLOYMENT: &str = "deployment";
+const UNKNOWN: &str = "unknown";
+
+/// Why `username` cannot be a new one: the log would not tell its
+/// administrator from the system. One made before keeps it.
+fn reserved_problem(username: &str) -> Option<&'static str> {
+    [DEPLOYMENT, UNKNOWN]
+        .iter()
+        .any(|name| username.eq_ignore_ascii_case(name))
+        .then_some("That username is reserved.")
+}
+
 /// Why `password` cannot be the one of `username`.
 fn password_problem(password: &str, username: &str) -> Option<&'static str> {
     if !(MIN_PASSWORD_CHARS..=MAX_PASSWORD_CHARS).contains(&password.chars().count()) {
@@ -177,8 +191,11 @@ pub fn bootstrap(db: &AuthDb, path: &FsPath, cost: PasswordCost) -> Result<(), S
         return Ok(());
     }
     let (username, password) = read_secret(path)?;
+    if let Some(problem) = reserved_problem(&username) {
+        return Err(format!("{}: {problem}", path.display()));
+    }
     let stored = hash_password(&password, cost).ok_or("the password could not be hashed")?;
-    db.admin_create(&username, &stored, "deployment", now_unix_secs())
+    db.admin_create(&username, &stored, DEPLOYMENT, now_unix_secs())
         .map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -191,6 +208,15 @@ pub fn bootstrap(db: &AuthDb, path: &FsPath, cost: PasswordCost) -> Result<(), S
 /// Why nothing was done, in words for the terminal.
 pub fn recover(db: &AuthDb, path: &FsPath, cost: PasswordCost) -> Result<String, String> {
     let (username, password) = read_secret(path)?;
+    // One there already gets back in; a new one cannot have the name.
+    if let Some(problem) = reserved_problem(&username)
+        && db
+            .admin_known(&username)
+            .map_err(|e| e.to_string())?
+            .is_none()
+    {
+        return Err(format!("{}: {problem}", path.display()));
+    }
     let stored = hash_password(&password, cost).ok_or("the password could not be hashed")?;
     db.admin_recover(&username, &stored, now_unix_secs())
         .map_err(|e| e.to_string())?;
@@ -606,7 +632,7 @@ async fn sign_in(
     if let Err(wait) = admitted {
         if wait.starts {
             let after = format!("wait of {} s", wait.secs);
-            audit_failure(&state, "unknown", &after, "limited", "", now);
+            audit_failure(&state, UNKNOWN, &after, "limited", "", now);
         }
         return too_many(wait);
     }
@@ -643,7 +669,7 @@ async fn sign_in(
         });
         let (by, disabled) = known
             .as_ref()
-            .map_or(("unknown", false), |(name, off)| (name.as_str(), *off));
+            .map_or((UNKNOWN, false), |(name, off)| (name.as_str(), *off));
         let reason = if disabled { "disabled" } else { "" };
         audit_failure(&state, by, "", "refused", reason, now);
         return json_err(StatusCode::UNAUTHORIZED, "username or password is wrong");
@@ -782,7 +808,7 @@ async fn add_admin(
         Err(r) => return *r,
     };
     let username = body.username.trim();
-    if let Some(problem) = username_problem(username) {
+    if let Some(problem) = username_problem(username).or_else(|| reserved_problem(username)) {
         return json_err(StatusCode::BAD_REQUEST, problem);
     }
     let password = temporary_password();
@@ -1110,6 +1136,42 @@ mod tests {
             .map(|a| a.username)
             .collect();
         assert_eq!(names, ["ops"]);
+        std::fs::remove_dir_all(&dir).expect("clean");
+    }
+
+    /// The log names the system with two words: no new administrator gets
+    /// one, from the secret or the command, and one made before gets back in.
+    #[test]
+    fn a_secret_with_a_name_of_the_log_makes_nobody() {
+        let dir = std::env::temp_dir().join(format!("xyn-admin-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("secret");
+        let db = AuthDb::open_in_memory().expect("db");
+        for name in ["unknown", "Deployment"] {
+            std::fs::write(&path, format!("{name}\nnot a real one")).expect("write");
+            for refused in [
+                bootstrap(&db, &path, CHEAP).expect_err("no panel"),
+                recover(&db, &path, CHEAP).expect_err("nobody to recover"),
+            ] {
+                assert!(
+                    refused.ends_with(": That username is reserved."),
+                    "{refused}"
+                );
+                assert!(!refused.contains("not a real one"), "{refused}");
+            }
+            assert_eq!(db.admin_count().expect("count"), 0);
+        }
+        let old = hash_password("an old password", CHEAP).expect("hash");
+        db.admin_create("deployment", &old, "ops", 1_000)
+            .expect("create")
+            .expect("made");
+        bootstrap(&db, &path, CHEAP).expect("on, with the one there is");
+        recover(&db, &path, CHEAP).expect("back in");
+        let (_, stored) = db
+            .admin_password("deployment")
+            .expect("read")
+            .expect("there");
+        assert!(password_matches("not a real one", &stored));
         std::fs::remove_dir_all(&dir).expect("clean");
     }
 

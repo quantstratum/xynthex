@@ -452,7 +452,7 @@ impl AuthDb {
         write_audit(
             &tx,
             &NewAudit {
-                by: "deployment",
+                by: crate::admin::DEPLOYMENT,
                 area: "administrators",
                 action: "Recover",
                 target: username,

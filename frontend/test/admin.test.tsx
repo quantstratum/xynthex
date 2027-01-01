@@ -363,6 +363,45 @@ describe('the audit log', () => {
   });
 });
 
+describe('an administrator with a name of the log', () => {
+  const routes = {
+    'GET /session': () => ({ body: session }),
+    'GET /administrators': () => ({
+      body: { administrators: [admin('a1', 'ops'), admin('a2', 'unknown')] },
+    }),
+    'GET /audit': () => ({ body: { entries: [entry(9)], total: 1 } }),
+  };
+
+  it('is once in the filter (N260)', async () => {
+    location.hash = '#audit';
+    service(routes);
+    render(<Admin />);
+    await screen.findByRole('option', { name: 'By ops' });
+    expect(
+      within(screen.getByLabelText('By'))
+        .getAllByRole('option')
+        .map((o) => o.textContent),
+    ).toEqual(['By anyone', 'By ops', 'By unknown', 'By deployment']);
+  });
+
+  it('is not made: the form says why (N260)', async () => {
+    service({
+      ...routes,
+      'POST /administrators': () => ({
+        status: 400,
+        body: { error: 'That username is reserved.' },
+      }),
+    });
+    const user = userEvent.setup();
+    render(<Admin />);
+    await user.click(await screen.findByRole('button', { name: 'Add administrator' }));
+    const dialog = within(screen.getByRole('dialog'));
+    await user.type(dialog.getByRole('textbox'), 'Deployment');
+    await user.click(dialog.getByRole('button', { name: 'Add administrator' }));
+    expect((await dialog.findByRole('alert')).textContent).toBe('That username is reserved.');
+  });
+});
+
 describe('the keyboard', () => {
   const night = admin('a2', 'night', { sessions: 2 });
   const spare = admin('a3', 'spare', { disabled: true, sessions: 0 });
