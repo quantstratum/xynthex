@@ -8,6 +8,17 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- In the live market an account with positions stays at most 30 s below zero. Then auto-deleveraging closes them at the
+  mark and the insurance fund pays what is missing. Before, an account whose positions no book closed stayed below zero
+  for minutes with nothing paid. A return above zero for less than 30 s does not start the count again (ADR 0014,
+  section 5.1; QA P71).
+- When the insurance fund does not cover every account below zero together, they are closed at once and share it in
+  proportion to what each is missing, where the first in account order took it all (QA P71).
+- A run of the live market writes version 26 of the manifest's fundamental block, and a checkpoint with an account below
+  zero is schema 4. A build before this one refuses both. A run recorded before replays without the bound.
+
 ### Fixed
 
 - A liquidation sells the XYZ of an account that holds more than 1,000 of it. It asked for the whole holding in one order

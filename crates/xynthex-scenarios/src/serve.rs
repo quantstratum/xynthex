@@ -4028,8 +4028,8 @@ mod tests {
             .expect("manifest")
             .fundamental
             .version,
-            crate::run_files::RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE,
-            "recorded, so a replay rebuilds the grid, the makers, the takers, their activity, the desks' terms, the transient impact and the slippage cap of options"
+            crate::run_files::RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT,
+            "recorded, so a replay rebuilds the grid, the makers, the takers, their activity, the desks' terms, the transient impact, the slippage cap of options and the bound on a shortfall"
         );
         // The first run, at the preset's 09:00 UTC: the next grid instant
         // is 16:00, not 17:00.

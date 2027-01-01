@@ -5,8 +5,10 @@ use crate::checkpoint::codec::{Ck, R};
 use crate::checkpoint::{
     BookSection, Checkpoint, CheckpointError, CheckpointHeader, KIND_BOOK, KIND_FUNDING, KIND_GATE,
     KIND_GRID, KIND_LEDGER, KIND_ORDERS, KIND_REFERENCE, KIND_SESSIONS, KIND_SLOTS, KIND_TRIGGERS,
-    KIND_VENUE, RestoreError, SCHEMA_HEDGE, SCHEMA_ORDER_FLAGS, SegmentMeta, refuse, section,
+    KIND_VENUE, RestoreError, SCHEMA_BANKRUPT, SCHEMA_HEDGE, SCHEMA_ORDER_FLAGS, SegmentMeta,
+    refuse, section,
 };
+use crate::liquidation::BankruptClock;
 use crate::orders::{OrderEntry, OrderFlags, Owner, UsedIds};
 use crate::router::{Book, BookOrder, Iceberg, InstrumentStatus, user_id};
 use crate::sessions::Sessions;
@@ -96,6 +98,7 @@ impl Venue {
             due: _,
             liquidation_orders,
             earmarks,
+            bankrupt,
             adl_max_shift: _,
             sessions: _,
             triggers: _,
@@ -113,7 +116,12 @@ impl Venue {
             liquidation_orders: *liquidation_orders,
             earmarks: earmarks.clone(),
         };
-        put(KIND_VENUE, &scalars, &mut out)?;
+        let mut venue = crate::checkpoint::codec::bytes_of(&scalars)?;
+        // Schema 4 (ADR 0014 section 5.1): a state with none keeps its bytes.
+        if !bankrupt.is_empty() {
+            bankrupt.put(&mut venue)?;
+        }
+        out.push((KIND_VENUE, venue));
         put(KIND_GRID, &self.state, &mut out)?;
         put(KIND_SESSIONS, &self.sessions, &mut out)?;
         out.push((KIND_TRIGGERS, self.triggers.to_bytes()?));
@@ -133,10 +141,15 @@ impl Venue {
             .map(|e| (e.id, e.flags))
             .collect();
         let mut body = crate::checkpoint::codec::bytes_of(&orders)?;
-        // Schema 3 (ADR 0028) always lists them, none included.
-        let schema = if !self.exchange.ledger().hedged().is_empty() {
+        // Schemas 3 (ADR 0028) and 4 always list them, none included.
+        let hedged = !self.exchange.ledger().hedged().is_empty();
+        let schema = if !bankrupt.is_empty() || hedged {
             flags.put(&mut body)?;
-            SCHEMA_HEDGE
+            if bankrupt.is_empty() {
+                SCHEMA_HEDGE
+            } else {
+                SCHEMA_BANKRUPT
+            }
         } else if flags.is_empty() {
             1
         } else {
@@ -173,7 +186,9 @@ impl Venue {
             put(KIND_BOOK, &BookSection { instrument, orders }, &mut out)?;
         }
         let mut ledger = Vec::new();
-        self.exchange.ledger().put_state(&mut ledger)?;
+        self.exchange
+            .ledger()
+            .put_state(&mut ledger, schema >= SCHEMA_HEDGE)?;
         out.push((KIND_LEDGER, ledger));
         let mut refs = Vec::new();
         self.refs.put_state(&mut refs)?;
@@ -228,7 +243,23 @@ impl Venue {
             let kind = *kind;
             match kind {
                 KIND_VENUE => {
-                    let s: Scalars = section(kind, body, Scalars::get)?;
+                    let timed = checkpoint.header.schema >= SCHEMA_BANKRUPT;
+                    let (s, bankrupt): (Scalars, BTreeMap<AccountId, BankruptClock>) =
+                        section(kind, body, |d: &mut Decoder<'_>| {
+                            let s = Scalars::get(d)?;
+                            let bankrupt = if timed { Ck::get(d)? } else { BTreeMap::new() };
+                            Ok((s, bankrupt))
+                        })?;
+                    if timed && bankrupt.is_empty() {
+                        return Err(refuse(kind, "schema 4 with no timed shortfall"));
+                    }
+                    // The clocks are of a run with the bound: one without it
+                    // would drop them in silence.
+                    let waits = self.liquidation.is_some_and(|l| l.bankrupt_wait.is_some());
+                    if timed && !waits {
+                        return Err(refuse(kind, "timed shortfalls without liq.bankrupt_wait"));
+                    }
+                    self.bankrupt = bankrupt;
                     if s.applied != checkpoint.header.applied {
                         return Err(refuse(kind, "applied differs from the header's"));
                     }
@@ -322,6 +353,11 @@ impl Venue {
                             .ledger_mut()
                             .get_state(d, checkpoint.header.schema >= SCHEMA_HEDGE)
                     })?;
+                    if checkpoint.header.schema == SCHEMA_HEDGE
+                        && self.exchange.ledger().hedged().is_empty()
+                    {
+                        return Err(refuse(kind, "schema 3 with no hedged account"));
+                    }
                     let participants: Vec<AccountId> =
                         self.exchange.ledger().participants().collect();
                     // The views of 2.8 follow the configuration's order, and
@@ -462,7 +498,10 @@ impl Venue {
             return fail(format!("reference state of unlisted instrument {id}"));
         }
         let known = |a: &AccountId| self.accounts.contains(a) || self.sessions.is_external(*a);
-        if !self.in_liquidation.iter().all(known) || !self.earmarks.keys().all(known) {
+        if !self.in_liquidation.iter().all(known)
+            || !self.earmarks.keys().all(known)
+            || !self.bankrupt.keys().all(known)
+        {
             return fail("a liquidation of an unknown account".to_owned());
         }
         if !self.sessions.is_consistent() {

@@ -525,13 +525,16 @@ pub const MAX_CARRIED: usize = 65_536;
 /// further than 1 % from the mark; ten levels a book offered to the plan, the `MaintenanceBuffer` target (a pass closes
 /// what brings the account back above maintenance with a tenth to spare, QA
 /// N34; `Maintenance` until 1.2.25) and the default `largest-mm` order (XM6-19:
-/// `cash-first` is refused until the margin-rs release that supports it).
+/// `cash-first` is refused until the margin-rs release that supports it). An
+/// account with positions stays at most 30 s with a shortfall (section 5.1, QA
+/// P71): then auto-deleveraging closes them, the insurance fund paying first.
 pub const LIVE_LIQUIDATION: LiquidationParams = LiquidationParams {
     max_slippage: Decimal::from_parts(1, 0, 0, false, 2),
     option_max_slippage: Some(Decimal::from_parts(5, 0, 0, false, 2)),
     max_levels: 10,
     target: xynthex_core::liquidation::Target::MaintenanceBuffer,
     order: xynthex_core::liquidation::Order::LargestMm,
+    bankrupt_wait: Some(SimDuration(30_000_000_000)),
 };
 
 /// The live market's insurance fund (ADR 0014 section 4; ECON 10.5): an
@@ -1618,6 +1621,7 @@ impl RFullConfig {
                 max_levels: 10,
                 target: xynthex_core::liquidation::Target::Flat,
                 order: xynthex_core::liquidation::Order::LargestMm,
+                bankrupt_wait: None,
             }),
             fund: Some(FundParams {
                 endowment: if covered {
@@ -1738,8 +1742,9 @@ impl RFullConfig {
     /// (feat/liquidation-impact; ADR 0014 amendment): [`LIVE_LIQUIDATION`]
     /// and the insurance fund [`LIVE_FUND`]. Recorded in the risk record of
     /// the initial config block, which every R-FULL version from 2 carries,
-    /// so only the options' own slippage cap moves the version
-    /// ([`crate::run_files::RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE`]).
+    /// so only the options' own slippage cap and the bound on a shortfall move
+    /// the version ([`crate::run_files::RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE`],
+    /// [`crate::run_files::RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT`]).
     #[must_use]
     pub fn with_live_liquidation(self) -> Self {
         Self {

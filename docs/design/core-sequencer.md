@@ -1884,6 +1884,7 @@ in the Dependencies group (ADR 0008).
 | `pm.linear_spread_floor_mm` | rate of `G` in `mm` | 0.5 % |
 | `liq.max_slippage` | the furthest a liquidation order trades from the mark (`I_t` for spot), in `[0, 1)`; the live market declares 0.01 (ADR 0014 section 4.2) | 0.05 |
 | `liq.option_max_slippage` | the same for an order on an option, a share of its mark, in `[0, 1)`; the live market declares 0.05. Recorded around the fundamental block, R-FULL version 24, only when declared | unset: `liq.max_slippage` |
+| `liq.bankrupt_wait` | how long an account with positions may have a shortfall before auto-deleveraging closes them, the fund paying first, above zero; with it the fund is shared by the shortfalls it does not cover together (ADR 0014 section 5.1); the live market declares 30 s. Recorded around the fundamental block, R-FULL version 26, only when declared | unset: no bound |
 | `liq.max_levels` | the most opposite-side book levels per instrument offered to the plan | required: a manifest without it is refused with a typed error |
 | `liq.target` | where the plan stops: `Maintenance`, the `Default` exit condition `cash >= 0` and `collateral >= mm` (DES-ECON 11.1), or `Flat` | `Maintenance` |
 | `liq.order` | the order of the plan's positions (ADR 0014 section 4.1, D12, xynthex#2): `largest-mm`, maintenance requirement largest first, ties by instrument id, as margin-rs orders it; or `cash-first`, the cash a close at the mark brings largest first. `cash-first` is refused at validation until a margin-rs release offers the ordering, so no config schema version records the field yet and every manifest of versions 2 to 10 reads as `largest-mm` | `largest-mm` |
@@ -2139,7 +2140,11 @@ does not know it refuses the run. The reader refuses a cap outside
 `[0, 1)`, one beside no liquidation, and a block inside of version 23 or
 24 (`liq.option_max_slippage`). With reserve accounts (version 23), that
 version goes around this one. A run without the cap keeps its block byte
-for byte.
+for byte. The bound on a shortfall (`liq.bankrupt_wait`, which the live
+presets declare) goes in the same way at version 26
+(`RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT`), around version 24 and inside version
+23; a bound of zero, one beside no liquidation, and a block inside of version
+23 or 26 are refused (`liq.bankrupt_wait`).
 
 Version 2 (XM3-20c) appends the risk record (as R-M2's version 5) to the
 initial config and the leveraged account of the liquidation variants

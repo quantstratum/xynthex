@@ -32,8 +32,8 @@ use xynthex_scenarios::rfull::{
 };
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::run_files::{
-    RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE, RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP,
-    RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE, fingerprint_input, replay_any, resim, rfull_config_of,
+    RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT, RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE,
+    RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP, fingerprint_input, replay_any, resim, rfull_config_of,
     write_rfull_run,
 };
 use xynthex_scenarios::takers::TakerProfile;
@@ -152,7 +152,7 @@ fn an_underwater_account_of_the_live_market_is_liquidated_and_the_run_replays() 
     // replayed and re-simulated to its hashes.
     let dir = support::RunDir::new("live-liquidation");
     let m = write_rfull_run(&dir, &cfg, &run, fingerprint_input()).unwrap();
-    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE);
+    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT);
     assert_eq!(rfull_config_of(&m).unwrap(), cfg);
     assert!(replay_any(&dir, &fingerprint_input(), false).is_ok());
     let r = resim(&m, &fingerprint_input()).unwrap();
@@ -184,6 +184,7 @@ fn a_run_of_1_2_119_with_liquidations_keeps_its_hashes() {
     cfg.liquidation = cfg.liquidation.map(|l| LiquidationParams {
         max_slippage: Decimal::new(5, 2),
         option_max_slippage: None,
+        bankrupt_wait: None,
         ..l
     });
     let run = run_with_mode(&cfg, &mut Afap, true);
