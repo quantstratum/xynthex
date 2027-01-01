@@ -3,7 +3,7 @@
 // orders there. It stays until it is dismissed (`store/adlBook.ts`), on
 // every screen; the same closes are lines of Account events.
 
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useId, useState, useSyncExternalStore } from 'react';
 import type { OrdersClient } from '../client/orders';
 import {
   adlGroups,
@@ -32,7 +32,7 @@ import { useOrdersVersion } from './RunStates';
 import { useAccount } from './Trading';
 import ui from './ui.module.css';
 
-/** The positions the notice lists; the rest are counted. */
+/** The positions the notice lists until "Show all". */
 export const NOTICE_POSITIONS = 5;
 
 /** "XYZ-PERP long": a position, or a leg of a hedged account. */
@@ -121,8 +121,12 @@ export function AdlNotice({
   );
   const closes = hidden ? [] : openCloses(text);
   const groups = adlGroups(closes);
-  const shown = groups.slice(0, NOTICE_POSITIONS);
-  const more = groups.length - shown.length;
+  const [all, setAll] = useState(false);
+  const listId = useId();
+  const folds = groups.length > NOTICE_POSITIONS;
+  // Dismissed, here or in another tab: the next notice starts folded.
+  if (all && !folds) setAll(false);
+  const shown = all ? groups : groups.slice(0, NOTICE_POSITIONS);
   const any = account !== null && groups.length > 0;
   return (
     <div className={any ? `${ui.notice} ${styles.adl}` : undefined}>
@@ -132,33 +136,57 @@ export function AdlNotice({
           <>
             <strong>{adlLead(groups)}</strong>
             {groups.length > 1 && (
-              <ul>
-                {shown.map((g) => (
-                  <li key={g.key}>{adlItem(g)}</li>
-                ))}
-                {more > 0 && <li>And {more} more, in Account events.</li>}
-              </ul>
+              // Open, it scrolls on its own: the notice never takes the screen.
+              <div
+                id={listId}
+                className={all ? styles.all : undefined}
+                role="group"
+                aria-label="closed positions"
+                tabIndex={all ? 0 : undefined}
+              >
+                <ul>
+                  {shown.map((g) => (
+                    <li key={g.key}>{adlItem(g)}</li>
+                  ))}
+                </ul>
+              </div>
             )}
             <span>{adlEffect(groups)}</span>
           </>
         )}
       </div>
       {any && (
-        <button
-          type="button"
-          className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
-          onClick={() => {
-            dismissAdl(account, closes);
-            // The button goes with the notice: the focus goes to the screen's
-            // heading, not to the start of the page.
-            const heading = document.querySelector<HTMLElement>('main h1');
-            if (heading === null) return;
-            if (!heading.hasAttribute('tabindex')) heading.tabIndex = -1;
-            heading.focus();
-          }}
-        >
-          Dismiss
-        </button>
+        // Beside the words, so that neither moves as the list opens.
+        <div className={styles.actions}>
+          {folds && (
+            <button
+              type="button"
+              className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+              aria-expanded={all}
+              aria-controls={listId}
+              onClick={() => {
+                setAll(!all);
+              }}
+            >
+              {all ? 'Show fewer' : `Show all ${String(groups.length)}`}
+            </button>
+          )}
+          <button
+            type="button"
+            className={`${ui.button} ${ui.secondaryButton} ${ui.small}`}
+            onClick={() => {
+              dismissAdl(account, closes);
+              // The button goes with the notice: the focus goes to the screen's
+              // heading, not to the start of the page.
+              const heading = document.querySelector<HTMLElement>('main h1');
+              if (heading === null) return;
+              if (!heading.hasAttribute('tabindex')) heading.tabIndex = -1;
+              heading.focus();
+            }}
+          >
+            Dismiss
+          </button>
+        </div>
       )}
     </div>
   );

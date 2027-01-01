@@ -1,4 +1,4 @@
-/* The ADL notice: its words, and Dismiss beside them at every width. */
+/* The ADL notice: its words, and its buttons beside them at every width. */
 .adl {
   align-items: flex-start;
   border-radius: 0;
@@ -15,6 +15,16 @@
   margin: 0;
   padding-left: calc(var(--space-12) + var(--space-4));
 }
-.adl > button {
+/* Every position of it, in a list that scrolls. Its height ends half way
+   through a line, so that it shows there is more where the bar is hidden. */
+.all {
+  max-height: min(40vh, 312px);
+  max-height: calc(round(down, min(40vh, 304px), 16px) + 8px);
+  overflow-y: auto;
+}
+.actions {
   flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
 }

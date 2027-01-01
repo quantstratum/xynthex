@@ -66,6 +66,7 @@ function connect({ run = 'run-1', account = 7, session = false, defined = true }
   const define = () => {
     ms.emit(definition(42, 'XYZ-PERP', 'Perpetual', 1));
     ms.emit(definition(45, 'XYZ-20270326', 'Future', 2, { expiry: '1806048000000000000' }));
+    for (let n = 1; n <= 8; n++) ms.emit(definition(50 + n, `XYZ-F${String(n)}`, 'Future', 2 + n));
   };
   if (defined) define();
   os.open();
@@ -158,6 +159,52 @@ describe('the words of an ADL close', () => {
     expect(live().textContent).toContain(
       'orders you had on these instruments were cancelled. If one of these positions was a hedge,',
     );
+  });
+
+  it('more than five: a button shows all of them and folds them again (QA N267)', () => {
+    const c = connect();
+    show(c);
+    const closes = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, k) => adl(from + k, { instrument: 50 + from + k }));
+    c.emit(...closes(1, 5));
+    expect(items()).toHaveLength(5);
+    expect(screen.queryByRole('button', { name: /^Show/ })).toBeNull();
+    c.emit(...closes(6, 7));
+    const all = screen.getByRole('button', { name: 'Show all 7' });
+    expect(items()).toHaveLength(5);
+    expect(live().textContent).not.toContain('Account events');
+    expect(live().contains(all)).toBe(false);
+    expect(all.getAttribute('aria-expanded')).toBe('false');
+    const list = screen.getByRole('group', { name: 'closed positions' });
+    expect(all.getAttribute('aria-controls')).toBe(list.id);
+    expect(list.hasAttribute('tabindex')).toBe(false);
+
+    all.focus();
+    fireEvent.click(all);
+    expect(items().map((x) => x.split(' ')[0])).toEqual(
+      [7, 6, 5, 4, 3, 2, 1].map((n) => `XYZ-F${String(n)}`),
+    );
+    expect(all.getAttribute('aria-expanded')).toBe('true');
+    expect(all.textContent).toBe('Show fewer');
+    expect(document.activeElement).toBe(all);
+    // It scrolls, so the keyboard has to reach it.
+    expect(list.tabIndex).toBe(0);
+    // Another close leaves it open, with the focus where it was.
+    c.emit(...closes(8, 8));
+    expect(items()).toHaveLength(8);
+    expect(document.activeElement).toBe(all);
+
+    fireEvent.click(all);
+    expect(items()).toHaveLength(5);
+    expect(all.textContent).toBe('Show all 8');
+    expect(document.activeElement).toBe(all);
+
+    // Dismissed while open, the next notice starts folded.
+    fireEvent.click(all);
+    dismiss();
+    c.emit(...closes(1, 7).map((x, k) => ({ ...x, acctSeq: String(20 + k) })));
+    expect(items()).toHaveLength(5);
+    screen.getByRole('button', { name: 'Show all 7' });
   });
 
   it('a hedged account: each leg is a position, and the net is not said of a leg', () => {

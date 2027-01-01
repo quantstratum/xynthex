@@ -142,7 +142,8 @@ ADL): each of those accounts has its orders on that instrument
 cancelled, and its position closed in part or in full at a price it did
 not choose, which may not be the mark. The web app then shows a notice
 on every screen with the position, the quantity and the price (the cash
-of the close over its quantity). It stays after a reload and into the
+of the close over its quantity). With more than five positions it
+lists the last five closed, and "Show all" opens the rest. It stays after a reload and into the
 next run until you choose Dismiss; logging out removes it too. Prices also move with the order flow: a
 large market order moves the index, and with it every quote, by about
 30 bp per 1,000 XYZ, and the move fades over a few minutes; however
