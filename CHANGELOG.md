@@ -14,6 +14,9 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 - A click on a level of the order book takes the price there was as it was pressed, where a row that changed before the
   release lost the click, or gave a finger another price.
+- A scrolled side of the order book is held by price: the first level shown keeps its place as levels come and go nearer
+  the best, where the rows moved under the pointer.
+- The level of the order book with the keyboard focus stays in view as the price moves, also after Home and End.
 - The wheel scrolls the order book as far as it turns with the keyboard focus on a level: the focus pulled it back each
   time it passed to another level.
 
@@ -22,9 +25,7 @@ the project uses [Semantic Versioning](https://semver.org/).
 ### Added
 
 - The order book scrolls through every level of the feed, not 20 a side: the spread row stays in place, and "Best ask"
-  and "Best bid" go back to the top of the book. A scrolled side is held by price: the first level shown keeps its place
-  as levels come and go nearer the best, where the rows moved under the pointer. The level with the keyboard focus stays
-  in view as the price moves, also after Home and End.
+  and "Best bid" go back to the top of the book.
 
 ### Changed
 
