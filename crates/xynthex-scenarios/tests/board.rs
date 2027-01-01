@@ -136,6 +136,25 @@ fn the_board_holds_the_positions_and_orders_of_the_venue() {
         .sum();
     assert!(volume > Decimal::ZERO);
     assert_eq!(traded, volume * Decimal::TWO);
+    let sides: u64 = now.accounts.iter().map(|a| a.trades.0).sum();
+    let trades: u64 = now.books.iter().map(|b| b.trades.0).sum();
+    assert_eq!(sides, trades * 2);
+    // A maker moves the orders it has; who takes never does.
+    let families: BTreeMap<u32, Family> = actors(&cfg).iter().map(|a| (a.id, a.family)).collect();
+    for a in &now.accounts {
+        let maker = families.get(&a.id) == Some(&Family::MarketMaker);
+        assert!(maker || a.requotes == Digits(0), "{}", a.id);
+    }
+    assert!(now.accounts.iter().any(|a| a.requotes.0 > a.orders.0));
+    // Who quotes and has not traded has its quote beside the best one.
+    for a in &now.accounts {
+        assert!(a.trades == Digits(0) || a.quote.is_none(), "{}", a.id);
+        if let Some(q) = &a.quote {
+            let bps = |p: &Published| p.as_str().parse::<Decimal>().expect("decimal");
+            assert!(bps(&q.own) >= bps(&q.best), "{}: {q:?}", a.id);
+        }
+    }
+    assert!(now.accounts.iter().any(|a| a.quote.is_some()));
     assert!(now.books[1].open_interest.is_some() && now.books[0].open_interest.is_none());
     assert_ne!(now.books[1].trades, Digits(0));
 

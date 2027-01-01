@@ -566,6 +566,10 @@ async fn fake_serve() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>)
         let closing = json!([{ "id": "a", "name": "first", "state": "closing", "left": "1.5" }]);
         axum::Json(json!({
             "revision": "3", "actors": one, "factory": one, "live": { "actors": closing },
+            "running": { "actors": [
+                { "id": "a", "name": "first", "enabled": true },
+                { "id": "r", "name": "runs", "enabled": true },
+            ] },
         }))
     }
     async fn close(axum::Json(v): axum::Json<Value>) -> (StatusCode, axum::Json<Value>) {
@@ -593,7 +597,11 @@ async fn fake_serve() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>)
             let said = json!({ "revision": "4", "live": { "waiting": waiting } });
             return (StatusCode::OK, axum::Json(said));
         }
-        assert!(v.get("now").is_none());
+        if v["now"] == json!(["a", "nobody"]) {
+            let said = json!({ "error": "no such actor", "actor": "nobody" });
+            return (StatusCode::BAD_REQUEST, axum::Json(said));
+        }
+        assert!(v.get("now").is_none() || v["now"] == json!(["a", "r"]));
         (StatusCode::OK, axum::Json(json!({ "revision": "4" })))
     }
     let sent = Sent::default();
@@ -809,6 +817,41 @@ async fn a_change_of_the_actors_is_recorded_with_what_changed() {
         why(2),
         (&refused, &json!("the roster changed since it was read"))
     );
+}
+
+/// Several removed now, one of them only saved and another only in the run
+/// (P65): all of them are in the log, and one that is nowhere is refused.
+#[tokio::test]
+async fn several_removed_now_are_all_recorded() {
+    let (serve, _) = fake_serve().await;
+    let site = spawn_with(true, Some(serve)).await;
+    let me = site.ready().await;
+    for (now, status) in [
+        (["a", "nobody"], StatusCode::BAD_REQUEST),
+        (["a", "r"], StatusCode::OK),
+    ] {
+        let sent = json!({ "revision": "3", "actors": [], "now": now });
+        let r = site.send(Method::PUT, "/roster", &me, Some(sent)).await;
+        assert_eq!(r.status(), status, "{now:?}");
+    }
+    let log = body(site.send(Method::GET, "/audit", &me, None).await).await;
+    let (last, refused) = (&log["entries"][0], &log["entries"][1]);
+    assert_eq!(
+        (&last["action"], &last["target"], &last["result"]),
+        (
+            &json!("Change actors now"),
+            &json!("2 actors"),
+            &json!("ok")
+        )
+    );
+    let gone = last["changes"]["actors"].as_array().expect("a list");
+    let gone: Vec<_> = gone.iter().map(|c| (&c["actor"], &c["change"])).collect();
+    let removed = json!("removed");
+    assert_eq!(
+        gone,
+        [(&json!("first"), &removed), (&json!("runs"), &removed)]
+    );
+    assert_eq!(refused["reason"], "nobody: no such actor");
 }
 
 /// ADR 0033 section 4: a change for the run under way says so in the log,

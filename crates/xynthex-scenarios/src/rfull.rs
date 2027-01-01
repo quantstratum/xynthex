@@ -3967,6 +3967,11 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                 let on = |id: u32| !changes.is_some_and(|c| c.is_muted(AgentId(id)));
                 let desks = self.desk_ids.iter().copied().zip(self.desks.deltas_now());
                 board.set_desks(desks.filter(|(id, _)| on(*id)));
+                let edges = self.takers.as_mut().map(|t| t.edges());
+                let mut edges = edges.unwrap_or_default();
+                edges.extend(self.arb.as_mut().map(|(a, _, _)| (ARB, a.look())));
+                edges.extend(self.rel.as_mut().map(|(a, _)| (RELARB, a.look())));
+                board.set_edges(edges.into_iter().filter(|(id, _)| on(*id)));
             }
             board.observe(t, outputs);
         }

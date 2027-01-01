@@ -270,6 +270,7 @@ function Body({ reading, run, venue }: { reading: Reading; run: Run; venue: Venu
   const accounts = venue.accounts ?? [];
   const byId = accountsOf(venue);
   const actorIds = new Set(venue.actors.map((a) => a.id));
+  const off = new Set(venue.off ?? []);
   const outside = accounts.filter((a) => !actorIds.has(a.id));
   const alerts = alertsOf(run, venue);
   const liquidated = liquidationsOf(venue);
@@ -407,7 +408,9 @@ function Body({ reading, run, venue }: { reading: Reading; run: Run; venue: Venu
         <h2 className={`${ui.heading} ${styles.cardTitle}`}>
           Actors
           <span className={`${ui.caption} ${ui.muted}`}>
-            {`${grouped(venue.actors.length)} in this run`}
+            {off.size === 0
+              ? `${grouped(venue.actors.length)} in this run`
+              : `${grouped(venue.actors.length - off.size)} running, ${grouped(off.size)} off`}
           </span>
           <span className={ui.spacer} />
           <a
@@ -419,7 +422,9 @@ function Body({ reading, run, venue }: { reading: Reading; run: Run; venue: Venu
         </h2>
         <div className={styles.tiles}>
           {FAMILIES.map((f) => {
-            const of = venue.actors.filter((a) => a.family === f.id);
+            const all = venue.actors.filter((a) => a.family === f.id);
+            const of = all.filter((a) => !off.has(a.id));
+            const stopped = all.length - of.length;
             const ids = new Set(of.map((a) => a.id));
             const live = total(of.flatMap((a) => byId.get(a.id)?.openOrders ?? []));
             return (
@@ -432,6 +437,7 @@ function Body({ reading, run, venue }: { reading: Reading; run: Run; venue: Venu
                         (v.accounts ?? []).filter((a) => ids.has(a.id)).map((a) => a.orders),
                       )} orders/s · ${count(String(live))} live`
                     : '—'}
+                  {stopped > 0 && ` · ${String(stopped)} off`}
                 </span>
               </div>
             );

@@ -227,6 +227,21 @@ fn an_edge_below_tau_sends_nothing() {
     assert!(r.market().is_empty());
 }
 
+/// An operator reads what the best package leaves, and reading it changes
+/// nothing of what is sent.
+#[test]
+fn a_look_shows_the_best_edge_and_changes_nothing() {
+    let mut r = run("0.2");
+    assert_eq!(r.arb.look(), (None, d("0.2")), "it looks at the next data");
+    assert!(r.market().is_empty());
+    assert_eq!(r.arb.look().0, Some(d("0.173408")));
+
+    let (mut looked, mut plain) = (run("0.1"), run("0.1"));
+    looked.arb.look();
+    assert_eq!(looked.market(), plain.market());
+    assert_eq!(looked.arb.started(), 1);
+}
+
 #[test]
 fn a_rejected_leg_unwinds_the_others_at_market() {
     let mut r = run("0.1");
