@@ -591,7 +591,8 @@ async fn fake_serve() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>)
         axum::Json(json!({
             "revision": "3", "actors": one, "factory": one, "live": { "actors": closing },
             "running": { "actors": [
-                { "id": "a", "name": "first", "enabled": true },
+                { "id": "a", "name": "first", "enabled": true,
+                  "actor": { "type": "maker", "limit": 15_000 } },
                 { "id": "r", "name": "runs", "enabled": true },
             ] },
         }))
@@ -886,7 +887,8 @@ async fn a_change_of_the_run_under_way_is_recorded_with_what_waits() {
     let (serve, _) = fake_serve().await;
     let site = spawn_with(true, Some(serve)).await;
     let me = site.ready().await;
-    let actors = json!([{ "id": "a", "name": "first", "enabled": false }]);
+    let actors = json!([{ "id": "a", "name": "first", "enabled": false,
+        "actor": { "type": "maker", "limit": 48_000 } }]);
     let sent = json!({ "revision": "3", "actors": actors, "now": ["a"] });
     let r = site.send(Method::PUT, "/roster", &me, Some(sent)).await;
     assert_eq!(r.status(), StatusCode::OK);
@@ -939,5 +941,11 @@ async fn a_change_of_the_run_under_way_is_recorded_with_what_waits() {
         why,
     ];
     assert_eq!(line(2), want);
-    assert_eq!(log["entries"][2]["changes"]["actors"][0]["enabled"], false);
+    let change = &log["entries"][2]["changes"]["actors"][0];
+    assert_eq!(change["enabled"], false);
+    // From what runs, whatever was saved (N266).
+    assert_eq!(
+        change["fields"],
+        json!([{ "key": "limit", "old": "15000", "new": "48000" }])
+    );
 }

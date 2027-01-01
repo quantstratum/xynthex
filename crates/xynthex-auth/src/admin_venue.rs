@@ -462,24 +462,12 @@ pub(crate) async fn set_roster(
             .unwrap_or_default();
         let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
         let runs = list(&kept["running"]["actors"]);
-        let mut old = list(&kept["actors"]);
-        // One that was saved without before and leaves the run now is removed
-        // by this change too.
-        let only_runs = |a: &&Value| {
-            let has = |all: &[Value]| all.iter().any(|b| b["id"] == a["id"]);
-            req.now.iter().any(|id| a["id"] == **id) && !has(&old) && !has(next)
+        let saved = list(&kept["actors"]);
+        let change = if req.now.is_empty() {
+            RosterChange::between(&saved, next)
+        } else {
+            RosterChange::now(&saved, &runs, next, &req.now)
         };
-        let leave: Vec<Value> = runs.iter().filter(only_runs).cloned().collect();
-        old.extend(leave);
-        let mut change = RosterChange::between(&old, next);
-        if change == RosterChange::default() && !req.now.is_empty() {
-            // Saved before, and now for the run under way: what it changes there.
-            let of_now = |all: &[Value]| -> Vec<Value> {
-                let asked = |a: &&Value| req.now.iter().any(|id| a["id"] == **id);
-                all.iter().filter(asked).cloned().collect()
-            };
-            change = RosterChange::between(&of_now(&runs), &of_now(next));
-        }
         let target = change.target();
         let before = format!("revision {}", kept["revision"].as_str().unwrap_or("?"));
         let action = match (&req.actors, req.now.is_empty()) {

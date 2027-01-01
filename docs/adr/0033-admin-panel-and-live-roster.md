@@ -114,7 +114,9 @@ As built:
 - `PUT /api/v1/admin/roster` takes `now`, the ids of the actors that change in
   the run under way too; `POST /api/v1/admin/roster/close` closes the rest of one
   that is closing. Both carry the revision, and answer 409 to an older one. The
-  panel reaches them through `xynthex-auth`, which logs them as it logs a save.
+  panel reaches them through `xynthex-auth`, which logs them as it logs a save: a
+  change of the run under way from what runs, and apart what it only saves for
+  the next one.
 - The roster is saved first, and refused whole if it is invalid. Then each actor
   of `now` changes or waits for the next run, and `live.waiting` in the answer
   says why: no reserve account left, another type or another book than the actor
