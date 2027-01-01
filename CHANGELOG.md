@@ -21,6 +21,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 - No new administrator can be called "unknown" or "deployment", the names the audit log gives the system.
 - Enter or Space on a level of the order book picks the price it was pressed on, once, or none if that level went before
   Space was let go.
+- A liquidation sells the XYZ of an account that holds more than 1,000 of it. It asked for the whole holding in one order
+  when the bids did not cover what was missing, the order was over the instrument's maximum and was refused at every
+  pass, and the account lost its positions with its XYZ unsold (QA P72).
+- A liquidation closes a position when the book offers more of it than the instrument's maximum order. It sent one order
+  for it all, which was refused, so a second account with one large order near the mark could keep the first from being
+  liquidated. A forced order over the maximum now goes in several, at most ten a pass for each position (QA P73).
 
 ## [1.2.121] - 2027-01-01
 
