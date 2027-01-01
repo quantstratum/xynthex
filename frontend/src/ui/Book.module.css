@@ -11,20 +11,65 @@
   flex-direction: column;
 }
 /* Both sides: the ladder fills the panel and each side gets half, the
-   best levels next to the middle row; the farther levels are cut. */
-.ladder[data-show='both'] {
+   best levels next to the middle row; the farther levels are cut, or the
+   fitted ladder scrolls to them. That one fills the panel with one side too,
+   so the middle row never scrolls away. */
+.ladder[data-show='both'],
+.ladder[data-fit='true'] {
   height: 100%;
 }
 .ladder[data-show='both'] > .asksPane,
-.ladder[data-show='both'] > .bidsPane {
+.ladder[data-show='both'] > .bidsPane,
+.ladder[data-fit='true'] > .asksPane,
+.ladder[data-fit='true'] > .bidsPane {
+  position: relative;
   flex: 1 1 0;
   min-height: 0;
   overflow: hidden;
 }
-.ladder[data-show='both'] > .asksPane {
+.ladder[data-show='both'] > .asksPane,
+.ladder[data-fit='true'] > .asksPane {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
+}
+/* A side of the fitted ladder: as tall as its whole rows (Ladder.tsx), and
+   it scrolls away from the middle row. The asks are laid from the foot up,
+   so their best level holds its place there as levels come and go. */
+.sideScroll {
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
+  overflow: hidden auto;
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+}
+.sideScroll[data-side='ask'] {
+  flex-direction: column-reverse;
+}
+.sideScroll:focus-visible {
+  outline-offset: -2px;
+}
+.sideRows {
+  flex: none;
+}
+/* The heads stand over the columns where a scrollbar takes its own width. */
+.ladder[data-fit='true'] > .table {
+  width: calc(100% - var(--gutter, 0px));
+}
+/* Back to the best level, by the middle row, while the side is scrolled. */
+.toBest {
+  position: absolute;
+  /* Between the prices and the sizes. */
+  left: 40%;
+  translate: -50%;
+}
+.asksPane > .toBest {
+  bottom: 4px;
+}
+.bidsPane > .toBest {
+  top: 4px;
 }
 .table {
   table-layout: fixed;
@@ -461,9 +506,24 @@
   .ladder[data-show='both'] {
     height: auto;
   }
+  .ladder[data-fit='true'] {
+    height: auto;
+  }
   .ladder[data-show='both'] > .asksPane,
-  .ladder[data-show='both'] > .bidsPane {
+  .ladder[data-show='both'] > .bidsPane,
+  .ladder[data-fit='true'] > .asksPane,
+  .ladder[data-fit='true'] > .bidsPane {
     flex: none;
+  }
+  /* The levels drawn, without the room of the others. */
+  .sideScroll {
+    max-height: none !important;
+  }
+  .sideRows {
+    padding: 0 !important;
+  }
+  .toBest {
+    display: none;
   }
   /* The trades tape prints as on screen, its newest rows at its own
      height: the page's visible overflow let its hundreds of rows run on,
