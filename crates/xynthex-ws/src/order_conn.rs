@@ -18,9 +18,13 @@
 //! - **Account view:** one `AccountSnapshot` request registers the records
 //!   and held views queues in the snapshot's own step (09e), so nothing is
 //!   lost or doubled; [`AccountView`] renders the snapshot and updates.
+//!   The account's own events (an ADL close, a liquidation record, a new
+//!   position mode) go to it as the reports they are, once a connection.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use xynthex_core::outputs::CoreOutput;
 use xynthex_core::sessions::CloseReason;
 use xynthex_core::venue::VenueOutput;
 use xynthex_driver::scheduler::PushError;
@@ -105,10 +109,15 @@ pub struct OrderConn {
     views: Option<Outbound<Arc<HeldCollateral>>>,
     /// The account subscribe asked for Greeks.
     greeks: bool,
-    /// The `acctSeq` of the last position mode the connection was told: a
-    /// mode reaches it by its session's reports and by its account view,
-    /// and it hears it once (ADR 0028).
-    mode_told: u64,
+    /// The account events told by one of the session's reports and the
+    /// account view, and still to come by the other.
+    told: Told,
+    /// The open was pushed and not answered: the session's reports may hold
+    /// events its account view tells meanwhile.
+    opening: bool,
+    /// The account snapshot was asked for and not answered: its queue may
+    /// hold events the session's reports tell meanwhile.
+    snapping: bool,
     /// The order entry limits (issue #27) and the connection's client
     /// address (`None` when it cannot be known).
     limiter: RateLimiter,
@@ -169,7 +178,9 @@ impl OrderConn {
             records: None,
             views: None,
             greeks: false,
-            mode_told: 0,
+            told: Told::default(),
+            opening: false,
+            snapping: false,
             limiter: RateLimiter::default(),
             client: None,
         }
@@ -283,6 +294,7 @@ impl OrderConn {
                         S1::Unsupported.name().to_owned(),
                     )]);
                 }
+                self.snapping = true;
                 OrderAction::Snapshot { id, proof, greeks }
             }
             OrderClient::CloseSession {} => {
@@ -390,6 +402,7 @@ impl OrderConn {
     /// The logon's refusal before anything reached ingress.
     #[must_use]
     pub fn refused(&mut self, id: u32, r: LogonRefused) -> Vec<String> {
+        self.opening = false;
         let reason = match r {
             LogonRefused::SessionLimit => S1::SessionLimit,
             LogonRefused::IngressFull => S1::IngressFull,
@@ -400,6 +413,7 @@ impl OrderConn {
 
     /// Takes the token's one authentication for the logon.
     pub fn take_auth(&mut self) -> Option<Authenticated> {
+        self.opening = self.auth.is_some();
         self.auth.take()
     }
 
@@ -412,6 +426,7 @@ impl OrderConn {
         xyz_quantum: crate::wire::Published,
         unanswered: String,
     ) -> Vec<String> {
+        self.opening = false;
         match outcome {
             Some(LogonOutcome::Opened(s)) => {
                 let frame = OrderServer::SessionInfo {
@@ -455,6 +470,7 @@ impl OrderConn {
         views: Outbound<Arc<HeldCollateral>>,
         unanswered: String,
     ) -> Result<Vec<String>, Vec<String>> {
+        self.snapping = false;
         let snap = match answer {
             Some(Ok(s)) => s,
             Some(Err(r)) => {
@@ -493,13 +509,14 @@ impl OrderConn {
             session.as_ref().map(GatewaySession::reports),
             || {},
         );
+        let viewing = self.view.is_some() || self.snapping;
         if let Some(s) = session {
             let sid = s.id();
             let k = scale(market);
             for r in reported {
                 self.book.learn(sid, &r);
-                if matches!(r.output, VenueOutput::PositionModeChanged(_)) {
-                    self.mode_told = r.acct_seq;
+                if !self.told.by_report(r.acct_seq, account_event(&r), viewing) {
+                    continue;
                 }
                 let own_close = matches!(r.output, VenueOutput::SessionClosed { session, .. } if session == sid);
                 if let Some(mut f) = render::record(&r, false, &k) {
@@ -529,10 +546,9 @@ impl OrderConn {
                 close = true;
             }
             for r in records {
-                if matches!(r.output, VenueOutput::PositionModeChanged(_))
-                    && r.acct_seq > self.mode_told
-                {
-                    self.mode_told = r.acct_seq;
+                // Before the `position` it causes, as a report goes before
+                // its view update (13.8.4).
+                if account_event(&r) && self.told.by_view(r.acct_seq, self.opening) {
                     out.extend(render::record(&r, false, &|_| None).map(|f| json(&f)));
                 }
                 for f in view.apply(&r) {
@@ -630,6 +646,54 @@ impl OrderConn {
     }
 }
 
+/// Whether `r` is an event of the account and of no order of it: an ADL
+/// close, a liquidation record or a new position mode. Every session of the
+/// account and every account view hears it, with one `acctSeq` (13.8.4).
+const fn account_event(r: &Record) -> bool {
+    matches!(
+        r.output,
+        VenueOutput::Core(CoreOutput::AdlClose(_))
+            | VenueOutput::Liquidation(_)
+            | VenueOutput::PositionModeChanged(_)
+    )
+}
+
+/// The account events a connection with a session and an account view was
+/// told by one and is still to take from the other, by `acctSeq`: it hears
+/// each once. Either can be ahead, and one the session never gets (from
+/// before its open, or once its close is taken, S6) is the view's to tell,
+/// so the last one told is not enough. Each queue is in `acctSeq` order:
+/// what it has passed is forgotten.
+#[derive(Debug, Default)]
+struct Told {
+    by_report: BTreeSet<u64>,
+    by_view: BTreeSet<u64>,
+}
+
+impl Told {
+    /// Takes report `n`: whether to write it. `viewing`: the account view
+    /// has, or may have, `n` too.
+    fn by_report(&mut self, n: u64, event: bool, viewing: bool) -> bool {
+        let told = self.by_view.contains(&n);
+        self.by_view = self.by_view.split_off(&n);
+        if event && !told && viewing {
+            self.by_report.insert(n);
+        }
+        !told
+    }
+
+    /// Takes event `n` of the account view: whether to write it.
+    /// `opening`: a session about to open may have `n` too.
+    fn by_view(&mut self, n: u64, opening: bool) -> bool {
+        let told = self.by_report.contains(&n);
+        self.by_report = self.by_report.split_off(&n);
+        if !told && opening {
+            self.by_view.insert(n);
+        }
+        !told
+    }
+}
+
 /// The view's records, then the session's reports (XM8-18): the hub pushes
 /// each record to the session's reports first and to the account view
 /// after, so every view record taken here already has its report queued
@@ -692,5 +756,231 @@ mod drain_order {
             vec![1],
             "the view frame of 1 comes before its report"
         );
+    }
+}
+
+#[cfg(test)]
+mod account_events {
+    use super::*;
+    use std::collections::BTreeMap;
+    use xynthex_core::ledger::collateral::{AccountState, CollateralView};
+    use xynthex_core::liquidation::{LiquidationRecord, Outcome};
+    use xynthex_core::orders::Side;
+    use xynthex_core::outputs::AdlFill;
+    use xynthex_core::venue::PositionModeChange;
+    use xynthex_gateway::outbound::ConnectionKind;
+    use xynthex_gateway::positions::LegLots;
+    use xynthex_types::{ExecId, InstrumentId, Lots, Seq, SimTime};
+
+    const ACCOUNT: AccountId = AccountId(7);
+    const PERP: InstrumentId = InstrumentId(42);
+
+    /// A connection with no session, its account view as of record 10, and
+    /// the view's queue.
+    fn viewer(hedged: bool) -> (OrderConn, Outbound<Arc<Record>>) {
+        let mut c = OrderConn::new(None);
+        let records = Outbound::new(ConnectionKind::Subscriber, 16, || {});
+        let legs = LegLots { long: 8, short: -2 };
+        let answer = AccountSnapshot {
+            acct_seq: 10,
+            seq: 100,
+            t: SimTime(1_000),
+            orders: Vec::new(),
+            triggers: Vec::new(),
+            hedged,
+            positions: BTreeMap::from([(PERP, 6)]),
+            legs: hedged.then_some((PERP, legs)).into_iter().collect(),
+            liquidation: None,
+            settled: Vec::new(),
+            collateral: None,
+            equity: Vec::new(),
+        };
+        c.snapshot(
+            1,
+            Some(Ok(answer)),
+            records.clone(),
+            Outbound::new(ConnectionKind::Subscriber, 16, || {}),
+            String::new(),
+        )
+        .expect("a snapshot");
+        (c, records)
+    }
+
+    fn rec(acct_seq: u64, output: VenueOutput) -> Arc<Record> {
+        Arc::new(Record {
+            acct_seq,
+            seq: 200,
+            index: 3,
+            t: SimTime(2_000),
+            output,
+            owner_session: 0,
+            requesting_session: None,
+            request_ref: None,
+            as_of: None,
+            position_side: None,
+            legs: None,
+            trigger: None,
+            expired: false,
+        })
+    }
+
+    fn adl(acct_seq: u64, position: i64, legs: Option<LegLots>) -> Arc<Record> {
+        let mut r = (*rec(
+            acct_seq,
+            VenueOutput::Core(CoreOutput::AdlClose(AdlFill {
+                exec: ExecId {
+                    seq: Seq(200),
+                    index: 3,
+                },
+                account: ACCOUNT,
+                instrument: PERP,
+                lots: Lots(4),
+                position,
+                cash: 1_234,
+                at_mark: false,
+            })),
+        ))
+        .clone();
+        r.position_side = Some(Side::Buy);
+        r.legs = legs;
+        Arc::new(r)
+    }
+
+    fn drained(c: &mut OrderConn) -> Vec<serde_json::Value> {
+        let (frames, close) = c.drain(None);
+        assert!(!close);
+        frames
+            .iter()
+            .map(|f| serde_json::from_str(f).expect("json"))
+            .collect()
+    }
+
+    /// QA P74: with no session an ADL close is told as the report it is,
+    /// then the position it left.
+    #[test]
+    fn an_account_view_hears_an_adl_close_before_its_position() {
+        let (mut c, records) = viewer(false);
+        records.try_push(adl(11, 2, None)).expect("room");
+        assert_eq!(
+            drained(&mut c),
+            [
+                serde_json::json!({
+                    "type": "adlClose", "acctSeq": "11", "seq": "200", "index": 3, "t": "2000",
+                    "session": 0, "replayed": false, "instrument": 42, "side": "buy",
+                    "lots": "4", "position": "2", "cash": "1234", "atMark": false,
+                }),
+                serde_json::json!({
+                    "type": "position", "seq": "200", "t": "2000", "instrument": 42, "lots": "2",
+                }),
+            ]
+        );
+    }
+
+    /// In hedge mode it names the leg it closed, whose lots follow; the
+    /// other leg is not told.
+    #[test]
+    fn an_adl_close_of_a_hedged_account_names_its_leg() {
+        let (mut c, records) = viewer(true);
+        let now = LegLots { long: 4, short: -2 };
+        records.try_push(adl(11, 2, Some(now))).expect("room");
+        let told = drained(&mut c);
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert_eq!(
+            (
+                &told[0]["type"],
+                &told[0]["positionSide"],
+                &told[0]["position"]
+            ),
+            (&"adlClose".into(), &"long".into(), &"2".into())
+        );
+        assert_eq!(
+            (&told[1]["type"], &told[1]["positionId"], &told[1]["lots"]),
+            (&"position".into(), &"42:long".into(), &"4".into())
+        );
+    }
+
+    /// A liquidation's start and end, and a mode set elsewhere, in the order
+    /// of their records.
+    #[test]
+    fn an_account_view_hears_its_liquidation_and_its_mode() {
+        let (mut c, records) = viewer(false);
+        let started = LiquidationRecord::Started(CollateralView {
+            account: ACCOUNT,
+            cash_usdc: 0,
+            xyz: 0,
+            equity: 0,
+            collateral: 0,
+            im: 0,
+            mm: 1,
+            state: AccountState::ReduceOnly,
+            debt: 0,
+        });
+        let ended = LiquidationRecord::Ended {
+            account: ACCOUNT,
+            outcome: Outcome::ClosedByAdl,
+        };
+        let mode = PositionModeChange {
+            account: ACCOUNT,
+            hedge: true,
+        };
+        for r in [
+            rec(11, VenueOutput::Liquidation(started)),
+            adl(12, 0, None),
+            rec(13, VenueOutput::Liquidation(ended)),
+            rec(14, VenueOutput::PositionModeChanged(mode)),
+        ] {
+            records.try_push(r).expect("room");
+        }
+        let told: Vec<_> = drained(&mut c)
+            .iter()
+            .map(|v| {
+                let text = |k: &str| v[k].as_str().unwrap_or("").to_owned();
+                (
+                    text("type"),
+                    text("acctSeq"),
+                    text("state"),
+                    text("outcome"),
+                )
+            })
+            .collect();
+        let row = |a: &str, b: &str, c: &str, d: &str| {
+            (a.to_owned(), b.to_owned(), c.to_owned(), d.to_owned())
+        };
+        assert_eq!(
+            told,
+            [
+                row("liquidationStatus", "11", "started", "none"),
+                row("adlClose", "12", "", ""),
+                row("position", "", "", ""),
+                row("liquidationStatus", "13", "ended", "closedByAdl"),
+                row("positionModeChanged", "14", "", ""),
+            ]
+        );
+    }
+
+    /// A connection with both hears each event once, whichever is ahead.
+    #[test]
+    fn an_event_is_told_once_by_the_report_or_by_the_view() {
+        let mut t = Told::default();
+        // The report first, then the view: the usual order.
+        assert!(t.by_report(5, true, true));
+        assert!(!t.by_view(5, false));
+        // The view first, while the open waits for its answer.
+        assert!(t.by_view(6, true));
+        assert!(t.by_view(8, true));
+        assert!(!t.by_report(6, true, true));
+        assert!(t.by_report(7, false, true), "a fill is only a report");
+        assert!(!t.by_report(8, true, true));
+        // One the session never got, older than one it was told.
+        assert!(t.by_report(10, true, true));
+        assert!(t.by_view(9, false));
+        assert!(!t.by_view(10, false));
+        // With no view nothing is kept; what a queue passed is forgotten.
+        assert!(t.by_report(11, true, false));
+        assert!(t.by_report(12, true, true));
+        assert!(t.by_view(13, false));
+        assert!(t.by_report.is_empty());
+        assert!(t.by_report(14, false, true));
+        assert!(t.by_view.is_empty());
     }
 }
