@@ -12,22 +12,23 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 - A WebSocket connection subscribed to the account with no order session gets `adlClose` and `liquidationStatus`, as
   the gateway design says: it saw its position change with no reason. One with both hears each once.
+- In Actors, Accounts and the audit log of the admin panel, closing or saving a detail opened while another was open
+  leaves the focus on its own row, where it went to the row of the first one.
+- The message of a save that changes a market maker of the futures warns too when their inventory limits add up to too
+  little, and screen readers hear it and the warning of the form. A limit that is not valid shows no warning.
 
 ## [1.2.122] - 2027-01-01
 
 ### Added
 
 - The admin panel warns, in Actors and in the form of a market maker, when the inventory limits of the active market
-  makers of a future add up to less than 250,000 lots, in this run or in the next one. The message of a save that
-  changes one of them says it too, and screen readers hear both.
+  makers of a future add up to less than 250,000 lots, in this run or in the next one.
 
 ### Fixed
 
 - After "Best ask" or "Best bid" by keyboard, the order book stays at the best price as better ones come. The focus stays
   on the button until an arrow, Home, End or Tab takes it on, so a screen reader does not read every change.
 - Closing a dialog of the admin panel gives the focus back to its button in Safari too, where it fell to the page.
-- In Actors, Accounts and the audit log of the admin panel, closing or saving a detail opened while another was open
-  leaves the focus on its own row, where it went to the row of the first one.
 - No new administrator can be called "unknown" or "deployment", the names the audit log gives the system.
 - Enter or Space on a level of the order book picks the price it was pressed on, once, or none if that level went before
   Space was let go.
