@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The simulated clock falls behind less after each mark with many makers: an order is admitted from what its account's
+  other orders add up to, updated at each change, where they were all read again. The marks of a call and a put share
+  their calculation. No result of a run changes.
+
 ## [1.2.117] - 2027-01-01
 
 ### Changed
