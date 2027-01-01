@@ -15,6 +15,17 @@ the project uses [Semantic Versioning](https://semver.org/).
   may have lost one side. Closes of the same position are added up, and with more than five positions "Show all" opens
   the rest. It was only a line in Account events.
 
+### Changed
+
+- In the live market an account with positions stays at most 30 s below zero. Then auto-deleveraging closes them at the
+  mark and the insurance fund pays what is missing. Before, an account whose positions no book closed stayed below zero
+  for minutes with nothing paid. A return above zero for less than 30 s does not start the count again (ADR 0014,
+  section 5.1; QA P71).
+- When the insurance fund does not cover every account below zero together, they are closed at once and share it in
+  proportion to what each is missing, where the first in account order took it all (QA P71).
+- A run of the live market writes version 26 of the manifest's fundamental block, and a checkpoint with an account below
+  zero is schema 4. A build before this one refuses both. A run recorded before replays without the bound.
+
 ### Fixed
 
 - The audit log of the admin panel says of "Apply now" what changed in the run, where it said what changed from the

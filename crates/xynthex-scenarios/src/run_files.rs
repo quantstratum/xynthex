@@ -936,6 +936,7 @@ fn risk_of(r: RiskRecord) -> Result<Risk, RunFileError> {
                     _ => return Err(invalid("liq.target")),
                 },
                 order: Order::LargestMm,
+                bankrupt_wait: None,
             })
         })
         .transpose()?;
@@ -2224,6 +2225,20 @@ record!(FundamentalConfigOptionSlippage {
     option_max_slippage: Decimal,
 });
 
+/// The fundamental block of a run whose liquidation bounds how long an account
+/// stays with a shortfall, version [`RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT`]: the
+/// block it has without the bound, then the bound.
+struct FundamentalConfigBankruptWait {
+    version: u16,
+    block: Vec<u8>,
+    bankrupt_wait: SimDuration,
+}
+record!(FundamentalConfigBankruptWait {
+    version: u16,
+    block: Vec<u8>,
+    bankrupt_wait: SimDuration,
+});
+
 /// The continuous market settings of a run (XM9-M4),
 /// [`crate::rfull::Continuous`] field by field.
 struct ContinuousRecord {
@@ -2514,6 +2529,12 @@ fn config_blocks_at(cfg: &Rm2Config, version: u16) -> Result<[Block; 3], XencErr
     {
         return Err(XencError::Invalid {
             what: "liq.option_max_slippage",
+        });
+    }
+    // Nor how long an account may stay with a shortfall.
+    if cfg.liquidation.is_some_and(|l| l.bankrupt_wait.is_some()) {
+        return Err(XencError::Invalid {
+            what: "liq.bankrupt_wait",
         });
     }
     // Versions 2 to 6 have no external accounts.
@@ -4493,6 +4514,16 @@ pub const RFULL_CONFIG_SCHEMA_MARKET_RESERVES: u16 = 23;
 /// re-simulates as it ran.
 pub const RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE: u16 = 24;
 
+/// The R-FULL fundamental block version of a run whose liquidation bounds how
+/// long an account with positions stays with a shortfall (ADR 0014 section
+/// 5.1, [`LiquidationParams::bankrupt_wait`]): the version and the bytes of
+/// the block the same run without the bound has, then the bound. It goes
+/// around version [`RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE`], and version
+/// [`RFULL_CONFIG_SCHEMA_MARKET_RESERVES`] goes around it. A run without it
+/// keeps its block byte for byte, so every run recorded before replays and
+/// re-simulates as it ran. Version 25 is another change's.
+pub const RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT: u16 = 26;
+
 /// True for a fundamental block version only the fundamental block
 /// carries (a market profile or a continuous run), the other blocks
 /// keeping their base version.
@@ -5329,9 +5360,54 @@ fn rfull_blocks(cfg: &RFullConfig) -> Result<[Block; 3], XencError> {
 }
 
 /// `blocks` of `cfg` with what is recorded around the fundamental one: the
-/// slippage cap of options, then the reserve accounts.
+/// slippage cap of options, then the bound on a shortfall, then the reserve
+/// accounts.
 fn wrapped(cfg: &RFullConfig, blocks: [Block; 3]) -> Result<[Block; 3], XencError> {
-    with_reserves(cfg, with_option_slippage(cfg, blocks)?)
+    with_reserves(
+        cfg,
+        with_bankrupt_wait(cfg, with_option_slippage(cfg, blocks)?)?,
+    )
+}
+
+/// `blocks` of `cfg` with its bound on how long an account stays with a
+/// shortfall recorded around the fundamental one, if it has one.
+fn with_bankrupt_wait(cfg: &RFullConfig, blocks: [Block; 3]) -> Result<[Block; 3], XencError> {
+    let Some(wait) = cfg.liquidation.and_then(|l| l.bankrupt_wait) else {
+        return Ok(blocks);
+    };
+    let [initial, agents, inner] = blocks;
+    let fundamental = block(
+        SCHEMA_RFULL_FUNDAMENTAL,
+        RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT,
+        &FundamentalConfigBankruptWait {
+            version: inner.version,
+            block: inner.bytes,
+            bankrupt_wait: wait,
+        },
+    )?;
+    Ok([initial, agents, fundamental])
+}
+
+/// The fundamental block of a run without its bound on how long an account
+/// stays with a shortfall, and it.
+fn without_bankrupt_wait(b: Block) -> Result<(Block, Option<SimDuration>), RunFileError> {
+    if b.schema != SCHEMA_RFULL_FUNDAMENTAL || b.version != RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT {
+        return Ok((b, None));
+    }
+    let f: FundamentalConfigBankruptWait = decode_block(&b, "fundamental")?;
+    if f.version == RFULL_CONFIG_SCHEMA_MARKET_RESERVES
+        || f.version >= RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT
+    {
+        return Err(RunFileError::InvalidConfig {
+            field: "liq.bankrupt_wait",
+        });
+    }
+    let inner = Block {
+        schema: b.schema,
+        version: f.version,
+        bytes: f.block,
+    };
+    Ok((inner, Some(f.bankrupt_wait)))
 }
 
 /// `blocks` of `cfg` with the slippage cap of its liquidation on options
@@ -5407,7 +5483,9 @@ fn without_reserves(b: &Block) -> Result<(Block, Reserves), RunFileError> {
         arbitrageurs,
         desks,
     };
-    let inner = is_market_version(f.version) || f.version == RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE;
+    let inner = is_market_version(f.version)
+        || f.version == RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE
+        || f.version == RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT;
     if reserves == Reserves::NONE || !inner {
         return Err(RunFileError::InvalidConfig { field: "reserves" });
     }
@@ -6129,6 +6207,7 @@ fn carried_of(manifest: &Manifest) -> Result<CarryRows, RunFileError> {
 fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileError> {
     let version = manifest.initial_config.version;
     let (recorded, reserves) = without_reserves(&manifest.fundamental)?;
+    let (recorded, bankrupt_wait) = without_bankrupt_wait(recorded)?;
     let (recorded, option_max_slippage) = without_option_slippage(recorded)?;
     if reserves != Reserves::NONE && !is_market_version(recorded.version) {
         return Err(RunFileError::InvalidConfig { field: "reserves" });
@@ -6230,6 +6309,14 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
                 field: "liq.option_max_slippage",
             })?
             .option_max_slippage = option_max_slippage;
+    }
+    if bankrupt_wait.is_some() {
+        liquidation
+            .as_mut()
+            .ok_or(RunFileError::InvalidConfig {
+                field: "liq.bankrupt_wait",
+            })?
+            .bankrupt_wait = bankrupt_wait;
     }
     let cfg = RFullConfig {
         // Set from the trigger block by the caller.
@@ -7187,12 +7274,13 @@ mod tests {
         }
     }
 
-    /// `cfg` with one slippage cap for every liquidation order, as the runs
-    /// recorded before version 24 have: the versions below it are written by
-    /// those alone.
+    /// `cfg` with one slippage cap for every liquidation order and no bound on
+    /// a shortfall, as the runs recorded before version 24 have: the versions
+    /// below it are written by those alone.
     fn one_cap(mut cfg: RFullConfig) -> RFullConfig {
         if let Some(l) = &mut cfg.liquidation {
             l.option_max_slippage = None;
+            l.bankrupt_wait = None;
         }
         cfg
     }
@@ -7957,6 +8045,7 @@ mod tests {
             liquidation: Some(LiquidationParams {
                 target: Target::Maintenance,
                 option_max_slippage: None,
+                bankrupt_wait: None,
                 ..LIVE_LIQUIDATION
             }),
             ..cfg.clone()
@@ -7971,6 +8060,7 @@ mod tests {
             liquidation: Some(LiquidationParams {
                 max_slippage: Decimal::new(5, 2),
                 option_max_slippage: None,
+                bankrupt_wait: None,
                 ..LIVE_LIQUIDATION
             }),
             ..cfg.clone()
@@ -8000,7 +8090,11 @@ mod tests {
     /// a liquidation, and a wrapper inside another are refused.
     #[test]
     fn the_slippage_cap_of_options_is_recorded_at_version_24() {
-        use crate::rfull::LIVE_LIQUIDATION;
+        // As 1.2.121 recorded it, with no bound on a shortfall.
+        const LIVE_LIQUIDATION: LiquidationParams = LiquidationParams {
+            bankrupt_wait: None,
+            ..crate::rfull::LIVE_LIQUIDATION
+        };
         let capped = |cap: Option<Decimal>, cfg: &RFullConfig| RFullConfig {
             liquidation: Some(LiquidationParams {
                 option_max_slippage: cap,
@@ -8012,7 +8106,8 @@ mod tests {
             RFullConfig::hosted_market(7, 1),
             RFullConfig::continuous(7, Some(1)).with_live_liquidation(),
             RFullConfig::b4(7).with_live_liquidation(),
-        ];
+        ]
+        .map(|cfg| capped(LIVE_LIQUIDATION.option_max_slippage, &cfg));
         for cfg in &presets {
             assert_eq!(cfg.liquidation, Some(LIVE_LIQUIDATION));
             let plain = capped(None, cfg);
@@ -8090,6 +8185,106 @@ mod tests {
         rm2.liquidation = Some(LIVE_LIQUIDATION);
         assert!(manifest(&rm2, fingerprint_input()).is_err());
         rm2.liquidation = capped(None, cfg).liquidation;
+        assert!(manifest(&rm2, fingerprint_input()).is_ok());
+    }
+
+    /// QA P71: the bound on a shortfall is recorded at version 26, around the
+    /// block of the same run without it (version 24 in the live market) and
+    /// inside the reserve accounts' version 23. A run without it keeps its
+    /// blocks. A bound of zero, one without a liquidation, and a wrapper
+    /// inside another are refused, and no R-M2 version records it.
+    #[test]
+    fn the_bound_on_a_shortfall_is_recorded_at_version_26() {
+        use crate::rfull::LIVE_LIQUIDATION;
+        let cfg = RFullConfig::hosted_market(7, 1);
+        assert_eq!(cfg.liquidation, Some(LIVE_LIQUIDATION));
+        assert_eq!(
+            LIVE_LIQUIDATION.bankrupt_wait,
+            Some(SimDuration(30_000_000_000))
+        );
+        let unbounded = |option_max_slippage| RFullConfig {
+            liquidation: Some(LiquidationParams {
+                option_max_slippage,
+                bankrupt_wait: None,
+                ..LIVE_LIQUIDATION
+            }),
+            ..cfg.clone()
+        };
+        let m = rfull_manifest(&cfg, fingerprint_input()).unwrap();
+        assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT);
+        assert_eq!(rfull_config_of(&m).unwrap(), cfg);
+        let plain = unbounded(LIVE_LIQUIDATION.option_max_slippage);
+        let p = rfull_manifest(&plain, fingerprint_input()).unwrap();
+        assert_eq!(p.fundamental.version, RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE);
+        assert_eq!(rfull_config_of(&p).unwrap(), plain);
+        assert_eq!(
+            (&m.initial_config, &m.agents),
+            (&p.initial_config, &p.agents)
+        );
+        assert_ne!(m.run.run_id, p.run.run_id);
+        let f: FundamentalConfigBankruptWait = decode_block(&m.fundamental, "fundamental").unwrap();
+        assert_eq!(
+            (f.version, &f.block),
+            (p.fundamental.version, &p.fundamental.bytes)
+        );
+        // Without the options' cap it goes around the market's own block.
+        let mut alone = cfg.clone();
+        alone.liquidation.as_mut().unwrap().option_max_slippage = None;
+        let a = rfull_manifest(&alone, fingerprint_input()).unwrap();
+        assert_eq!(a.fundamental.version, RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT);
+        assert_eq!(rfull_config_of(&a).unwrap(), alone);
+        let reserved = RFullConfig {
+            reserves: Reserves::LIVE,
+            ..cfg.clone()
+        };
+        let r = rfull_manifest(&reserved, fingerprint_input()).unwrap();
+        assert_eq!(r.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_RESERVES);
+        assert_eq!(rfull_config_of(&r).unwrap(), reserved);
+
+        let rewrite = |from: &Manifest, alter: &dyn Fn(&mut FundamentalConfigBankruptWait)| {
+            let mut f: FundamentalConfigBankruptWait =
+                decode_block(&m.fundamental, "fundamental").unwrap();
+            alter(&mut f);
+            let mut m2 = from.clone();
+            m2.fundamental = block(
+                SCHEMA_RFULL_FUNDAMENTAL,
+                RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT,
+                &f,
+            )
+            .unwrap();
+            rfull_config_of(&m2)
+        };
+        let refused = |r: Result<RFullConfig, RunFileError>| {
+            matches!(
+                r,
+                Err(RunFileError::InvalidConfig {
+                    field: "liq.bankrupt_wait"
+                })
+            )
+        };
+        assert_eq!(rewrite(&m, &|_| {}).unwrap(), cfg);
+        assert!(refused(rewrite(&m, &|f| f.bankrupt_wait = SimDuration(0))));
+        for version in [
+            RFULL_CONFIG_SCHEMA_MARKET_RESERVES,
+            RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT,
+        ] {
+            assert!(refused(rewrite(&m, &|f| f.version = version)), "{version}");
+        }
+        let idle = RFullConfig {
+            liquidation: None,
+            ..cfg.clone()
+        };
+        let idle = rfull_manifest(&idle, fingerprint_input()).unwrap();
+        let inner = idle.fundamental.clone();
+        assert!(refused(rewrite(&idle, &|f| {
+            f.version = inner.version;
+            f.block.clone_from(&inner.bytes);
+        })));
+
+        let mut rm2 = Rm2Config::short(7);
+        rm2.liquidation = alone.liquidation;
+        assert!(manifest(&rm2, fingerprint_input()).is_err());
+        rm2.liquidation = unbounded(None).liquidation;
         assert!(manifest(&rm2, fingerprint_input()).is_ok());
     }
 

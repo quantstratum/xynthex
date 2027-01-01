@@ -7,7 +7,7 @@
 use xynthex_driver::scheduler::Afap;
 use xynthex_scenarios::rfull::{LEVERED, Levered, MarketProfile, PERP, RFullConfig, run_with_mode};
 use xynthex_scenarios::run_files::{
-    RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE, fingerprint_input, replay_any, resim, rfull_config_of,
+    RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT, fingerprint_input, replay_any, resim, rfull_config_of,
     write_rfull_run,
 };
 use xynthex_scenarios::takers::{TakerProfile, VALUE_FIRST, live_value_agents};
@@ -89,7 +89,7 @@ fn the_value_agents_sell_into_a_move_that_is_not_information() {
     ledger.check_zero_sum().unwrap();
     let dir = support::RunDir::new("value-agents");
     let m = write_rfull_run(&dir, &cfg, &run, fingerprint_input()).unwrap();
-    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE);
+    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT);
     assert_eq!(rfull_config_of(&m).unwrap(), cfg);
     assert!(replay_any(&dir, &fingerprint_input(), false).is_ok());
     let r = resim(&m, &fingerprint_input()).unwrap();

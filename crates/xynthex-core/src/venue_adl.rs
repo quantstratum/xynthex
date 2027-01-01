@@ -5,7 +5,10 @@
 use super::Venue;
 use crate::ledger::collateral::AccountState;
 use crate::ledger::{AdlClose, AdlLine, Asset, LedgerAccount, LedgerInput};
-use crate::liquidation::{AdlRecord, AdlRecordLine, LiquidationRecord, Outcome};
+use crate::liquidation::{
+    AdlRecord, AdlRecordLine, BankruptClock, LiquidationParams, LiquidationRecord, Outcome,
+    share_out,
+};
 use crate::outputs::{AdlFill, CancelReason, CoreOutput};
 use crate::venue::VenueOutput;
 use liquidation_rs::{
@@ -15,7 +18,7 @@ use liquidation_rs::{
 use std::collections::BTreeMap;
 use xynthex_types::{
     AccountId, Decimal, Exact, ExecId, Factor, InstrumentId, InstrumentKind, Lots, Rounding, Seq,
-    SimTime, round_flow,
+    SimDuration, SimTime, round_flow,
 };
 
 type R<T> = Result<T, String>;
@@ -53,7 +56,135 @@ struct Planned {
     s: i128,
 }
 
+/// What the fund has for each account in liquidation at one instant, under
+/// `liq.bankrupt_wait` (section 5.1).
+pub(super) struct Shares {
+    /// Whether it does not cover their shortfalls together.
+    pub(super) scarce: bool,
+    /// Then, what each has: its earmark and its share of the free balance.
+    of: BTreeMap<AccountId, i128>,
+}
+
 impl Venue {
+    /// Moves the clocks of `liq.bankrupt_wait` to the views of `t`, whose
+    /// accounts that are not healthy are `stressed` (section 5.1). An account
+    /// with no derivative position has nothing to close, and no clock.
+    pub(super) fn time_bankrupt(&mut self, t: SimTime, stressed: &[AccountId]) -> R<()> {
+        let Some(params) = self.liquidation else {
+            return Ok(());
+        };
+        let Some(wait) = params.bankrupt_wait else {
+            return Ok(());
+        };
+        let mut clocks = BTreeMap::new();
+        let timed = self.bankrupt.keys().chain(stressed).copied();
+        for account in timed.collect::<std::collections::BTreeSet<_>>() {
+            if self.derivative_positions(account).is_empty() {
+                continue;
+            }
+            let short =
+                stressed.contains(&account) && self.shortfall(account, params.max_slippage)? > 0;
+            let clock = self.bankrupt.get(&account).copied();
+            if let Some(clock) = BankruptClock::seen(clock, short, t, wait) {
+                clocks.insert(account, clock);
+            }
+        }
+        self.bankrupt = clocks;
+        Ok(())
+    }
+
+    /// Whether `account` has had a shortfall for `wait` by the views of `t`.
+    pub(super) fn is_overdue(&self, account: AccountId, t: SimTime, wait: SimDuration) -> bool {
+        self.bankrupt
+            .get(&account)
+            .is_some_and(|c| c.is_over(t, wait))
+    }
+
+    /// What the fund has for each account in liquidation now. Each needs its
+    /// shortfall less its own earmark, which is its own whatever the others
+    /// need; the free balance, less every earmark, is shared by [`share_out`]
+    /// in account order.
+    pub(super) fn fund_shares(&self, max_slippage: Decimal) -> R<Shares> {
+        let earmarked = |a: &AccountId| self.earmarks.get(a).copied().unwrap_or(0);
+        let mut accounts = Vec::new();
+        let mut needs = Vec::new();
+        for a in &self.in_liquidation {
+            let need = self
+                .shortfall(*a, max_slippage)?
+                .checked_sub(earmarked(a))
+                .ok_or("fund share overflow")?;
+            if need > 0 {
+                accounts.push(*a);
+                needs.push(need);
+            }
+        }
+        let free = self
+            .exchange
+            .ledger()
+            .balance(LedgerAccount::Insurance, Asset::Quote)
+            .map_err(|e| text(&e))?
+            .checked_sub(self.earmarks.values().sum())
+            .ok_or("fund overflow")?;
+        let shares = share_out(free, &needs)?;
+        let scarce = shares != needs;
+        let mut of = BTreeMap::new();
+        for (a, share) in accounts.into_iter().zip(shares) {
+            let own = share
+                .checked_add(earmarked(&a))
+                .ok_or("fund share overflow")?;
+            of.insert(a, own);
+        }
+        Ok(Shares { scarce, of })
+    }
+
+    /// Whether the fund does not cover together the shortfalls of the
+    /// accounts in liquidation, under `liq.bankrupt_wait`.
+    pub(super) fn fund_is_scarce(&self, params: LiquidationParams) -> R<bool> {
+        Ok(params.bankrupt_wait.is_some() && self.fund_shares(params.max_slippage)?.scarce)
+    }
+
+    /// The residual of a pass under `liq.bankrupt_wait` (section 5.1): with
+    /// positions and a shortfall, auto-deleveraging if `may_close`, with what
+    /// `shares` gives the account; with none, the draw of the same.
+    #[expect(clippy::too_many_arguments, reason = "the step's state")]
+    pub(super) fn shared_residual(
+        &mut self,
+        seq: Seq,
+        t: SimTime,
+        account: AccountId,
+        may_close: bool,
+        shares: &Shares,
+        max_slippage: Decimal,
+        core: &mut u32,
+        out: &mut Vec<VenueOutput>,
+    ) -> R<Outcome> {
+        if self.margin_view(account)?.view.state == AccountState::Healthy {
+            self.earmark(account, 0, out);
+            return Ok(Outcome::Recovered);
+        }
+        let x = self.shortfall(account, max_slippage)?;
+        let mut fund = self.fund_for(account)?.max(0).min(x);
+        if shares.scarce {
+            fund = fund.min(shares.of.get(&account).copied().unwrap_or(0));
+        }
+        if !self.derivative_positions(account).is_empty() {
+            return if may_close && x > 0 {
+                self.adl(seq, t, account, x, fund, max_slippage, core, out)
+            } else {
+                Ok(Outcome::Open)
+            };
+        }
+        if x == 0 || self.sellable(account) {
+            return Ok(Outcome::Open);
+        }
+        self.draw(seq, t, account, fund, out)?;
+        Ok(if fund == x {
+            Outcome::ClosedCovered
+        } else {
+            Outcome::Uncovered
+        })
+    }
+
     /// The free balance of the fund for `account`: the ledger balance less
     /// the earmarks of the other accounts.
     pub(super) fn fund_for(&self, account: AccountId) -> R<i128> {
@@ -264,7 +395,8 @@ impl Venue {
     }
 
     /// Section 5: closes every linear position of `bankrupt` against the
-    /// ranked counterparties, with `Y = x - fund > 0`.
+    /// ranked counterparties, with `Y = x - fund`: above zero, or zero for an
+    /// account `liq.bankrupt_wait` closes at the marks, the fund paying it all.
     #[expect(clippy::too_many_arguments, reason = "the step's state")]
     #[expect(
         clippy::too_many_lines,

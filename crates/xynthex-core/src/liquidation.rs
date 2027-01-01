@@ -13,7 +13,9 @@
 
 use crate::ledger::collateral::CollateralView;
 use crate::orders::Side;
-use xynthex_types::{AccountId, Decimal, ExecId, InstrumentId, InstrumentKind, Lots, Ticks};
+use xynthex_types::{
+    AccountId, Decimal, ExecId, InstrumentId, InstrumentKind, Lots, SimDuration, SimTime, Ticks,
+};
 
 /// Where the plan stops (`liq.target`, ADR 0014 section 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,6 +168,115 @@ pub struct LiquidationParams {
     pub target: Target,
     /// The order of the plan's positions. Default `LargestMm`.
     pub order: Order,
+    /// How long an account with positions may have a shortfall before
+    /// auto-deleveraging closes them with the fund paying first (ADR 0014
+    /// section 5.1, QA P71), above zero. It also makes the fund be shared by
+    /// the shortfalls it does not cover together. `None`, the value of every
+    /// run recorded before the field existed: no bound, and each account
+    /// against the whole fund in turn.
+    pub bankrupt_wait: Option<SimDuration>,
+}
+
+/// How long an account with positions has had a shortfall (ADR 0014 section
+/// 5.1). Read at each collateral view. The time with no shortfall is not
+/// counted, and the time before it is forgotten only once the account has
+/// had none for a whole `liq.bankrupt_wait` together: a mark that jumps for
+/// an instant does not start the count again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BankruptClock {
+    /// The time with a shortfall before the spell that runs.
+    below: u64,
+    /// When the spell that runs started.
+    since: SimTime,
+    /// Whether it is one with no shortfall.
+    solvent: bool,
+}
+
+crate::checkpoint::codec::ck_struct!(BankruptClock {
+    below,
+    since,
+    solvent
+});
+
+impl BankruptClock {
+    /// The clock after a view at `t` that found a shortfall or not; `None`
+    /// when nothing is left to remember.
+    pub(crate) fn seen(
+        clock: Option<Self>,
+        short: bool,
+        t: SimTime,
+        wait: SimDuration,
+    ) -> Option<Self> {
+        let Some(c) = clock else {
+            return short.then_some(Self {
+                below: 0,
+                since: t,
+                solvent: false,
+            });
+        };
+        let spell = t.0.saturating_sub(c.since.0);
+        match (c.solvent, short) {
+            (false, true) => Some(c),
+            (false, false) => Some(Self {
+                below: c.below.saturating_add(spell),
+                since: t,
+                solvent: true,
+            }),
+            (true, _) if spell >= wait.0 => Self::seen(None, short, t, wait),
+            (true, true) => Some(Self {
+                below: c.below,
+                since: t,
+                solvent: false,
+            }),
+            (true, false) => Some(c),
+        }
+    }
+
+    /// Whether the account has had a shortfall for `wait` by `t`, and has
+    /// one.
+    pub(crate) fn is_over(&self, t: SimTime, wait: SimDuration) -> bool {
+        !self.solvent && self.below.saturating_add(t.0.saturating_sub(self.since.0)) >= wait.0
+    }
+}
+
+/// What each of `needs` (at least 0) gets of `free`: all of it when `free`
+/// covers them together, otherwise `floor(free * need / total)`, and the
+/// quanta the floors leave, one each, to the first ones that need any. Never
+/// more than `free` in all.
+///
+/// # Errors
+///
+/// An arithmetic overflow.
+pub(crate) fn share_out(free: i128, needs: &[i128]) -> Result<Vec<i128>, &'static str> {
+    const OVERFLOW: &str = "fund share overflow";
+    let free = free.max(0);
+    let mut total = 0_i128;
+    for n in needs {
+        total = total.checked_add(*n).ok_or(OVERFLOW)?;
+    }
+    if total <= free {
+        return Ok(needs.to_vec());
+    }
+    let mut left = free;
+    let mut out = Vec::with_capacity(needs.len());
+    for n in needs {
+        let share = free
+            .checked_mul(*n)
+            .and_then(|p| p.checked_div(total))
+            .ok_or(OVERFLOW)?;
+        left = left.checked_sub(share).ok_or(OVERFLOW)?;
+        out.push(share);
+    }
+    for (share, need) in out.iter_mut().zip(needs) {
+        if left == 0 {
+            break;
+        }
+        if *need > 0 {
+            *share = share.checked_add(1).ok_or(OVERFLOW)?;
+            left = left.checked_sub(1).ok_or(OVERFLOW)?;
+        }
+    }
+    Ok(out)
 }
 
 impl LiquidationParams {
@@ -194,6 +305,9 @@ impl LiquidationParams {
             .is_some_and(|s| s < Decimal::ZERO || s >= Decimal::ONE)
         {
             return Err("liq.option_max_slippage");
+        }
+        if self.bankrupt_wait.is_some_and(|w| w.0 == 0) {
+            return Err("liq.bankrupt_wait");
         }
         if self.max_levels == 0 {
             return Err("liq.max_levels");
@@ -534,6 +648,7 @@ mod tests {
             max_levels: 1,
             target: Target::Maintenance,
             order: Order::LargestMm,
+            bankrupt_wait: None,
         };
         assert_eq!(p.validate(), Ok(()));
         p.order = Order::CashFirst;
@@ -554,6 +669,7 @@ mod tests {
             max_levels: 1,
             target: Target::Maintenance,
             order: Order::LargestMm,
+            bankrupt_wait: None,
         };
         assert_eq!(p.slippage_of(option), Decimal::new(1, 2));
         p.option_max_slippage = Some(Decimal::new(5, 2));
@@ -593,6 +709,7 @@ mod tests {
             max_levels: 1,
             target: Target::Maintenance,
             order: crate::liquidation::Order::LargestMm,
+            bankrupt_wait: None,
         };
         assert_eq!(ok.validate(), Ok(()));
         let cap = LiquidationParams {
@@ -617,5 +734,57 @@ mod tests {
             ..ok
         };
         assert_eq!(levels.validate(), Err("liq.max_levels"));
+    }
+
+    /// The shares of the fund: everything when it covers them together;
+    /// otherwise floors, and the quanta left one each in order, never more
+    /// than a need or than the fund.
+    #[test]
+    fn the_fund_is_shared_by_floors_and_a_fixed_order() {
+        assert_eq!(share_out(10, &[3, 7]).unwrap(), vec![3, 7]);
+        assert_eq!(share_out(10, &[7, 7, 7]).unwrap(), vec![4, 3, 3]);
+        assert_eq!(share_out(2, &[0, 5, 5, 5]).unwrap(), vec![0, 1, 1, 0]);
+        assert_eq!(share_out(0, &[1, 2]).unwrap(), vec![0, 0]);
+        assert_eq!(share_out(-5, &[1]).unwrap(), vec![0]);
+        assert_eq!(share_out(5, &[]).unwrap(), Vec::<i128>::new());
+        assert!(share_out(i128::MAX - 1, &[i128::MAX]).is_err());
+        for free in 0..40 {
+            for needs in [[1, 2, 30], [9, 9, 9], [0, 1, 39], [13, 1, 13]] {
+                let shares = share_out(free, &needs).unwrap();
+                let total: i128 = needs.iter().sum();
+                assert_eq!(shares.iter().sum::<i128>(), free.min(total));
+                assert!(shares.iter().zip(&needs).all(|(s, n)| *s >= 0 && s <= n));
+            }
+        }
+    }
+
+    /// The clock of a shortfall counts only the time with one, and forgets
+    /// it after a whole wait without.
+    #[test]
+    fn the_clock_counts_the_time_with_a_shortfall() {
+        let wait = SimDuration(30);
+        let run = |views: &[(u64, bool)]| {
+            let mut c = None;
+            for (t, short) in views {
+                c = BankruptClock::seen(c, *short, SimTime(*t), wait);
+            }
+            c
+        };
+        let over = |views: &[(u64, bool)]| {
+            let t = SimTime(views.last().unwrap().0);
+            run(views).is_some_and(|c| c.is_over(t, wait))
+        };
+        assert_eq!(run(&[(5, false)]), None);
+        assert!(!over(&[(5, true), (34, true)]));
+        assert!(over(&[(5, true), (35, true)]));
+        // Blinks do not put it off: 10 and 10 and 10 below zero.
+        let blinks = [(0, true), (10, false), (11, true), (21, false), (22, true)];
+        assert!(!over(&[&blinks[..], &[(31, true)]].concat()));
+        assert!(over(&[&blinks[..], &[(32, true)]].concat()));
+        // Above zero it is never over, whatever it has counted.
+        assert!(!over(&[(0, true), (40, false)]));
+        // A whole wait above zero forgets it.
+        assert_eq!(run(&[(0, true), (29, false), (59, false)]), None);
+        assert!(!over(&[(0, true), (29, false), (59, true), (60, true)]));
     }
 }
