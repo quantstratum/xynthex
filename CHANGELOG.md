@@ -8,6 +8,18 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.120] - 2027-01-01
+
+### Fixed
+
+- A click on a level of the order book takes the price there was as it was pressed, where a row that changed before the
+  release lost the click, or gave a finger another price.
+- A scrolled side of the order book is held by price: the first level shown keeps its place as levels come and go nearer
+  the best, where the rows moved under the pointer.
+- The level of the order book with the keyboard focus stays in view as the price moves, also after Home and End.
+- The wheel scrolls the order book as far as it turns with the keyboard focus on a level: the focus pulled it back each
+  time it passed to another level.
+
 ## [1.2.119] - 2027-01-01
 
 ### Added
