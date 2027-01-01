@@ -290,16 +290,20 @@ the load of the host does not change.
 | factory | 4,187 | 334 s | 3.6x | 497 MB | 481 MB | 164 s | 682 MB | 25.8 G |
 | and 7 desks and 5 makers of 20 levels: the old bounds | 7,147 | 664 s | 1.8x | 1,001 MB | 970 MB | 314 s | 1,453 MB | 47.6 G |
 | and 7 makers of 128 levels: the old bounds | 7,259 | 1,005 s | 1.2x | 1,022 MB | 1,000 MB | 533 s | 1,479 MB | 73.5 G |
-| and 4 makers and a desk of spot and perpetual, of 250 levels | 7,187 | 1,056 and 1,117 s | 1.1x | 906 MB | 886 MB | 694 s | 1,304 MB | 80.1 G |
+| and 4 makers and a desk of spot and perpetual, of 250 levels | 7,187 | 1,488 s | 0.8x | 1,008 MB | 988 MB | 1,025 s | 1,460 MB | 99.5 G |
+| and 2 makers and 4 desks of the perpetual, of 250 levels | 7,187 | 1,608 s | 0.7x | 1,005 MB | 982 MB | 1,131 s | 1,461 MB | 116.1 G |
 
-The time grows with the orders one account rests, because the venue checks each
-new order against them (ADR 0018). So a roster of 250 levels at the limit does
-9% more work than one the old bounds took, with a smaller folder and less
-memory, and both run close to the clock. With 200 and 160 levels at the same
-total the instructions were 81.8 G and 77.1 G: a lower bound would gain little.
-A run at the limit is not for a speed above 1, nor for a busier or slower host:
-in one test with builds on the same host, 1,200 simulated seconds of a roster
-like the last one took 1,390 s.
+The time grows with the orders one account rests in a margined book, because the
+venue checks each new order against them (ADR 0018). So the same total of orders
+costs more in deep ladders, and **a roster of 250 levels at the limit does not
+keep up with the clock**: with 200 levels the two rosters took 93.2 G and 96.4 G
+instructions, and with 160 levels 83.6 G and 87.5 G. Below the limit there is
+room: the factory roster with a maker and a desk of two books taken to 250
+levels goes at 2.3x.
+
+A level that would take the net delta of a maker of several books past its limit
+is not quoted: 250 levels of 1 XYZ need a delta limit of 250 XYZ, and with 100
+it rests 100 a side. The form says so beside the limit.
 
 ## Consequences
 
