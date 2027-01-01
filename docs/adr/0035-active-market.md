@@ -141,8 +141,8 @@ The maker of the options every run has (account 21) is not changed.
   in a roster and do change for it: the fee of its arbitrageurs, the size from
   which an order on spot counts for the activity, account 31, which goes, and the rule
   of section 5.
-  Before that rule, with the factory roster of 1.2.115 stored, seeds 11 and 5 gave the
-  arbitrageurs +1.18 and -2.42 USDC, against +3.29 and -5.70 before. It gets
+  With the factory roster of 1.2.115 stored, the arbitrageurs made +1.18 / +1.52 / -2.42 / -1.13
+  USDC in the four seeds, against +3.29 / -2.22 / -5.70 / -5.09 before. It gets
   the new market with "Factory settings".
 - The continuity identity is the same, so the first run continues the last one.
 
@@ -242,10 +242,10 @@ The mark of a series outside its best bid and ask, of the series worth a tick or
 more, every 2.1 s and never on the step of the marks, in the expiry with the
 most of it: 0.42 / 0.11 / 0.15 / 0.21 % of the readings before, and 0.29 / 0.15 /
 0.16 / 0.16 % now. Over all the expiries it is 0.07 / 0.02 / 0.03 / 0.03 % before and
-0.04 / 0.02 / 0.02 / 0.02 % now. With the ladders before the last ones, the same market without the
-rule of section 5 had 0.47 / 0.62 / 0.16 / 0.20 %, and with it 0.33 / 0.14 / 0.16 / 0.17 %, for
-2,536 / 2,410 / 1,996 / 2,294 inputs a second without it and 2,614 / 2,339 / 1,996 / 2,288 with it: the
-rule costs no load that can be told from the change of the run.
+0.04 / 0.02 / 0.02 / 0.02 % now. The rule of section 5 does it, and it costs no load: with the actors of
+before, as a stored roster has them, the worst expiry goes from 0.42 / 0.11 / 0.15 / 0.21 % to 0.28 /
+0.13 / 0.14 / 0.17 %, and the inputs a second from 2,079 / 1,930 / 1,794 / 1,920 to 2,052 / 1,931 /
+1,789 / 1,890. With the new makers in an earlier form, without the rule, it was 0.47 / 0.62 / 0.16 / 0.20 %.
 
 A run by `serve` at the highest speed and its replay, which is the work of the
 verifier, on the shared Linux host of ADR 0034, whose row of the factory roster is
