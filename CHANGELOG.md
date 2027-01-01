@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.114] - 2027-01-01
+
 ### Added
 
 - Market makers of several books: one actor quotes any of spot, the futures, the perpetual and the options from one
