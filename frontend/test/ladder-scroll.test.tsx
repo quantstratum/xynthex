@@ -507,8 +507,10 @@ describe('a press on a level', () => {
     show(b, { onPick });
     const not: (() => void)[] = [
       () => {
-        fireEvent.pointerUp(best(), at(20, 215));
-        fireEvent.click(best(), { detail: 1 });
+        // Dragged to another row.
+        const other = screen.getByRole('button', { name: /^bid 1,498\.50:/ });
+        fireEvent.pointerUp(other, at(20, 245));
+        fireEvent.click(other, { detail: 1 });
       },
       () => {
         fireEvent.pointerUp(document.body, at(-5, 200));
@@ -519,7 +521,13 @@ describe('a press on a level', () => {
       },
       () => {
         fireEvent.wheel(best());
-        fireEvent.pointerUp(best(), at());
+        release(best());
+      },
+      () => {
+        // Slid, and scrolled meanwhile.
+        fireEvent.wheel(best());
+        fireEvent.pointerUp(best(), at(40, 200));
+        fireEvent.click(best(), { detail: 1 });
       },
       () => {
         scroll('bids', 1);
@@ -537,6 +545,28 @@ describe('a press on a level', () => {
     expect(onPick).not.toHaveBeenCalled();
   });
 
+  it.each(['mouse', 'touch'])('takes one that slid along its button, by %s', (pointerType) => {
+    const b = book();
+    show(b, { onPick });
+    const slide = (by: number, meanwhile: () => void) => {
+      const level = best();
+      fireEvent.pointerDown(level, at(20, 200, { pointerType }));
+      meanwhile();
+      const on = document.querySelector('button[data-level^="bid"]') as HTMLElement;
+      fireEvent.pointerUp(on, at(20 + by, 200, { pointerType }));
+      fireEvent.click(on, { detail: 1 });
+      wait(1_000);
+    };
+    for (const by of [11, 14, 30]) slide(by, () => undefined);
+    expect(onPick.mock.calls).toEqual([[2999n], [2999n], [2999n]]);
+    onPick.mockClear();
+    // The row is another by then: not the price pressed, and not taken.
+    slide(14, () => {
+      b.delta('bid', 3000, 50);
+    });
+    expect(onPick).not.toHaveBeenCalled();
+  });
+
   it('takes nothing in another view than the one it began in', () => {
     const b = book();
     const view = (group: bigint) => (
@@ -547,6 +577,12 @@ describe('a press on a level', () => {
     rerender(view(5n));
     fireEvent.pointerUp(scroller('bids'), at());
     rerender(view(1n));
+    // Away and back: its level is there again.
+    fireEvent.pointerDown(best(), at());
+    rerender(view(5n));
+    rerender(view(1n));
+    fireEvent.pointerUp(best(), at(40, 200));
+    fireEvent.click(best(), { detail: 1 });
     fireEvent.pointerDown(best(), at(20, 200, { pointerType: 'touch' }));
     fireEvent.pointerUp(best(), at(20, 200, { pointerType: 'touch' }));
     rerender(view(5n));

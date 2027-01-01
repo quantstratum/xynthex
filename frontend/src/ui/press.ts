@@ -19,22 +19,36 @@ export class Press {
   private act: (() => void) | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private released = -Infinity;
+  /** The user has not scrolled, and the view is the one it began in. */
+  private live = false;
+  /** Of the clicks of the last press, the browser's own that still counts: on what was pressed. */
+  private own: string | null = null;
 
-  /** The pointer went down. `act` is called if it comes up in the same place, inside `box`. */
-  begin(e: PointerEvent, box: HTMLElement, act: () => void): void {
+  /**
+   * The pointer went down on `what`. `act` is called if it comes up in the
+   * same place, inside `box`. One that slid is left to the browser, whose
+   * click counts if it is on `what` still.
+   */
+  begin(e: PointerEvent, what: string, box: HTMLElement, act: () => void): void {
     // The one before, released and still waiting for its click.
     this.settle();
-    this.cancel();
+    this.end();
+    this.live = true;
     const ends = new AbortController();
     this.ends = ends;
     const up = (u: PointerEvent) => {
       if (u.pointerId !== e.pointerId || ends.signal.aborted) return;
-      this.cancel();
+      this.end();
       this.released = u.timeStamp;
+      this.own = null;
+      if (!this.live) return;
       const r = box.getBoundingClientRect();
       const inside =
         u.clientX >= r.left && u.clientX <= r.right && u.clientY >= r.top && u.clientY <= r.bottom;
-      if (!inside || Math.hypot(u.clientX - e.clientX, u.clientY - e.clientY) > PRESS_SLOP) return;
+      if (!inside || Math.hypot(u.clientX - e.clientX, u.clientY - e.clientY) > PRESS_SLOP) {
+        this.own = what;
+        return;
+      }
       this.act = act;
       this.timer = setTimeout(
         () => {
@@ -45,7 +59,7 @@ export class Press {
       window.addEventListener('click', this.clicked, true);
     };
     const gone = (c: PointerEvent) => {
-      if (c.pointerId === e.pointerId) this.cancel();
+      if (c.pointerId === e.pointerId) this.end();
     };
     // On its target too: one that left the page no longer tells the window.
     for (const at of [window, e.target]) {
@@ -55,8 +69,12 @@ export class Press {
     }
   }
 
-  /** The press is not one any more: the user scrolls. */
+  /** The press is not one any more: the user scrolls. Nor does its click count. */
   cancel(): void {
+    this.live = false;
+  }
+
+  private end(): void {
     this.ends?.abort();
     this.ends = null;
   }
@@ -64,13 +82,18 @@ export class Press {
   /** What it was on is not there any more: nor does one already released act. */
   drop(): void {
     this.cancel();
+    this.own = null;
     this.act = null;
     this.settle();
   }
 
-  /** Whether `click` is of a press this took, not the keyboard's or a screen reader's. */
-  took(click: MouseEvent): boolean {
-    return click.detail > 0 && click.timeStamp - this.released < SAME_PRESS_MS;
+  /**
+   * Whether `click`, on `what`, is not to act: it is of a press that acted
+   * or may not, or on another thing than the one pressed. The keyboard's and
+   * a screen reader's always act.
+   */
+  took(click: MouseEvent, what: string): boolean {
+    return click.detail > 0 && click.timeStamp - this.released < SAME_PRESS_MS && this.own !== what;
   }
 
   private readonly clicked = (e: MouseEvent) => {

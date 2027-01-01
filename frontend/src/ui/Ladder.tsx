@@ -962,15 +962,17 @@ export function Ladder({
         places.input(false);
         // The level is the one pressed, though its row may be another by the release.
         const level = (e.target as HTMLElement).closest<HTMLElement>('button[data-level]');
-        const price = ticksFromText(level?.dataset.level?.split(' ')[1] ?? '');
+        const key = level?.dataset.level ?? '';
+        const price = ticksFromText(key.split(' ')[1] ?? '');
         if (price === null || !e.isPrimary || e.button !== 0 || e.ctrlKey) return;
-        press.begin(e.nativeEvent, e.currentTarget, () => {
+        press.begin(e.nativeEvent, key, e.currentTarget, () => {
           pickRef.current?.(price);
         });
       }}
       onClickCapture={(e) => {
-        const level = (e.target as HTMLElement).closest('button[data-level]');
-        if (level !== null && press.took(e.nativeEvent)) e.stopPropagation();
+        const level = (e.target as HTMLElement).closest<HTMLElement>('button[data-level]');
+        const key = level?.dataset.level;
+        if (key !== undefined && press.took(e.nativeEvent, key)) e.stopPropagation();
       }}
       onFocus={(e) => {
         const level = e.target.dataset.level;
