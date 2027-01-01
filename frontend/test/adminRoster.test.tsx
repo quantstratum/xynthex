@@ -469,6 +469,8 @@ describe('what the market makers of the futures may hold', () => {
   });
 
   it('warns in the page and as it is typed, and does not stop the save', async () => {
+    const toView = vi.fn();
+    Element.prototype.scrollIntoView = toView;
     const big = entry('mm-fut-2', { ...maker('future'), limit: 500_000 });
     const all = [entry('mm-spot-2', maker('spot')), big, entry('retail-1', retail)];
     const it = page(roster(all, { running: { revision: '3', source: 'stored', actors: all } }));
@@ -487,6 +489,9 @@ describe('what the market makers of the futures may hold', () => {
     // Said where the page goes after the save too, and read out (N262).
     const said = await screen.findByText(`mm-fut-2 saved. ${low}`);
     expect(said.closest('[role="status"]')).not.toBeNull();
+    // The focus is on its row again: the message comes into view by itself.
+    expect(document.activeElement?.textContent).toBe('mm-fut-2.f1');
+    expect(toView.mock.contexts).toEqual([said]);
     expect(it.sent[0]?.actors?.[1]?.actor.limit).toBe(20_000);
     screen.getByText(low);
     // Not with the save of one that has no part in it.
@@ -496,6 +501,7 @@ describe('what the market makers of the futures may hold', () => {
     await userEvent.type(levels, '7');
     await userEvent.click(screen.getByRole('button', { name: 'Save for next run' }));
     await screen.findByText('mm-spot-2 saved.');
+    expect(toView).toHaveBeenCalledTimes(1);
     screen.getByText(low);
   });
 

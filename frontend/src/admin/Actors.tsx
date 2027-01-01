@@ -211,7 +211,12 @@ function Body({
   // The roster and the run it was read in: another run has another.
   const [kept, setKept] = useState<{ readonly runId: string; readonly of: Roster } | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
+  const [notice, setNotice] = useState<{
+    readonly text: string;
+    readonly error: boolean;
+    /** It warns: it comes into view, wherever the focus goes. */
+    readonly warns?: boolean;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const said = useRef<HTMLParagraphElement>(null);
   /** The button that opened the dialog, or the form of a new actor, on screen. */
@@ -269,7 +274,10 @@ function Body({
   }, [load, stale, moving, over, at]);
   // The button that did it may be gone, and the focus with it.
   useEffect(() => {
-    if (notice !== null && document.activeElement === document.body) said.current?.focus();
+    if (notice === null) return;
+    if (document.activeElement === document.body) said.current?.focus();
+    // A drawer gives the focus back to its row, which may be far below.
+    else if (notice.warns === true) said.current?.scrollIntoView({ block: 'nearest' });
   }, [notice]);
 
   const roster = kept?.of ?? null;
@@ -391,6 +399,7 @@ function Body({
           ...(low === null ? [] : [low]),
         ].join(' '),
         error: false,
+        warns: low !== null,
       });
     },
     [roster, runId, over, editing, onDrafts, rebase],
