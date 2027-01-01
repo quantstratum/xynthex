@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.122] - 2027-01-01
+
 ### Added
 
 - The admin panel warns, in Actors and in the form of a market maker, when the inventory limits of the active market
