@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.118] - 2027-01-01
+
 ### Changed
 
 - The simulated clock falls behind less after each mark with many makers: an order is admitted from what its account's
