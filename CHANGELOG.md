@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The arbitrageurs of one fixed latency share one copy of the books, and one that would find what another just found at
+  the same instant does not look again. No result of a run changes.
+
 ## [1.2.118] - 2027-01-01
 
 ### Changed
@@ -17,8 +22,7 @@ the project uses [Semantic Versioning](https://semver.org/).
   their calculation. No result of a run changes.
 - Each arbitrageur brings its books up to date when it looks at them, where every message of its feed was an event, and
   those with the same strikes and terms work them out once. A run with many of them falls behind less, and gives the
-  same result. Those with the same fixed latency share one copy of the books.
-
+  same result.
 ## [1.2.117] - 2027-01-01
 
 ### Changed
