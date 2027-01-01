@@ -265,6 +265,10 @@ export const FIELDS: Readonly<Record<ActorType, readonly Field[]>> = {
     field('limit', 'Inventory limit', 'lots', '1', '1000000'),
     field('requoteMove', 'Requote move', 'bps', '0', '500', -4, true),
     hinted(field('refillNs', 'Refill', 'ms', '0', '1000', 6), REFILL),
+    hinted(
+      field('fairWeight', 'Weight of the fair price', '%', '0', '100', -2, true),
+      'What it quotes around. 0: the mark. 100: the index with its carry. On spot both are the same.',
+    ),
   ],
   retail: [
     gap,

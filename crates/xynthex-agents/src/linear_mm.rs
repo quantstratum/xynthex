@@ -177,6 +177,8 @@ pub struct LinearMarketMaker {
     /// A mark moves its quotes only when it is at least this fraction away
     /// from the anchor; zero moves them at every mark.
     requote_move: Decimal,
+    /// The weight of the fair price in the price it quotes around.
+    fair_weight: Decimal,
     /// The mark its quotes are built around: the mark of its last requote.
     anchor: Option<Decimal>,
     /// A fill of its instrument asks for a refill.
@@ -198,6 +200,7 @@ impl LinearMarketMaker {
             bound: false,
             refused: 0,
             requote_move: Decimal::ZERO,
+            fair_weight: Decimal::ZERO,
             anchor: None,
             refill: false,
             filled: false,
@@ -220,6 +223,26 @@ impl LinearMarketMaker {
     pub const fn with_requote_move(mut self, requote_move: Decimal) -> Self {
         self.requote_move = requote_move;
         self
+    }
+
+    /// The same maker quoting around the mark moved toward the fair price by
+    /// `weight` of the distance ([`Self::around`]): one quotes around the
+    /// fair price, zero, the default, around the mark.
+    #[must_use]
+    pub const fn with_fair_weight(mut self, weight: Decimal) -> Self {
+        self.fair_weight = weight;
+        self
+    }
+
+    /// The price it quotes around at a published `mark` whose fair price is
+    /// `fair`; the mark without one. The host gives it as the value of
+    /// [`LmmEvent::MarkPass`].
+    #[must_use]
+    pub fn around(&self, mark: Decimal, fair: Option<Decimal>) -> Decimal {
+        match fair {
+            Some(f) if !self.fair_weight.is_zero() => mark - self.fair_weight * (mark - f),
+            _ => mark,
+        }
     }
 
     /// The same maker asking for a [`LmmEvent::Refill`] after a fill of

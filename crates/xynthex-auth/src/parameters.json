@@ -70,6 +70,11 @@
       "label": "Refill",
       "unit": "ms",
       "shift": 6
+    },
+    "fairWeight": {
+      "label": "Weight of the fair price",
+      "unit": "%",
+      "shift": -2
     }
   },
   "desk": {

@@ -192,6 +192,7 @@ fn the_layered_profile_is_valid_and_no_two_makers_of_a_book_are_alike() {
             limit: 10_000,
             requote_move: Decimal::ZERO,
             refill: m.linear_refill,
+            fair_weight: Decimal::ZERO,
         };
         let mut makers = vec![base];
         makers.extend_from_slice(m.linear_makers.of(book));
@@ -235,6 +236,67 @@ fn the_layered_profile_is_valid_and_no_two_makers_of_a_book_are_alike() {
     assert_eq!(far, 1_980);
 }
 
+/// ADR 0035: the makers of the hosted market differ in everything but the
+/// price: no half spread is wider than a little more than the base maker's,
+/// so each is at the top of the book some of the time. No lean of theirs
+/// takes one through the quotes of another (ADR 0034): a level filled moves
+/// its maker by less than its half spread.
+#[test]
+fn the_makers_of_the_hosted_market_are_near_one_another() {
+    let m = RFullConfig::hosted_market(7, 60).market.unwrap();
+    assert_eq!(m, MarketProfile::ACTIVE);
+    m.validate().unwrap();
+    // The books and the base makers are those of every stored roster.
+    assert_eq!(
+        MarketProfile {
+            linear_makers: MarketProfile::LAYERED.linear_makers,
+            ..m
+        },
+        MarketProfile::LAYERED
+    );
+    for (book, makers) in [
+        (LinearBook::Spot, 3),
+        (LinearBook::Future { rank: 0 }, 3),
+        (LinearBook::Perpetual, 6),
+    ] {
+        let set = m.linear_makers.of(book);
+        assert_eq!(set.len(), makers);
+        for (k, a) in set.iter().enumerate() {
+            assert!(a.half_spread <= bp(11, 1), "{book:?} {a:?}");
+            let lean = a.skew * Decimal::from(a.size.0);
+            assert!(lean <= a.half_spread * Decimal::from(a.limit), "{a:?}");
+            let weight = if book == LinearBook::Spot {
+                Decimal::ZERO
+            } else {
+                Decimal::ONE
+            };
+            assert_eq!(a.fair_weight, weight);
+            for b in &set[k + 1..] {
+                assert_ne!(a.half_spread, b.half_spread);
+                assert!(a.size < b.size && a.limit < b.limit, "{a:?} {b:?}");
+                assert!(a.levels < b.levels && a.refill < b.refill, "{a:?} {b:?}");
+            }
+        }
+    }
+    // The execution environment keeps its own (ADR 0030).
+    let live = RFullConfig::live_market(7, 60);
+    assert_eq!(live.market, Some(MarketProfile::LAYERED));
+    assert!(live.arbitrageur);
+}
+
+/// The fair price of a future needs the expiries of the grid.
+#[test]
+fn a_weight_of_the_fair_price_needs_a_run_that_rolls() {
+    let mut cfg = live(7, 2, MarketProfile::ACTIVE);
+    cfg.validate().unwrap();
+    cfg.takers = None;
+    cfg.allow_roll = false;
+    cfg.arbitrageur = false;
+    assert_eq!(cfg.validate(), Err("market.linear_makers"));
+    cfg.market = Some(MarketProfile::LAYERED);
+    cfg.validate().unwrap();
+}
+
 /// Each rule of a roster, and of a run with one.
 #[test]
 fn a_roster_that_breaks_a_rule_is_refused() {
@@ -248,6 +310,7 @@ fn a_roster_that_breaks_a_rule_is_refused() {
         limit: 1_000,
         requote_move: bp(1, 0),
         refill: SimDuration(20 * MS),
+        fair_weight: Decimal::ZERO,
     };
     let with = |makers: &[MakerLayout]| MarketProfile {
         linear_makers: LinearMakers {
@@ -317,6 +380,20 @@ fn a_roster_that_breaks_a_rule_is_refused() {
             "a refill past a second",
             MakerLayout {
                 refill: SimDuration(SEC + MS),
+                ..ok
+            },
+        ),
+        (
+            "a weight of the fair price below zero",
+            MakerLayout {
+                fair_weight: Decimal::NEGATIVE_ONE,
+                ..ok
+            },
+        ),
+        (
+            "a weight of the fair price above one",
+            MakerLayout {
+                fair_weight: Decimal::new(101, 2),
                 ..ok
             },
         ),

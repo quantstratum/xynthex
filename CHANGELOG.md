@@ -20,8 +20,22 @@ the project uses [Semantic Versioning](https://semver.org/).
 - A run that took a change has `changes.json` in its folder. It is verified by replay as any other, and the registry
   refuses it.
 
+- Market makers have a "Weight of the fair price": how far from the mark of their book and toward the index with its
+  carry they quote. 0, the mark, is what every saved maker has. A run with one above 0 writes version 24 of the
+  manifest (ADR 0035).
+
 ### Changed
 
+- The actors of the build are others, so that all of them trade (ADR 0035): the makers of a book quote within 0.6 basis
+  points of each other and differ in size, depth, limit and lean; six traders send large orders to one book at a time;
+  three arbitrageurs of parity and four of the perpetual basis and of cash and carry, with a taker fee of 0.25 basis
+  points, close what those orders open. In 1,200 s with seeds 11, 23, 5 and 42 every linear maker has at least 81 fills,
+  where 60 of 124 had fewer than 20, and the arbitrageurs together end positive in the four. The median spread of a
+  future goes from 2.1 to between 1.2 and 1.5 basis points. In exchange, a large order takes a book further from its
+  mark. The two calendar arbitrageurs are gone: they lost in every form tried. The estimate of orders a second is 2,922.
+- A deployment with saved actors keeps them and every value of them until "Factory settings". The fee of its
+  arbitrageurs, the size from which an order on spot excites the volume (5,000 lots, from 450) and the end of the parity
+  arbitrageur that no roster shows, which never traded, apply to it too.
 - A run of the hosted market declares 71 reserve accounts, empty, for the actors added to it, and writes version 23 of
   the manifest. They add about 12 MB to the folder of a run of 20 minutes. Earlier runs replay as they ran.
 

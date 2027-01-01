@@ -131,6 +131,7 @@ impl DeskLinear {
             limit: lots(self.limit)?,
             requote_move: self.requote_move,
             refill: self.refill,
+            fair_weight: Decimal::ZERO,
         })
     }
 }

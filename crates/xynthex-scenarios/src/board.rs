@@ -746,6 +746,11 @@ pub fn actors(cfg: &RFullConfig) -> Vec<Actor> {
                 param("Inventory limit", l.limit, "lots"),
                 bps("Requote move", l.requote_move),
                 time("Refill", l.refill),
+                param(
+                    "Weight of the fair price",
+                    (l.fair_weight * Decimal::ONE_HUNDRED).normalize(),
+                    "%",
+                ),
             ],
         });
     }

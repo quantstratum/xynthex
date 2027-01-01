@@ -1,6 +1,8 @@
 # ADR 0034: market makers of several books
 
-Status: accepted (31 December 2026). Extends ADR 0033 section 3.
+Status: accepted (31 December 2026). Extends ADR 0033 section 3. The actors of the
+build in section 7 and the first point of "Not done" are as they were before ADR
+0035, which changes the linear makers, the large orders and the arbitrageurs.
 
 ## Context
 

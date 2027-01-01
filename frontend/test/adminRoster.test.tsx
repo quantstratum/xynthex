@@ -40,6 +40,7 @@ const maker = (book: string, halfSpread = '0.0005'): Config => ({
   limit: 5000,
   requoteMove: '0',
   refillNs: 5_000_000,
+  fairWeight: '0',
 });
 const retail: Config = {
   type: 'retail',

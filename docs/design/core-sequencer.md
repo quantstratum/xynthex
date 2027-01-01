@@ -2044,7 +2044,7 @@ version 15 (`RFULL_CONFIG_SCHEMA_MARKET_POPULATION`): a roster of linear
 makers (`MarketProfile::has_roster`: extra makers on a linear book, or a
 refill delay of the base makers), a taker population
 (`RFullConfig::takers`), or both, as the `serve` presets `seconds` and
-`short` with `MarketProfile::LAYERED` and `TakerProfile::live`. The block
+`short` with `MarketProfile::ACTIVE` and `TakerProfile::active`. The block
 is the bytes of version 14 followed by two records, either empty when the
 run has none:
 
@@ -2122,7 +2122,12 @@ one before, byte for byte. A run whose taker population has value agents
 (ADR 0029, the live presets) writes version 20
 (`RFULL_CONFIG_SCHEMA_MARKET_VALUE`): version 19's bytes followed by the
 list of agents, refused when empty or beside an unbounded impact
-(`takers.value`). The live presets' liquidation and insurance
+(`takers.value`). A run in which a maker has a weight of the fair price (ADR
+0035) writes version 24 (`RFULL_CONFIG_SCHEMA_MARKET_FAIR`): the version and the
+bytes of the block of the same run with every weight at zero, followed by the
+weights of the makers of spot, of each future and of the perpetual. One with no
+weight above zero, or with another number of them than makers, is refused. The
+reserve accounts of version 23 go around it. The live presets' liquidation and insurance
 fund (ADR 0014 section 4.2) move no version: they are the risk record of
 the initial config block, present from version 2.
 

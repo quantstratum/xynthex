@@ -1323,6 +1323,7 @@ impl MakersRecord {
                     limit: r.limit,
                     requote_move: r.requote_move,
                     refill: r.refill,
+                    fair_weight: Decimal::ZERO,
                 })
                 .collect();
             crate::rfull::MakerSet::try_of(&makers)
@@ -2206,6 +2207,21 @@ record!(FundamentalConfigReserves {
     version: u16,
     block: Vec<u8>,
     reserves: (u32, u32, u32, u32),
+});
+
+/// The fundamental block of a run with a maker that quotes around the fair
+/// price, version [`RFULL_CONFIG_SCHEMA_MARKET_FAIR`]: the block it has with
+/// every weight at zero, then the weights of the extra makers of spot, the
+/// futures and the perpetual, in their order.
+struct FundamentalConfigFair {
+    version: u16,
+    block: Vec<u8>,
+    weights: FairWeights,
+}
+record!(FundamentalConfigFair {
+    version: u16,
+    block: Vec<u8>,
+    weights: FairWeights,
 });
 
 /// The continuous market settings of a run (XM9-M4),
@@ -4456,6 +4472,15 @@ pub const RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE: u16 = 22;
 /// byte, so every run recorded before replays and re-simulates as it ran.
 pub const RFULL_CONFIG_SCHEMA_MARKET_RESERVES: u16 = 23;
 
+/// The R-FULL fundamental block version of a run with a linear maker that
+/// quotes around the fair price (ADR 0035,
+/// [`crate::rfull::MakerLayout::fair_weight`]): the version and the bytes of
+/// the block the same run has with every weight at zero, then the weights, at
+/// least one above zero. The reserve accounts of version 23 go around it. A
+/// run without such a maker keeps that block byte for byte, so every run
+/// recorded before replays and re-simulates as it ran.
+pub const RFULL_CONFIG_SCHEMA_MARKET_FAIR: u16 = 24;
+
 /// True for a fundamental block version only the fundamental block
 /// carries (a market profile or a continuous run), the other blocks
 /// keeping their base version.
@@ -5288,7 +5313,110 @@ fn rfull_base_version(cfg: &RFullConfig) -> u16 {
 }
 
 fn rfull_blocks(cfg: &RFullConfig) -> Result<[Block; 3], XencError> {
-    with_reserves(cfg, rfull_blocks_at(cfg, rfull_fundamental_version(cfg))?)
+    wrapped(cfg, rfull_blocks_at(cfg, rfull_fundamental_version(cfg))?)
+}
+
+/// `blocks` of `cfg` with what goes around the fundamental one: the weights
+/// of the fair price, then the reserve accounts.
+fn wrapped(cfg: &RFullConfig, blocks: [Block; 3]) -> Result<[Block; 3], XencError> {
+    with_reserves(cfg, with_fair(cfg, blocks)?)
+}
+
+/// `blocks` of `cfg` with the weights of the fair price of its makers
+/// recorded around the fundamental one, if any is above zero.
+fn with_fair(cfg: &RFullConfig, blocks: [Block; 3]) -> Result<[Block; 3], XencError> {
+    let Some(m) = &cfg.market else {
+        return Ok(blocks);
+    };
+    let weights = |set: &crate::rfull::MakerSet| -> Vec<Decimal> {
+        let makers = set.as_slice().iter();
+        makers.map(|l| l.fair_weight.normalize()).collect()
+    };
+    let r = &m.linear_makers;
+    let weights = (weights(&r.spot), weights(&r.future), weights(&r.perpetual));
+    let (spot, future, perpetual) = &weights;
+    if [spot, future, perpetual]
+        .into_iter()
+        .flatten()
+        .all(Decimal::is_zero)
+    {
+        return Ok(blocks);
+    }
+    let [initial, agents, inner] = blocks;
+    let fundamental = block(
+        SCHEMA_RFULL_FUNDAMENTAL,
+        RFULL_CONFIG_SCHEMA_MARKET_FAIR,
+        &FundamentalConfigFair {
+            version: inner.version,
+            block: inner.bytes,
+            weights,
+        },
+    )?;
+    Ok([initial, agents, fundamental])
+}
+
+/// The weights of the fair price of the extra makers of spot, the futures
+/// and the perpetual.
+type FairWeights = (Vec<Decimal>, Vec<Decimal>, Vec<Decimal>);
+
+/// The fundamental block of a run without the weights of the fair price of
+/// its makers, and they.
+fn without_fair(b: Block) -> Result<(Block, Option<FairWeights>), RunFileError> {
+    if b.schema != SCHEMA_RFULL_FUNDAMENTAL || b.version != RFULL_CONFIG_SCHEMA_MARKET_FAIR {
+        return Ok((b, None));
+    }
+    let f: FundamentalConfigFair = decode_block(&b, "fundamental")?;
+    if !is_market_version(f.version) {
+        return Err(RunFileError::InvalidConfig {
+            field: "market.linear_makers",
+        });
+    }
+    let inner = Block {
+        schema: b.schema,
+        version: f.version,
+        bytes: f.block,
+    };
+    Ok((inner, Some(f.weights)))
+}
+
+/// `market` with the weights of the fair price of its makers: one each, at
+/// least one above zero; anything else is not what a run writes.
+fn with_weights(
+    market: Option<MarketProfile>,
+    weights: Option<FairWeights>,
+) -> Result<Option<MarketProfile>, RunFileError> {
+    let Some((spot, future, perpetual)) = weights else {
+        return Ok(market);
+    };
+    let set = |makers: crate::rfull::MakerSet, weights: &[Decimal]| {
+        let mut makers = makers.as_slice().to_vec();
+        if makers.len() != weights.len() {
+            return None;
+        }
+        for (m, w) in makers.iter_mut().zip(weights) {
+            m.fair_weight = *w;
+        }
+        crate::rfull::MakerSet::try_of(&makers)
+    };
+    let all = [&spot, &future, &perpetual];
+    let any = all.into_iter().flatten().any(|w| !w.is_zero());
+    market
+        .filter(|_| any)
+        .and_then(|m| {
+            let r = m.linear_makers;
+            Some(MarketProfile {
+                linear_makers: crate::rfull::LinearMakers {
+                    spot: set(r.spot, &spot)?,
+                    future: set(r.future, &future)?,
+                    perpetual: set(r.perpetual, &perpetual)?,
+                },
+                ..m
+            })
+        })
+        .map(Some)
+        .ok_or(RunFileError::InvalidConfig {
+            field: "market.linear_makers",
+        })
 }
 
 /// `blocks` of `cfg` with its reserve accounts recorded around the
@@ -5324,7 +5452,8 @@ fn without_reserves(b: &Block) -> Result<(Block, Reserves), RunFileError> {
         arbitrageurs,
         desks,
     };
-    if reserves == Reserves::NONE || !is_market_version(f.version) {
+    let inner = is_market_version(f.version) || f.version == RFULL_CONFIG_SCHEMA_MARKET_FAIR;
+    if reserves == Reserves::NONE || !inner {
         return Err(RunFileError::InvalidConfig { field: "reserves" });
     }
     let inner = Block {
@@ -6045,10 +6174,12 @@ fn carried_of(manifest: &Manifest) -> Result<CarryRows, RunFileError> {
 fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileError> {
     let version = manifest.initial_config.version;
     let (recorded, reserves) = without_reserves(&manifest.fundamental)?;
+    let (recorded, weights) = without_fair(recorded)?;
     // A feedback run's fundamental block is version 7 and names the base
     // version of the other blocks (ADR 0017 section 2).
     let (f, feedback, market, continuous, takers, impact) =
         rfull_fundamental_of(&recorded, version)?;
+    let market = with_weights(market, weights)?;
     for (b, name, schema) in [
         (
             &manifest.initial_config,
@@ -6259,7 +6390,7 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
         (None, None, Feedback::LinearImpact(_)) => RFULL_CONFIG_SCHEMA_FEEDBACK,
     };
     let [i, a, f] = rfull_blocks_at(&cfg, at)
-        .and_then(|b| with_reserves(&cfg, b))
+        .and_then(|b| wrapped(&cfg, b))
         .map_err(RunFileError::Body)?;
     if i != manifest.initial_config || a != manifest.agents || f != manifest.fundamental {
         return Err(RunFileError::ConfigMismatch);
@@ -7704,6 +7835,99 @@ mod tests {
         let mut m21 = m.clone();
         m21.fundamental.version = RFULL_CONFIG_SCHEMA_MARKET_DESKS;
         assert!(rfull_config_of(&m21).is_err());
+    }
+
+    /// ADR 0035: version 24 is the block of the same run with every weight of
+    /// the fair price at zero, then the weights; the reserve accounts of
+    /// version 23 go around it. One with no weight above zero, with more or
+    /// fewer than the makers, or out of its domain is refused, and so is a
+    /// block inside that is no market's.
+    #[test]
+    fn the_weights_of_the_fair_price_are_recorded_at_version_24() {
+        let cfg = RFullConfig::hosted_market(7, 1);
+        let weightless = |mut cfg: RFullConfig| {
+            let m = cfg.market.as_mut().unwrap();
+            let set = |s: &crate::rfull::MakerSet| {
+                let mut makers = s.as_slice().to_vec();
+                for l in &mut makers {
+                    l.fair_weight = Decimal::ZERO;
+                }
+                crate::rfull::MakerSet::of(&makers)
+            };
+            let r = &mut m.linear_makers;
+            (r.spot, r.future, r.perpetual) = (set(&r.spot), set(&r.future), set(&r.perpetual));
+            cfg
+        };
+        let plain = weightless(cfg.clone());
+        let p = rfull_manifest(&plain, fingerprint_input()).unwrap();
+        assert_eq!(
+            p.fundamental.version,
+            RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE
+        );
+        assert_eq!(rfull_config_of(&p).unwrap(), plain);
+        let m = rfull_manifest(&cfg, fingerprint_input()).unwrap();
+        assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_FAIR);
+        assert_eq!(rfull_config_of(&m).unwrap(), cfg);
+        assert_eq!(
+            (&m.initial_config, &m.agents),
+            (&p.initial_config, &p.agents)
+        );
+        let f: FundamentalConfigFair = decode_block(&m.fundamental, "fundamental").unwrap();
+        assert_eq!(
+            (f.version, &f.block),
+            (p.fundamental.version, &p.fundamental.bytes)
+        );
+        // With the reserve accounts around it.
+        let reserved = RFullConfig {
+            reserves: Reserves::LIVE,
+            ..cfg.clone()
+        };
+        let r = rfull_manifest(&reserved, fingerprint_input()).unwrap();
+        assert_eq!(r.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_RESERVES);
+        assert_eq!(rfull_config_of(&r).unwrap(), reserved);
+
+        let rewrite = |alter: &dyn Fn(&mut FundamentalConfigFair)| {
+            let mut f: FundamentalConfigFair = decode_block(&m.fundamental, "fundamental").unwrap();
+            alter(&mut f);
+            let mut m2 = m.clone();
+            m2.fundamental = block(
+                SCHEMA_RFULL_FUNDAMENTAL,
+                RFULL_CONFIG_SCHEMA_MARKET_FAIR,
+                &f,
+            )
+            .unwrap();
+            rfull_config_of(&m2)
+        };
+        assert_eq!(rewrite(&|_| {}).unwrap(), cfg);
+        type Alter<'a> = &'a dyn Fn(&mut FundamentalConfigFair);
+        let refused: [Alter; 6] = [
+            &|f| {
+                let (spot, future, perpetual) = &mut f.weights;
+                for w in [spot, future, perpetual].into_iter().flatten() {
+                    *w = Decimal::ZERO;
+                }
+            },
+            &|f| f.weights.0.truncate(2),
+            &|f| f.weights.2.push(Decimal::ONE),
+            &|f| f.weights.1[0] = Decimal::TWO,
+            &|f| f.weights.1[0] = Decimal::NEGATIVE_ONE,
+            &|f| f.version = RFULL_CONFIG_SCHEMA_MARKET_FAIR,
+        ];
+        for (n, alter) in refused.into_iter().enumerate() {
+            let got = rewrite(alter);
+            assert!(
+                matches!(
+                    got,
+                    Err(RunFileError::InvalidConfig {
+                        field: "market.linear_makers"
+                    })
+                ),
+                "{n}: {got:?}"
+            );
+        }
+        let mut m22 = m.clone();
+        m22.fundamental.version = RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE;
+        assert!(rfull_config_of(&m22).is_err());
     }
 
     /// feat/liquidation-impact: the live preset, with liquidation on and

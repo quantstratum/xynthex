@@ -7,16 +7,16 @@
 //!   warm-up or the measured hour: B4 has no roll (CORE 14).
 //! - **Agents:** one linear market maker per linear book
 //!   ([`LinearMmConfig::per_book`] with five futures) and, with a market
-//!   profile that has a roster ([`MarketProfile::LAYERED`], the `serve`
-//!   presets), several more on each ([`extra_makers`]), `options_mms` options
+//!   profile that has a roster ([`MarketProfile::ACTIVE`] in the `serve`
+//!   presets, [`MarketProfile::LAYERED`]), several more on each ([`extra_makers`]), `options_mms` options
 //!   market makers on every series, 50 Poisson noise traders on every
 //!   instrument listed at `t_0`, and one parity arbitrageur on the chain of
 //!   the second future. The `serve` presets `seconds` and `short` replace
 //!   the noise traders with a taker population ([`RFullConfig::takers`],
-//!   [`crate::takers`]): 46 noise traders each with its own rate, sizes,
+//!   [`crate::takers`]): 52 noise traders each with its own rate, sizes,
 //!   bias and books, momentum, mean reverting and limit order takers, and
-//!   parity and relation arbitrageurs with their own latencies, beside the
-//!   parity arbitrageur above.
+//!   parity and relation arbitrageurs with their own latencies, in place of
+//!   the parity arbitrageur above.
 //! - **Host rules** (the coordinator's notes for XM3-18):
 //!   1. a step's marks reach the agents before its fundamental: one
 //!      delivery carries both, marks first;
@@ -357,7 +357,8 @@ pub struct RFullConfig {
     /// the options makers' spread and the option mark surface, in place of
     /// the pinned B4 values, and the roster of extra linear makers. Set by
     /// the `serve` presets `seconds` and `short`
-    /// ([`MarketProfile::LAYERED`]); `None` everywhere else, so every
+    /// ([`MarketProfile::ACTIVE`]) and, as [`MarketProfile::LAYERED`], by the
+    /// execution environment; `None` everywhere else, so every
     /// other run is unchanged. Recorded in the fundamental block (schema
     /// [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET`], or
     /// [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_POPULATION`] with a
@@ -414,7 +415,7 @@ pub struct RFullConfig {
     /// signal and limit order takers, parity arbitrageurs on several chains
     /// and relation arbitrageurs, each with its own parameters
     /// ([`crate::takers`]). Set by the `serve` presets `seconds` and
-    /// `short` ([`crate::takers::TakerProfile::live`]); `None` everywhere
+    /// `short` ([`crate::takers::TakerProfile::active`]); `None` everywhere
     /// else, so every other run keeps B4's identical noise traders. Only in
     /// a run that [rolls in the run](RFullConfig::rolls_in_run), with
     /// `noise_traders` at most the profile's (a run with fewer, as the
@@ -688,6 +689,11 @@ pub struct MakerLayout {
     /// How long after a fill it requotes the levels the fill emptied, in
     /// whole milliseconds up to one second; zero waits for the next mark.
     pub refill: SimDuration,
+    /// The weight of the fair price, `0..=1`, in the price it quotes around:
+    /// the index with its carry to the expiry of a future, the index on the
+    /// perpetual (ADR 0035). Zero quotes around the mark, which drifts with
+    /// what the makers lean. Without effect on spot, whose mark is the index.
+    pub fair_weight: Decimal,
 }
 
 impl MakerLayout {
@@ -702,6 +708,7 @@ impl MakerLayout {
         limit: 0,
         requote_move: Decimal::ZERO,
         refill: SimDuration(0),
+        fair_weight: Decimal::ZERO,
     };
 
     /// The lots of one whole side of its ladder, `None` on overflow.
@@ -748,6 +755,8 @@ impl MakerLayout {
             && self.requote_move < self.half_spread
             && self.refill <= MAX_REFILL
             && self.refill.0.is_multiple_of(ms)
+            && self.fair_weight >= Decimal::ZERO
+            && self.fair_weight <= Decimal::ONE
             && reach <= xynthex_core::exchange::PRICE_BAND
     }
 }
@@ -1017,6 +1026,7 @@ impl MarketProfile {
                     limit: 5_000,
                     requote_move: Decimal::ZERO,
                     refill: ms(5),
+                    fair_weight: Decimal::ZERO,
                 },
                 MakerLayout {
                     levels: 30,
@@ -1028,6 +1038,7 @@ impl MarketProfile {
                     limit: 100_000,
                     requote_move: bp(15, 1),
                     refill: ms(25),
+                    fair_weight: Decimal::ZERO,
                 },
                 MakerLayout {
                     levels: 100,
@@ -1039,6 +1050,7 @@ impl MarketProfile {
                     limit: 1_000_000,
                     requote_move: bp(5, 0),
                     refill: ms(100),
+                    fair_weight: Decimal::ZERO,
                 },
             ]),
             future: MakerSet::of(&[
@@ -1052,6 +1064,7 @@ impl MarketProfile {
                     limit: 2_000,
                     requote_move: bp(1, 0),
                     refill: ms(10),
+                    fair_weight: Decimal::ZERO,
                 },
                 MakerLayout {
                     levels: 30,
@@ -1063,6 +1076,7 @@ impl MarketProfile {
                     limit: 50_000,
                     requote_move: bp(25, 1),
                     refill: ms(40),
+                    fair_weight: Decimal::ZERO,
                 },
                 MakerLayout {
                     levels: 60,
@@ -1074,6 +1088,7 @@ impl MarketProfile {
                     limit: 500_000,
                     requote_move: bp(6, 0),
                     refill: ms(150),
+                    fair_weight: Decimal::ZERO,
                 },
             ]),
             perpetual: MakerSet::of(&[
@@ -1087,6 +1102,7 @@ impl MarketProfile {
                     limit: 1_000,
                     requote_move: Decimal::ZERO,
                     refill: ms(5),
+                    fair_weight: Decimal::ZERO,
                 },
                 MakerLayout {
                     levels: 20,
@@ -1098,6 +1114,7 @@ impl MarketProfile {
                     limit: 2_500,
                     requote_move: Decimal::ZERO,
                     refill: ms(10),
+                    fair_weight: Decimal::ZERO,
                 },
                 MakerLayout {
                     levels: 30,
@@ -1109,6 +1126,7 @@ impl MarketProfile {
                     limit: 25_000,
                     requote_move: bp(15, 1),
                     refill: ms(20),
+                    fair_weight: Decimal::ZERO,
                 },
                 MakerLayout {
                     levels: 50,
@@ -1120,6 +1138,7 @@ impl MarketProfile {
                     limit: 100_000,
                     requote_move: bp(25, 1),
                     refill: ms(50),
+                    fair_weight: Decimal::ZERO,
                 },
                 MakerLayout {
                     levels: 100,
@@ -1131,6 +1150,7 @@ impl MarketProfile {
                     limit: 250_000,
                     requote_move: bp(4, 0),
                     refill: ms(100),
+                    fair_weight: Decimal::ZERO,
                 },
                 MakerLayout {
                     levels: 100,
@@ -1142,11 +1162,203 @@ impl MarketProfile {
                     limit: 1_000_000,
                     requote_move: bp(10, 0),
                     refill: ms(250),
+                    fair_weight: Decimal::ZERO,
                 },
             ]),
         },
         linear_refill: ms(15),
         ..Self::LIQUID
+    };
+
+    /// The makers of the hosted market (ADR 0035): the books of
+    /// [`MarketProfile::LAYERED`] with half spreads within one basis point of
+    /// each other, so each of them trades. What sets them apart is how much
+    /// they show, how deep, how far they let their inventory go and how soon
+    /// they come back. On the futures and the perpetual they quote around the
+    /// fair price, the index with its carry, and lean by their own position:
+    /// flow that hits one book opens its basis, and who closes it is paid. The
+    /// columns are those of [`MarketProfile::LAYERED`].
+    ///
+    /// Spot:
+    ///
+    /// | levels | step | size | grows | half spread | skew | limit | requote | refill |
+    /// |-------:|-----:|-----:|------:|------------:|-----:|------:|--------:|-------:|
+    /// | 3 | 6 | 40 | 0 | 0.5 bp | 6 bp | 600 | every mark | 5 ms |
+    /// | 10 | 8 | 200 | 50 | 0.6 bp | 20 bp | 15,000 | 0.25 bp | 25 ms |
+    /// | 24 | 40 | 800 | 100 | 0.7 bp | 60 bp | 60,000 | 0.3 bp | 100 ms |
+    ///
+    /// Each of the five futures:
+    ///
+    /// | levels | step | size | grows | half spread | skew | limit | requote | refill |
+    /// |-------:|-----:|-----:|------:|------------:|-----:|------:|--------:|-------:|
+    /// | 3 | 6 | 10 | 0 | 0.7 bp | 8 bp | 200 | 0.3 bp | 10 ms |
+    /// | 12 | 10 | 80 | 20 | 0.75 bp | 24 bp | 6,000 | 0.35 bp | 40 ms |
+    /// | 16 | 40 | 250 | 50 | 0.9 bp | 45 bp | 15,000 | 0.4 bp | 150 ms |
+    ///
+    /// The perpetual:
+    ///
+    /// | levels | step | size | grows | half spread | skew | limit | requote | refill |
+    /// |-------:|-----:|-----:|------:|------------:|-----:|------:|--------:|-------:|
+    /// | 3 | 6 | 1 | 0 | 0.5 bp | 6 bp | 60 | every mark | 5 ms |
+    /// | 8 | 6 | 4 | 0 | 0.6 bp | 12 bp | 1,500 | every mark | 10 ms |
+    /// | 10 | 10 | 6 | 1 | 0.7 bp | 30 bp | 6,000 | 0.3 bp | 20 ms |
+    /// | 14 | 15 | 10 | 1 | 0.8 bp | 50 bp | 10,000 | 0.35 bp | 50 ms |
+    /// | 20 | 25 | 15 | 2 | 0.9 bp | 100 bp | 25,000 | 0.4 bp | 100 ms |
+    /// | 24 | 80 | 30 | 6 | 1.1 bp | 200 bp | 100,000 | 0.5 bp | 250 ms |
+    pub const ACTIVE: Self = Self {
+        linear_makers: LinearMakers {
+            spot: MakerSet::of(&[
+                MakerLayout {
+                    levels: 3,
+                    step: 6,
+                    size: Lots(40),
+                    size_step: 0,
+                    half_spread: bp(5, 1),
+                    skew: bp(6, 0),
+                    limit: 600,
+                    requote_move: Decimal::ZERO,
+                    refill: ms(5),
+                    fair_weight: Decimal::ZERO,
+                },
+                MakerLayout {
+                    levels: 10,
+                    step: 8,
+                    size: Lots(200),
+                    size_step: 50,
+                    half_spread: bp(6, 1),
+                    skew: bp(20, 0),
+                    limit: 15_000,
+                    requote_move: bp(25, 2),
+                    refill: ms(25),
+                    fair_weight: Decimal::ZERO,
+                },
+                MakerLayout {
+                    levels: 24,
+                    step: 40,
+                    size: Lots(800),
+                    size_step: 100,
+                    half_spread: bp(7, 1),
+                    skew: bp(60, 0),
+                    limit: 60_000,
+                    requote_move: bp(3, 1),
+                    refill: ms(100),
+                    fair_weight: Decimal::ZERO,
+                },
+            ]),
+            future: MakerSet::of(&[
+                MakerLayout {
+                    levels: 3,
+                    step: 6,
+                    size: Lots(10),
+                    size_step: 0,
+                    half_spread: bp(7, 1),
+                    skew: bp(8, 0),
+                    limit: 200,
+                    requote_move: bp(3, 1),
+                    refill: ms(10),
+                    fair_weight: Decimal::ONE,
+                },
+                MakerLayout {
+                    levels: 12,
+                    step: 10,
+                    size: Lots(80),
+                    size_step: 20,
+                    half_spread: bp(75, 2),
+                    skew: bp(24, 0),
+                    limit: 6_000,
+                    requote_move: bp(35, 2),
+                    refill: ms(40),
+                    fair_weight: Decimal::ONE,
+                },
+                MakerLayout {
+                    levels: 16,
+                    step: 40,
+                    size: Lots(250),
+                    size_step: 50,
+                    half_spread: bp(9, 1),
+                    skew: bp(45, 0),
+                    limit: 15_000,
+                    requote_move: bp(4, 1),
+                    refill: ms(150),
+                    fair_weight: Decimal::ONE,
+                },
+            ]),
+            perpetual: MakerSet::of(&[
+                MakerLayout {
+                    levels: 3,
+                    step: 6,
+                    size: Lots(1),
+                    size_step: 0,
+                    half_spread: bp(5, 1),
+                    skew: bp(6, 0),
+                    limit: 60,
+                    requote_move: Decimal::ZERO,
+                    refill: ms(5),
+                    fair_weight: Decimal::ONE,
+                },
+                MakerLayout {
+                    levels: 8,
+                    step: 6,
+                    size: Lots(4),
+                    size_step: 0,
+                    half_spread: bp(6, 1),
+                    skew: bp(12, 0),
+                    limit: 1_500,
+                    requote_move: Decimal::ZERO,
+                    refill: ms(10),
+                    fair_weight: Decimal::ONE,
+                },
+                MakerLayout {
+                    levels: 10,
+                    step: 10,
+                    size: Lots(6),
+                    size_step: 1,
+                    half_spread: bp(7, 1),
+                    skew: bp(30, 0),
+                    limit: 6_000,
+                    requote_move: bp(3, 1),
+                    refill: ms(20),
+                    fair_weight: Decimal::ONE,
+                },
+                MakerLayout {
+                    levels: 14,
+                    step: 15,
+                    size: Lots(10),
+                    size_step: 1,
+                    half_spread: bp(8, 1),
+                    skew: bp(50, 0),
+                    limit: 10_000,
+                    requote_move: bp(35, 2),
+                    refill: ms(50),
+                    fair_weight: Decimal::ONE,
+                },
+                MakerLayout {
+                    levels: 20,
+                    step: 25,
+                    size: Lots(15),
+                    size_step: 2,
+                    half_spread: bp(9, 1),
+                    skew: bp(100, 0),
+                    limit: 25_000,
+                    requote_move: bp(4, 1),
+                    refill: ms(100),
+                    fair_weight: Decimal::ONE,
+                },
+                MakerLayout {
+                    levels: 24,
+                    step: 80,
+                    size: Lots(30),
+                    size_step: 6,
+                    half_spread: bp(11, 1),
+                    skew: bp(200, 0),
+                    limit: 100_000,
+                    requote_move: bp(5, 1),
+                    refill: ms(250),
+                    fair_weight: Decimal::ONE,
+                },
+            ]),
+        },
+        ..Self::LAYERED
     };
 
     /// True with a roster of extra makers or a refill delay: a run whose
@@ -1171,7 +1383,8 @@ impl MarketProfile {
     /// level, a limit of at most 1,000,000 lots that holds one whole side
     /// of its ladder, a half spread in `(0, 1)` with its skew below 1, a
     /// requote threshold below its half spread, a refill delay of whole
-    /// milliseconds up to one second, and a farthest level inside the 5 %
+    /// milliseconds up to one second, a weight of the fair price in
+    /// `0..=1`, and a farthest level inside the 5 %
     /// price band (ADR 0027) at the nominal price of 1,000 with the maker
     /// at its limit (`half_spread + skew + span <= 5 %`). No two makers of
     /// a book, its base maker included, share a half spread, so no two
@@ -1746,13 +1959,24 @@ impl RFullConfig {
     }
 
     /// The market of the `serve` presets `seconds` and `short`, and the
-    /// roster of the build (ADR 0034): [`RFullConfig::live_market`] with a
-    /// market maker on the options that hedges
-    /// ([`crate::desks::DeskLayout::LIVE_OPTIONS`]). The execution
-    /// environment keeps the market it was trained on.
+    /// roster of the build: [`RFullConfig::live_market`] with the makers of
+    /// [`MarketProfile::ACTIVE`] and the takers of
+    /// [`crate::takers::TakerProfile::active`] (ADR 0035), and a market maker
+    /// on the options that hedges
+    /// ([`crate::desks::DeskLayout::LIVE_OPTIONS`], ADR 0034). It has no
+    /// fixed parity arbitrageur: its package is ten times what the options
+    /// show, so it never trades. The execution environment keeps the market it
+    /// was trained on.
     #[must_use]
     pub fn hosted_market(seed: u64, seconds: u64) -> Self {
-        Self::live_market(seed, seconds).with_desks(vec![crate::desks::DeskLayout::LIVE_OPTIONS])
+        Self {
+            arbitrageur: false,
+            ..Self::live_market(seed, seconds)
+                .with_market(MarketProfile::ACTIVE)
+                .with_takers(crate::takers::TakerProfile::active())
+                .with_value_agents()
+                .with_desks(vec![crate::desks::DeskLayout::LIVE_OPTIONS])
+        }
     }
 
     /// A shortened R-FULL over `seconds` of simulated time, no warm-up.
@@ -2149,6 +2373,16 @@ impl RFullConfig {
             // which funds on the grid; a continuous run's block (version
             // 13) records none.
             if m.has_roster() && (!self.funding_on_grid || self.continuous.is_some()) {
+                return Err("market.linear_makers");
+            }
+            // The fair price of a future needs its expiry from the grid.
+            let fair = |m: &MakerLayout| !m.fair_weight.is_zero();
+            let r = &m.linear_makers;
+            if [&r.spot, &r.future, &r.perpetual]
+                .iter()
+                .any(|set| set.as_slice().iter().any(fair))
+                && !self.rolls_in_run()
+            {
                 return Err("market.linear_makers");
             }
             // Every extra maker's endowment has a value ([`maker_endowment`]).
@@ -2584,6 +2818,7 @@ fn linear_maker(
     })
     .with_size_step(layout.size_step)
     .with_requote_move(layout.requote_move)
+    .with_fair_weight(layout.fair_weight)
     .with_refill(refill.is_some());
     (m, refill)
 }
@@ -3547,6 +3782,21 @@ impl RFullHooks {
         self.cfg.calendar.expiry(*grid.option_days().first()?).ok()
     }
 
+    /// The fair price of `instrument` at `now`: the index with its carry to
+    /// the expiry of a future, the index for the perpetual; `None` for spot,
+    /// whose mark is the index, and for an option.
+    fn fair(&self, instrument: InstrumentId, index: Decimal, now: SimTime) -> Option<Decimal> {
+        use xynthex_agents::linear_mm::LinearBook;
+        match linear_book(instrument)? {
+            LinearBook::Spot => None,
+            LinearBook::Perpetual => Some(index),
+            LinearBook::Future { .. } => {
+                let dated = self.roll.as_ref()?.live.get(&instrument)?.spec().dated?;
+                index.checked_div(discount(now, dated.expiry))
+            }
+        }
+    }
+
     /// The parity arbitrageur on the chain of the second future, built at
     /// the first listing: one strike entry per listed strike of that chain.
     /// Arms each options maker's requote timer at its `next_requote()`
@@ -4424,13 +4674,15 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                 for m in &marks {
                     if passes {
                         use xynthex_agents::market_maker::Pass;
+                        let fair = self.fair(m.instrument, index, cx.now());
                         for pass in [Pass::Lead, Pass::Follow] {
                             for (lmm, slot) in &mut self.linear {
+                                let value = lmm.around(m.value, fair);
                                 lmm.on_event(
                                     &mut AgentApi::new(slot, cx),
                                     &LmmEvent::MarkPass {
                                         instrument: m.instrument,
-                                        value: m.value,
+                                        value,
                                         pass,
                                     },
                                 );

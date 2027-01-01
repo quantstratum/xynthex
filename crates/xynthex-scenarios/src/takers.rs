@@ -154,6 +154,13 @@ const MAX_PACKAGES: u64 = 1_000;
 /// The taker rate of the live desks' fee tier, in basis points
 /// (feat/arb-packages).
 pub const LIVE_ARB_TAKER_BPS: Decimal = Decimal::from_parts(1, 0, 0, false, 0);
+/// The taker rate of the desks' fee tier of the hosted market, in basis
+/// points (ADR 0035): with its makers within one basis point of each other,
+/// a fee of one is as large as the spread that is left.
+pub const ACTIVE_ARB_TAKER_BPS: Decimal = Decimal::from_parts(25, 0, 0, false, 2);
+/// The lots one trade of spot takes from which it excites the activity of
+/// the hosted market (ADR 0035): only its largest orders, not each of them.
+const ACTIVE_SPOT_LOTS: u64 = 5_000;
 
 const US: u64 = 1_000;
 const MS: u64 = 1_000_000;
@@ -467,6 +474,35 @@ const LIVE_NOISE: [(u64, u64, u64, u16, Focus); 46] = [
     (120_000, 200, 500, 500, Focus::Large),
 ];
 
+/// A large order on spot.
+const LARGE_SPOT: KindWeights = KindWeights {
+    spot: 100,
+    future: 0,
+    perpetual: 0,
+    option: 0,
+};
+/// A large order on one of the futures. A trader keeps some weight on a book
+/// that never expires.
+const LARGE_FUTURE: KindWeights = KindWeights {
+    spot: 1,
+    future: 100,
+    perpetual: 0,
+    option: 0,
+};
+/// The traders of large orders of the hosted market (ADR 0035): their books,
+/// the mean gap in seconds, the smallest and the largest order in lots. The
+/// larger the rarer, so the sizes have a heavy tail as those of a real
+/// market, and the largest take several levels of every maker of the book
+/// they hit, and of no other.
+const LARGE_ORDERS: [(KindWeights, u64, u64, u64); 6] = [
+    (LARGE_SPOT, 30, 500, 3_000),
+    (LARGE_SPOT, 75, 3_000, 8_000),
+    (LARGE_SPOT, 240, 8_000, 20_000),
+    (LARGE_FUTURE, 30, 200, 800),
+    (LARGE_FUTURE, 65, 800, 2_500),
+    (LARGE_FUTURE, 150, 2_500, 8_000),
+];
+
 /// The tick of every linear book of R-FULL.
 const LINEAR_TICK: Decimal = Decimal::from_parts(1, 0, 0, false, 2);
 
@@ -706,6 +742,89 @@ impl TakerProfile {
             }),
             value: Vec::new(),
         }
+    }
+
+    /// The population of the hosted market (ADR 0035): [`TakerProfile::live`]
+    /// with
+    ///
+    /// - 6 retail traders more, whose orders are large and rare
+    ///   ([`LARGE_ORDERS`]): each opens the basis of the one book it hits.
+    /// - 3 parity arbitrageurs, all on the options of the nearest future: on
+    ///   the later ones parity never leaves the quotes of the options by more
+    ///   than the fees.
+    /// - 4 relation arbitrageurs, two on the perpetual basis and two on cash
+    ///   and carry, a fast one and a slower one of each. None trades
+    ///   calendars, which lose: both legs pay a spread, and the one that is
+    ///   off comes back later than a run lasts.
+    /// - the desks' fee tier at [`ACTIVE_ARB_TAKER_BPS`].
+    #[must_use]
+    pub fn active() -> Self {
+        let mut p = Self::live();
+        let large = |(weights, gap_s, min_lots, max_lots)| NoiseSpec {
+            mean_gap: SimDuration(gap_s * SEC),
+            min_lots,
+            max_lots,
+            buy_per_mille: 500,
+            weights,
+        };
+        p.noise.extend(LARGE_ORDERS.map(large));
+        let fast = lat(fixed(100 * US), 150 * US, fixed(120 * US));
+        let near = lat(exp(500 * US, 500 * US), 700 * US, exp(400 * US, 400 * US));
+        let parity = |thousandths, deadline_ms: u64, latency, scan_ms: u64| ParitySpec {
+            rank: 0,
+            tau: Decimal::new(thousandths, 3),
+            package: Decimal::new(1, 1),
+            deadline: SimDuration(deadline_ms * MS),
+            latency,
+            scan: SimDuration(scan_ms * MS),
+            max_packages: 500,
+        };
+        p.parity = vec![
+            parity(3, 300, fast, 20),
+            parity(2, 1_000, near, 500),
+            parity(2, 300, fast, 200),
+        ];
+        let quick = lat(exp(200 * US, 100 * US), 250 * US, fixed(200 * US));
+        let middle = lat(fixed(5 * MS), 3 * MS, fixed(4 * MS));
+        let slow = lat(exp(30 * MS, 30 * MS), 50 * MS, exp(20 * MS, 20 * MS));
+        let basis = |hundredths, deadline_ms: u64, slippage, latency, scan_ms: u64| RelationSpec {
+            relations: BTreeSet::from([Relation::PerpBasis]),
+            tau: Decimal::new(hundredths, 2),
+            package: Decimal::ONE,
+            deadline: SimDuration(deadline_ms * MS),
+            slippage,
+            latency,
+            scan: SimDuration(scan_ms * MS),
+            // Funding is every eight hours: one interval is what a run that
+            // ends before it may count on.
+            basis_intervals: 1,
+            max_packages: 1_000,
+        };
+        let carry =
+            |tenths, package, deadline_ms: u64, latency, scan_ms: u64, max_packages| RelationSpec {
+                relations: BTreeSet::from([Relation::CashAndCarry]),
+                tau: Decimal::new(tenths, 1),
+                package,
+                deadline: SimDuration(deadline_ms * MS),
+                slippage: 3,
+                latency,
+                scan: SimDuration(scan_ms * MS),
+                basis_intervals: 3,
+                max_packages,
+            };
+        p.relation = vec![
+            basis(8, 300, 2, quick, 100),
+            carry(3, Decimal::new(5, 1), 1_000, middle, 500, 1_000),
+            carry(8, Decimal::ONE, 2_000, slow, 1_000, 500),
+            basis(10, 1_000, 1, middle, 200),
+        ];
+        if let Some(a) = &mut p.activity {
+            a.spot_lots = ACTIVE_SPOT_LOTS;
+        }
+        p.arbitrage = Some(ArbitrageSpec {
+            taker_bps: ACTIVE_ARB_TAKER_BPS,
+        });
+        p
     }
 
     /// The agent ids of its takers other than the noise traders,

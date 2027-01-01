@@ -19,6 +19,7 @@ const maker: Config = {
   limit: 5000,
   requoteMove: '0',
   refillNs: 5_000_000,
+  fairWeight: '0',
 };
 const entry = (id: string, more: Config = maker): Entry => ({
   id,

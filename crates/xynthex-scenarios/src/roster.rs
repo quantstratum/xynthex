@@ -344,6 +344,9 @@ pub enum Kind {
         #[serde(with = "text")]
         requote_move: Decimal,
         refill_ns: u64,
+        /// Zero in a roster stored before ADR 0035: around the mark.
+        #[serde(with = "text", default)]
+        fair_weight: Decimal,
     },
     /// A maker of several books, which hedges them together
     /// ([`DeskLayout`]).
@@ -571,6 +574,7 @@ impl Population {
                 limit,
                 requote_move,
                 refill_ns,
+                fair_weight,
             } => self.makers.entry(*book).or_default().push(MakerLayout {
                 levels: *levels,
                 step: *step,
@@ -581,6 +585,7 @@ impl Population {
                 limit: *limit,
                 requote_move: *requote_move,
                 refill: SimDuration(*refill_ns),
+                fair_weight: *fair_weight,
             }),
             Kind::Desk {
                 books,
@@ -814,7 +819,11 @@ fn check(kind: &Kind) -> Result<(), String> {
         within("the largest position", position, MAX_POSITION)
     };
     match kind {
-        Kind::Maker { .. } => {}
+        Kind::Maker { fair_weight, .. } => {
+            if *fair_weight < Decimal::ZERO || *fair_weight > Decimal::ONE {
+                return Err("the weight of the fair price: from 0 to 1".to_owned());
+            }
+        }
         Kind::Desk {
             books,
             linear,
@@ -1274,6 +1283,7 @@ pub fn of(cfg: &RFullConfig) -> Vec<Entry> {
                     limit: l.limit,
                     requote_move: l.requote_move,
                     refill_ns: l.refill.0,
+                    fair_weight: l.fair_weight,
                 };
                 add(format!("mm-{short}-{n}"), actor);
             }

@@ -623,6 +623,22 @@ fn a_requote_threshold_keeps_the_quotes_until_the_mark_moves_past_it() {
     assert_eq!(r.mm.anchor(), Some("100.5".parse().unwrap()));
 }
 
+/// ADR 0035: it quotes around the mark, the fair price, or between them by its
+/// weight, and around the mark where there is no fair price.
+#[test]
+fn a_maker_quotes_between_the_mark_and_the_fair_price_by_its_weight() {
+    let of = |weight: &str| {
+        LinearMarketMaker::new(config(LinearBook::Perpetual))
+            .with_fair_weight(weight.parse().unwrap())
+    };
+    let (mark, fair) = (Decimal::from(102), Some(Decimal::from(100)));
+    for (weight, price) in [("0", "102"), ("0.25", "101.5"), ("1", "100")] {
+        let want: Decimal = price.parse().unwrap();
+        assert_eq!(of(weight).around(mark, fair), want, "{weight}");
+        assert_eq!(of(weight).around(mark, None), mark, "{weight}");
+    }
+}
+
 /// With refill on, a fill of its instrument asks the host for one refill,
 /// and the refill rests the filled level again around the anchor, at the
 /// skew of the new position, with no mark.

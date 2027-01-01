@@ -40,8 +40,8 @@ fn at<'a>(actors: &'a mut Value, id: &str) -> &'a mut Value {
 }
 
 /// ADR 0034: the options desk by its name and its settings, with the half
-/// spread no other maker of the options has, and what each parity
-/// arbitrageur asks for: as in the market without the desk.
+/// spread no other maker of the options has. ADR 0035: what each parity
+/// arbitrageur asks for, all of them on the nearest future.
 #[test]
 fn the_factory_roster_has_a_market_maker_on_the_options() {
     let mut actors = serde_json::to_value(factory()).unwrap();
@@ -59,23 +59,60 @@ fn the_factory_roster_has_a_market_maker_on_the_options() {
     );
     let base = live().market.unwrap().options_half_spread;
     assert!(base > "0.004".parse::<Decimal>().unwrap());
-    let taus: Vec<_> = (1..=4)
-        .map(|n| at(&mut actors, &format!("arb-parity-{n}"))["actor"]["tau"].clone())
+    let parity: Vec<_> = (1..=3)
+        .map(|n| at(&mut actors, &format!("arb-parity-{n}"))["actor"].clone())
         .collect();
-    assert_eq!(taus, ["0.005", "0.05", "0.25", "1"]);
+    let taus: Vec<_> = parity.iter().map(|a| a["tau"].clone()).collect();
+    assert_eq!(taus, ["0.003", "0.002", "0.002"]);
+    assert!(parity.iter().all(|a| a["rank"] == 0));
 }
 
 #[test]
 fn the_factory_roster_is_the_live_market() {
     let actors = factory();
-    // The base makers, the options maker and the base arbitrageur are not
-    // in it; a maker of the futures is five agents.
-    assert_eq!(actors.len(), 3 + 3 + 6 + 1 + 8 + 46 + 18);
+    // The base makers and the options maker are not in it; a maker of the
+    // futures is five agents.
+    assert_eq!(actors.len(), 3 + 3 + 6 + 1 + 7 + 52 + 18);
     assert_eq!(apply(&actors, &live()).unwrap(), live());
     // As text too: what the file keeps is what the run gets.
     let text = serde_json::to_string(&actors).unwrap();
     let back: Vec<_> = serde_json::from_str(&text).unwrap();
     assert_eq!(apply(&back, &live()).unwrap(), live());
+}
+
+/// ADR 0035: a roster stored before it has no weight of the fair price. It
+/// runs its own actors, as they were, and records no weight.
+#[test]
+fn a_roster_stored_before_the_fair_price_keeps_its_actors() {
+    use xynthex_scenarios::desks::DeskLayout;
+    use xynthex_scenarios::run_files::{
+        RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE, RFULL_CONFIG_SCHEMA_MARKET_FAIR,
+        fingerprint_input, rfull_config_of, rfull_manifest,
+    };
+    let before = RFullConfig::live_market(7, 60).with_desks(vec![DeskLayout::LIVE_OPTIONS]);
+    let mut stored = serde_json::to_value(roster::of(&before)).unwrap();
+    for a in stored.as_array_mut().unwrap() {
+        if a["actor"]["type"] == "maker" {
+            let gone = a["actor"].as_object_mut().unwrap().remove("fairWeight");
+            assert_eq!(gone, Some(json!("0")));
+        }
+    }
+    let actors: Vec<roster::Entry> = serde_json::from_value(stored).unwrap();
+    let run = apply(&actors, &live()).unwrap();
+    run.validate_serve().unwrap();
+    assert_eq!(run.market, before.market);
+    assert_eq!(run.desks, before.desks);
+    let (now, then) = (run.takers.clone().unwrap(), before.takers.unwrap());
+    assert_eq!((&now.noise, &now.signal), (&then.noise, &then.signal));
+    assert_eq!((&now.limit, &now.value), (&then.limit, &then.value));
+    assert_eq!((&now.parity, &now.relation), (&then.parity, &then.relation));
+    let version = |cfg: &RFullConfig| {
+        let m = rfull_manifest(cfg, fingerprint_input()).unwrap();
+        assert_eq!(&rfull_config_of(&m).unwrap(), cfg);
+        m.fundamental.version
+    };
+    assert_eq!(version(&run), RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE);
+    assert_eq!(version(&live()), RFULL_CONFIG_SCHEMA_MARKET_FAIR);
 }
 
 #[test]
@@ -126,8 +163,8 @@ fn a_kept_roster_starts_the_next_run_and_the_factory_one_comes_back() {
     assert_eq!(named("retail-2"), ["retail-2"]);
     assert_eq!(named("mm-spot-3"), ["mm-spot-3"]);
     assert!(named("retail-1").is_empty());
-    // Every actor but the nine that every run has is in the roster.
-    assert_eq!(seen.iter().filter(|a| a.entry.is_none()).count(), 9);
+    // Every actor but the eight that every run has is in the roster.
+    assert_eq!(seen.iter().filter(|a| a.entry.is_none()).count(), 8);
 
     // Another administrator read revision 0.
     assert_eq!(store.keep(0, None), Err(RosterRefused::Stale));
@@ -160,6 +197,8 @@ fn a_roster_that_cannot_run_is_refused_by_name() {
     };
     for (id, field, value) in [
         ("mm-spot-2", "levels", json!(500)),
+        ("mm-perp-2", "fairWeight", json!("-0.1")),
+        ("mm-perp-2", "fairWeight", json!("1.01")),
         ("retail-1", "meanGapNs", json!(1)),
         ("retail-1", "option", json!(1_000)),
         ("limit-1", "bandBps", json!(501)),
@@ -525,9 +564,9 @@ fn actors_that_send_too_many_orders_together_are_refused() {
         json!({ "all": now, "base": 1_420 })
     );
     assert_eq!(shown["limits"]["ordersPerSecond"], json!(MAX_ORDERS));
-    // The factory roster has room for most of as much again.
-    assert_eq!(now, 4_187);
-    assert!(now * 17 / 10 <= MAX_ORDERS, "{now}");
+    // The factory roster has room for more than as much again.
+    assert_eq!(now, 2_922);
+    assert!(now * 24 / 10 <= MAX_ORDERS, "{now}");
     // 200 retail traders in the place of its own, with the same gap.
     let list = shown["actors"].as_array().unwrap();
     let with = |gap_ms: u64| -> Value {

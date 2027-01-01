@@ -346,6 +346,52 @@ fn chained(cfg: &RFullConfig) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// The fills of each account.
+#[derive(Default)]
+struct Fills(std::collections::BTreeMap<u32, u64>);
+
+impl HubSink<Out> for Fills {
+    fn dispatched(&mut self, _: Trace, _: u64) -> Result<(), HubGone> {
+        Ok(())
+    }
+    fn sealed(&mut self, _: &RunResults) -> Result<(), HubGone> {
+        Ok(())
+    }
+    fn committed(&mut self, _: u64, _: SimTime, outputs: &[Out]) -> Result<(), HubGone> {
+        for Out(o) in outputs {
+            if let VenueOutput::Core(xynthex_core::outputs::CoreOutput::Fill(x)) = o {
+                *self.0.entry(x.account.0).or_default() += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// ADR 0035: in the hosted market every linear maker trades within five
+/// minutes, those on the futures on each of the five, and the arbitrageurs
+/// of the perpetual basis and of cash and carry find something to close. Before it,
+/// most makers of a book had no fill in twenty.
+#[test]
+#[ignore = "release gate: make gate"]
+fn every_maker_of_the_hosted_market_trades() {
+    let cfg = RFullConfig::hosted_market(11, 300);
+    let mut seen = Fills::default();
+    let run = run_with_hub(&cfg, &mut Afap, false, HostOptions::CHECKED, &mut seen);
+    assert_eq!(run.cycles.fatal, None);
+    let of = |id: u32| seen.0.get(&id).copied().unwrap_or(0);
+    let makers: Vec<(u32, u64)> = xynthex_scenarios::rfull::extra_makers(&cfg)
+        .into_iter()
+        .map(|(id, _, _)| (id, of(id)))
+        .chain((11..=17).map(|id| (id, of(id))))
+        .collect();
+    eprintln!("fills of the makers: {makers:?}");
+    assert_eq!(makers.len(), 7 + 3 + 6 + 5 * 3);
+    assert!(makers.iter().all(|(_, n)| *n >= 5), "{makers:?}");
+    let relations: Vec<u64> = (4_301..=4_304).map(of).collect();
+    eprintln!("fills of the relation arbitrageurs: {relations:?}");
+    assert!(relations[0] > 0 && relations[1] > 0, "{relations:?}");
+}
+
 /// QA N37.
 #[test]
 #[ignore = "release gate: make gate"]

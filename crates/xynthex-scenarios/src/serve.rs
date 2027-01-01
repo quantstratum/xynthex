@@ -2558,9 +2558,9 @@ pub struct BadConfigFile(pub &'static str);
 /// `continuous` (XM9-M4; an optional `length` in days, none for a run
 /// with no end in practice).
 /// `seconds` and `short` run with
-/// [`MarketProfile::LAYERED`](crate::rfull::MarketProfile::LAYERED) (XM8-26): a
+/// [`MarketProfile::ACTIVE`](crate::rfull::MarketProfile::ACTIVE) (ADR 0035): a
 /// live market a trader can read, several makers on every linear book
-/// resting depth at different distances from the mark, and an option
+/// with different depth, sizes and limits, and an option
 /// surface at the fundamental's volatility. A feed's
 /// `set` is `"listed"`, `{ "fixed": [ids] }` or `{ "options_of": ns }`; its
 /// `latency` `{ "fixed_ns": n }` or `{ "floor_ns": n, "mean_ns": n }`. Every
@@ -2607,8 +2607,8 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, BadConfigFile> {
         // next run (`RFullConfig::first_funding`). ADR 0025: the run holds
         // the expiries in its span and settles them, lists the next ones
         // and its agents follow the grid (`RFullConfig::rolls_in_run`).
-        // feat/takers: the live taker population (`TakerProfile::live`),
-        // with the options desk of ADR 0034.
+        // ADR 0035: the makers and the takers of the hosted market, with the
+        // options desk of ADR 0034.
         // feat/liquidation-impact: liquidation and the insurance fund on
         // (ADR 0014), and taker flow moves the index (ADR 0017, a transient
         // linear impact). ADR 0029: value agents trade on that impact.
@@ -3878,7 +3878,7 @@ mod tests {
             parse_config(&text).expect("valid config").scenario
         };
         let seconds = scenario("seconds");
-        assert_eq!(seconds.market, Some(MarketProfile::LAYERED));
+        assert_eq!(seconds.market, Some(MarketProfile::ACTIVE));
         assert_eq!(
             scenario_identity("seconds", &seconds),
             "eeb065984ff359c077447c81f3f0fc61"
