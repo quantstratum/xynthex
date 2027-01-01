@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.116] - 2027-01-01
+
 ### Added
 
 - The order book scrolls through every level of the feed, not 20 a side: the spread row stays in place, and "Best ask"
