@@ -271,11 +271,41 @@ one list before it replays; the live run holds its tape until it closes.
 
 The host was shared, so the wall times vary; sizes and memory do not.
 
+### 9. Up to 250 levels a side
+
+A maker of one book took at most 128 levels a side, and one of several books 20.
+Both take 250 now. The bound of one actor does not protect a run: the total of
+section 8, the 5% price band and the inventory limit do, and none of them
+changed. At the nominal price a ladder of 250 levels stays inside the band with
+a step of 19 ticks when its half spread and its skew add up to 26 bps at most. A
+ladder that breaks one of the three is refused with the cause and what to lower.
+
+Measured near the limit of orders: the same 1,200 simulated seconds, seed 42,
+on another shared Linux host of 20 threads, with one or two other runs at the
+same time. The instructions are those of a run of 12 simulated seconds, which
+the load of the host does not change.
+
+| roster | estimate | run, wall | against the clock | run, peak | verifier, peak | verifier, wall | folder | instructions |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| factory | 4,187 | 334 s | 3.6x | 497 MB | 481 MB | 164 s | 682 MB | 25.8 G |
+| and 7 desks and 5 makers of 20 levels: the old bounds | 7,147 | 664 s | 1.8x | 1,001 MB | 970 MB | 314 s | 1,453 MB | 47.6 G |
+| and 7 makers of 128 levels: the old bounds | 7,259 | 1,005 s | 1.2x | 1,022 MB | 1,000 MB | 533 s | 1,479 MB | 73.5 G |
+| and 4 makers and a desk of spot and perpetual, of 250 levels | 7,187 | 1,056 and 1,117 s | 1.1x | 906 MB | 886 MB | 694 s | 1,304 MB | 80.1 G |
+
+The time grows with the orders one account rests, because the venue checks each
+new order against them (ADR 0018). So a roster of 250 levels at the limit does
+9% more work than one the old bounds took, with a smaller folder and less
+memory, and both run close to the clock. With 200 and 160 levels at the same
+total the instructions were 81.8 G and 77.1 G: a lower bound would gain little.
+A run at the limit is not for a speed above 1, nor for a busier or slower host:
+in one test with builds on the same host, 1,200 simulated seconds of a roster
+like the last one took 1,390 s.
+
 ## Consequences
 
 - The options can have more than one maker and a tighter spread.
-- Eight desks at every bound (20 levels, options every second) pass the limit
-  of orders: the bounds of one desk stay, and the total refuses it.
+- One desk at every bound (250 levels on the seven linear books, options every
+  second) passes the limit of orders: the total refuses it, not its own bounds.
 - The estimate exists twice, in the service and in the form. Both tests have
   the same numbers.
 
