@@ -148,7 +148,7 @@ fn an_underwater_account_of_the_live_market_is_liquidated_and_the_run_replays() 
     );
     ledger.check_zero_sum().unwrap();
     // Recorded (version 26, the risk record with `liq.*` and the fund, the
-    // slippage cap of options),
+    // slippage cap of options and the bound on a shortfall),
     // replayed and re-simulated to its hashes.
     let dir = support::RunDir::new("live-liquidation");
     let m = write_rfull_run(&dir, &cfg, &run, fingerprint_input()).unwrap();

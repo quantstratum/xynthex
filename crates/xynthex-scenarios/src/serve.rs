@@ -3990,7 +3990,7 @@ mod tests {
     /// was armed `H` after its own start, so no run ever funded and the
     /// countdown restarted at every run. The preset funds on the epoch grid
     /// of `H` (ECON 15.3) and records it (fundamental block version 26
-    /// around 22, which funds on the grid as those from 14 on):
+    /// around 24 and 22, which funds on the grid as those from 14 on):
     /// over consecutive 20 minute runs continued from their carries, the
     /// next funding instant stays put and the countdown goes down from run
     /// to run. From 09:00 every 21st run ends on a grid instant, which it
