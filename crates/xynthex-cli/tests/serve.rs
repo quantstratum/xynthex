@@ -2224,7 +2224,7 @@ fn a_roster_kept_in_a_run_starts_the_next_one() {
     assert!(has("mm-desk-1"));
     assert_eq!(
         served.manifest.fundamental.version,
-        xynthex_scenarios::run_files::RFULL_CONFIG_SCHEMA_MARKET_DESKS
+        xynthex_scenarios::run_files::RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE
     );
     let results = served.manifest.results.as_ref().unwrap();
     let replayed = replay_rfull_dir(&second.run_dir, &fingerprint_input()).unwrap();

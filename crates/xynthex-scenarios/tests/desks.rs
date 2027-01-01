@@ -1,6 +1,6 @@
 //! The market makers of several books in a run (ADR 0034): their rules,
 //! their endowment, what the hedge does to the delta of the account, an
-//! expiry, and a run with them (fundamental block version 21) replaying and
+//! expiry, and a run with them (fundamental block version 22) replaying and
 //! re-simulating to its hashes.
 #![allow(clippy::unwrap_used, reason = "a test")]
 
@@ -17,7 +17,7 @@ use xynthex_driver::scheduler::{
 };
 use xynthex_scenarios::desks::{
     DESK_FIRST, DeskBooks, DeskHedge, DeskLayout, DeskLinear, DeskOptions, MAX_DESKS, MAX_LEVELS,
-    desk_endowment,
+    OWN_MOVE, desk_endowment,
 };
 use xynthex_scenarios::live::{DeclaredHandles, IngressSession};
 use xynthex_scenarios::rfull::{
@@ -26,8 +26,8 @@ use xynthex_scenarios::rfull::{
 };
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::run_files::{
-    RFULL_CONFIG_SCHEMA_MARKET_DESKS, fingerprint_input, replay_any, resim, rfull_config_of,
-    write_rfull_run,
+    RFULL_CONFIG_SCHEMA_MARKET_DESKS, RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE, fingerprint_input,
+    replay_any, resim, rfull_config_of, write_rfull_run,
 };
 use xynthex_types::instrument::InstrumentKind;
 use xynthex_types::{
@@ -78,6 +78,7 @@ fn desk() -> DeskLayout {
             limit: 200,
             requote_move: d("0.001"),
             requote_interval: SimDuration(5 * SEC),
+            own_move: Some(OWN_MOVE),
         }),
         hedge: DeskHedge {
             book: Some(HedgeBook::Future),
@@ -397,7 +398,9 @@ fn each_bound_of_a_desk_holds() {
         x.options.as_mut().unwrap()
     }
     desk().check().unwrap();
-    let good: [Set; 18] = [
+    let good: [Set; 20] = [
+        &|x| o(x).own_move = None,
+        &|x| o(x).own_move = Some(Decimal::ONE),
         &|x| l(x).levels = 1,
         &|x| {
             l(x).levels = MAX_LEVELS;
@@ -437,7 +440,9 @@ fn each_bound_of_a_desk_holds() {
         assert_eq!(x.check(), Ok(()), "good {n}");
         live(1, &[x]).validate().unwrap();
     }
-    let bad: [(Set, &str); 35] = [
+    let bad: [(Set, &str); 37] = [
+        (&|x| o(x).own_move = Some(Decimal::ZERO), "move of a series"),
+        (&|x| o(x).own_move = Some(d("1.01")), "move of a series"),
         (&|x| x.books = DeskBooks::default(), "at least one"),
         (&|x| x.linear = None, "missing"),
         (&|x| x.options = None, "missing"),
@@ -578,20 +583,36 @@ fn the_endowment_covers_every_book() {
     );
 }
 
-/// A run with a desk writes version 21, reads back to its configuration,
-/// replays, and re-simulates to its hashes: the record rebuilds the desk.
+/// A run with a desk writes version 22, reads back to its configuration,
+/// replays, and re-simulates to its hashes: the record rebuilds the desk. So
+/// does one of version 21, whose series do not follow their own marks, and
+/// it is another run.
 #[test]
 fn a_run_with_a_desk_replays_and_resimulates() {
-    let cfg = live(4, &[desk()]);
-    cfg.validate_serve().unwrap();
-    let run = run_with_mode(&cfg, &mut Afap, true);
-    let dir = support::RunDir::new("desk-resim");
-    let m = write_rfull_run(&dir, &cfg, &run, fingerprint_input()).unwrap();
-    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_DESKS);
-    assert_eq!(rfull_config_of(&m).unwrap(), cfg);
-    assert!(replay_any(&dir, &fingerprint_input(), false).is_ok());
-    let r = resim(&m, &fingerprint_input()).unwrap();
-    let results = m.results.unwrap();
-    assert_eq!(r.input_hash, results.input_hash);
-    assert_eq!(r.output_hash, results.output_hash);
+    // Tight, so that a second's marks move a series by half of it.
+    let mut now = desk();
+    let options = now.options.as_mut().unwrap();
+    (options.half_spread, options.skew) = (d("0.001"), d("0.001"));
+    let mut before = now;
+    before.options.as_mut().unwrap().own_move = None;
+    let mut seen = Vec::new();
+    for (desk, version) in [
+        (now, RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE),
+        (before, RFULL_CONFIG_SCHEMA_MARKET_DESKS),
+    ] {
+        let cfg = live(4, &[desk]);
+        cfg.validate_serve().unwrap();
+        let run = run_with_mode(&cfg, &mut Afap, true);
+        let dir = support::RunDir::new(&format!("desk-resim-{version}"));
+        let m = write_rfull_run(&dir, &cfg, &run, fingerprint_input()).unwrap();
+        assert_eq!(m.fundamental.version, version);
+        assert_eq!(rfull_config_of(&m).unwrap(), cfg);
+        assert!(replay_any(&dir, &fingerprint_input(), false).is_ok());
+        let r = resim(&m, &fingerprint_input()).unwrap();
+        let results = m.results.unwrap();
+        assert_eq!(r.input_hash, results.input_hash);
+        assert_eq!(r.output_hash, results.output_hash);
+        seen.push(r.output_hash);
+    }
+    assert_ne!(seen[0], seen[1]);
 }

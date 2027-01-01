@@ -33,7 +33,7 @@ fn at<'a>(actors: &'a mut Value, id: &str) -> &'a mut Value {
 
 /// ADR 0034: the options desk by its name and its settings, with the half
 /// spread no other maker of the options has, and what each parity
-/// arbitrageur asks for.
+/// arbitrageur asks for: as in the market without the desk.
 #[test]
 fn the_factory_roster_has_a_market_maker_on_the_options() {
     let mut actors = serde_json::to_value(factory()).unwrap();
@@ -43,10 +43,10 @@ fn the_factory_roster_has_a_market_maker_on_the_options() {
         json!({
             "type": "desk", "books": ["option"], "linear": null,
             "options": {
-                "size": 5, "halfSpread": "0.004", "skew": "0.02", "limit": 25,
+                "size": 5, "halfSpread": "0.004", "skew": "0.004", "limit": 25,
                 "requoteMove": "0.0005", "requoteNs": 5_000_000_000_u64,
             },
-            "hedge": { "book": "future", "band": "1", "limit": "50", "gapNs": 1_000_000_000 },
+            "hedge": { "book": "future", "band": "2", "limit": "50", "gapNs": 1_000_000_000 },
         })
     );
     let base = live().market.unwrap().options_half_spread;
@@ -54,7 +54,7 @@ fn the_factory_roster_has_a_market_maker_on_the_options() {
     let taus: Vec<_> = (1..=4)
         .map(|n| at(&mut actors, &format!("arb-parity-{n}"))["actor"]["tau"].clone())
         .collect();
-    assert_eq!(taus, ["0.005", "0.02", "0.1", "1"]);
+    assert_eq!(taus, ["0.005", "0.05", "0.25", "1"]);
 }
 
 #[test]
@@ -480,7 +480,14 @@ fn the_orders_of_every_actor_are_counted() {
     d["books"] = json!(["spot", "perpetual", "future", "option"]);
     d["linear"]["levels"] = json!(20);
     d["options"]["requoteNs"] = json!(1_000_000_000_u64);
+    assert_eq!(of(d.clone()), 280 + 1_280);
+    // The series that follow their own marks between two requotes: fewer the
+    // wider the half spread, and never more than all at every mark.
+    d["options"]["requoteNs"] = json!(5_000_000_000_u64);
+    assert_eq!(of(d.clone()), 280 + 256 + 87);
+    d["options"]["halfSpread"] = json!("0.001");
     assert_eq!(of(d), 280 + 1_280);
+    assert_eq!(of(get("mm-options-2")), 256 + 325);
     // One that is off sends none.
     let mut off: Vec<roster::Entry> = serde_json::from_value(factory).unwrap();
     for e in &mut off {
@@ -511,8 +518,8 @@ fn actors_that_send_too_many_orders_together_are_refused() {
     );
     assert_eq!(shown["limits"]["ordersPerSecond"], json!(MAX_ORDERS));
     // The factory roster has room for most of as much again.
-    assert_eq!(now, 3_862);
-    assert!(now * 9 / 5 <= MAX_ORDERS, "{now}");
+    assert_eq!(now, 4_187);
+    assert!(now * 17 / 10 <= MAX_ORDERS, "{now}");
     // 200 retail traders in the place of its own, with the same gap.
     let list = shown["actors"].as_array().unwrap();
     let with = |gap_ms: u64| -> Value {

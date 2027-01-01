@@ -320,6 +320,9 @@ describe('the fields', () => {
     expect(of(parity)).toBe(25);
     const desk = withValue(newDesk(['spot', 'perpetual', 'future', 'option']), 'linear.levels', 20);
     expect(of(withValue(desk, 'options.requoteNs', 1_000_000_000))).toBe(280 + 1280);
+    expect(of(desk)).toBe(280 + 256 + 87);
+    expect(of(withValue(desk, 'options.halfSpread', '0.001'))).toBe(280 + 1280);
+    expect(of(withValue(newDesk(['option']), 'options.halfSpread', '0.004'))).toBe(256 + 325);
     expect(ordersASecond(roster(), [entry('a', desk, false)])).toBe(1420);
   });
 
@@ -710,7 +713,7 @@ describe('the page', () => {
           .getAttribute('aria-describedby')
           ?.split(' ')[1] ?? '',
       )?.textContent,
-    ).toMatch(/lowers both quotes when it is long and raises them when it is short/);
+    ).toMatch(/^Lowers both quotes when long, raises them when short/);
   });
 
   it('forgets how many when the type has one at a time, and keeps a typed name', async () => {

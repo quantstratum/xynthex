@@ -1670,20 +1670,11 @@ impl RFullConfig {
     /// The market of the `serve` presets `seconds` and `short`, and the
     /// roster of the build (ADR 0034): [`RFullConfig::live_market`] with a
     /// market maker on the options that hedges
-    /// ([`crate::desks::DeskLayout::LIVE_OPTIONS`]) and the first three
-    /// arbitrageurs of put call parity asking for less, which its tighter
-    /// quotes give them. The execution environment keeps the market it was
-    /// trained on.
+    /// ([`crate::desks::DeskLayout::LIVE_OPTIONS`]). The execution
+    /// environment keeps the market it was trained on.
     #[must_use]
     pub fn hosted_market(seed: u64, seconds: u64) -> Self {
-        let mut cfg = Self::live_market(seed, seconds)
-            .with_desks(vec![crate::desks::DeskLayout::LIVE_OPTIONS]);
-        if let Some(t) = &mut cfg.takers {
-            for (p, tau) in t.parity.iter_mut().zip([(5, 3), (2, 2), (1, 1)]) {
-                p.tau = Decimal::new(tau.0, tau.1);
-            }
-        }
-        cfg
+        Self::live_market(seed, seconds).with_desks(vec![crate::desks::DeskLayout::LIVE_OPTIONS])
     }
 
     /// A shortened R-FULL over `seconds` of simulated time, no warm-up.

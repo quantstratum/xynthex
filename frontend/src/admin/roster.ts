@@ -147,9 +147,12 @@ const OPTIONS = [
   field('options.halfSpread', 'Half spread', 'bps', '0.01', '5000', -4, true),
   hinted(
     field('options.skew', 'Skew at the limits', 'bps', '0', '5000', -4, true),
-    skewHint('the limit of a series; the delta alone moves them half of the half spread at most'),
+    'Lowers both quotes when long, raises them when short: by this much at the limit of a series.',
   ),
-  field('options.requoteMove', 'Requote move', 'bps', '0.01', '5000', -4, true),
+  hinted(
+    field('options.requoteMove', 'Requote move', 'bps', '0.01', '5000', -4, true),
+    'Of the index, for every series. One whose own price moves by half its half spread requotes alone.',
+  ),
   field('options.requoteNs', 'Requotes at least every', 's', '1', '60', 9),
 ];
 const DELTA = [field('hedge.limit', 'Delta limit', 'XYZ', '0.001', '1000', 0, true)];
@@ -288,6 +291,8 @@ export const TYPES: readonly {
 /** The futures listed at once: a market maker of "Every future" is one actor on each. */
 const FUTURES = 5;
 const OPTION_SERIES = 640;
+/** What following the mark of each series costs: roster.rs `OWN_MOVES`. */
+const OWN_MOVES = 1_300_000_000;
 export const actorsOf = (e: Entry) =>
   e.actor.type === 'maker' && e.actor.book === 'future' ? FUTURES : 1;
 
@@ -328,7 +333,7 @@ const DESK = {
   options: {
     size: 10,
     halfSpread: '0.015',
-    skew: '0.02',
+    skew: '0.015',
     limit: 200,
     requoteMove: '0.001',
     requoteNs: 5_000_000_000,
@@ -537,6 +542,13 @@ function deskConflicts(c: Config, out: Map<string, string>): void {
 function ordersOf(c: Config): { readonly key: string; readonly rate: number } {
   // In thousandths, rounded down, as there.
   const every = (orders: number, gapNs: number) => Math.floor((orders * 1e12) / gapNs);
+  // Every series at its interval, and those that follow their own marks in
+  // between, more the tighter the quotes: at most all of them at every mark.
+  const optionsOfDesk = (requoteNs: number, halfSpread: string) => {
+    const parts = Math.max(1, wholeNumber(shiftPoint(halfSpread, 6).split('.')[0] ?? '') ?? 0);
+    const all = (gapNs: number) => every(2 * OPTION_SERIES, gapNs);
+    return Math.min(all(requoteNs) + Math.floor(OWN_MOVES / parts), all(1e9));
+  };
   // An order of a taker, with the quotes it makes the market makers move.
   const taken = (orders: number, gapNs: number) => every(5 * orders, gapNs);
   const packages = (legs: number) => ({
@@ -560,7 +572,7 @@ function ordersOf(c: Config): { readonly key: string; readonly rate: number } {
         ? every(2 * numberAt(c, 'linear.levels') * booksIn(books), 1e9)
         : 0;
       const options = books.includes('option')
-        ? every(2 * OPTION_SERIES, numberAt(c, 'options.requoteNs'))
+        ? optionsOfDesk(numberAt(c, 'options.requoteNs'), textAt(c, 'options.halfSpread'))
         : 0;
       return linear > options
         ? { key: 'linear.levels', rate: linear + options }

@@ -2157,6 +2157,7 @@ impl DeskRecord {
                 limit: o.limit,
                 requote_move: o.requote_move,
                 requote_interval: o.requote_interval,
+                own_move: None,
             }),
             hedge: crate::desks::DeskHedge {
                 book,
@@ -2178,6 +2179,19 @@ struct FundamentalConfigDesks {
 record!(FundamentalConfigDesks {
     value: FundamentalConfigValue,
     desks: Vec<DeskRecord>,
+});
+
+/// The fundamental block of a run with market makers of several books whose
+/// series follow their own marks, version
+/// [`RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE`]: the block of version 21,
+/// then the move of each maker, in their order.
+struct FundamentalConfigDesksOwnMove {
+    desks: FundamentalConfigDesks,
+    own_moves: Vec<Option<Decimal>>,
+}
+record!(FundamentalConfigDesksOwnMove {
+    desks: FundamentalConfigDesks,
+    own_moves: Vec<Option<Decimal>>,
 });
 
 /// The continuous market settings of a run (XM9-M4),
@@ -4413,6 +4427,14 @@ pub const RFULL_CONFIG_SCHEMA_MARKET_VALUE: u16 = 20;
 /// before replays and re-simulates as it ran.
 pub const RFULL_CONFIG_SCHEMA_MARKET_DESKS: u16 = 21;
 
+/// The R-FULL fundamental block version of a run where a market maker of
+/// several books requotes each series by the move of its own mark
+/// ([`crate::desks::DeskOptions::own_move`]): the block of
+/// [`RFULL_CONFIG_SCHEMA_MARKET_DESKS`] field by field, then that move for each
+/// maker, at least one of them set. A run of version 21 has none, so it
+/// replays and re-simulates as it ran.
+pub const RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE: u16 = 22;
+
 /// True for a fundamental block version only the fundamental block
 /// carries (a market profile or a continuous run), the other blocks
 /// keeping their base version.
@@ -4425,7 +4447,13 @@ const fn fundamental_only(version: u16) -> bool {
 /// taker profile, else as [`market_version`] without one.
 fn market_version_of(cfg: &RFullConfig) -> u16 {
     if !cfg.desks.is_empty() {
-        return RFULL_CONFIG_SCHEMA_MARKET_DESKS;
+        let own_move =
+            |d: &crate::desks::DeskLayout| d.options.is_some_and(|o| o.own_move.is_some());
+        return if cfg.desks.iter().any(own_move) {
+            RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE
+        } else {
+            RFULL_CONFIG_SCHEMA_MARKET_DESKS
+        };
     }
     if cfg.takers.as_ref().is_some_and(|t| !t.value.is_empty()) {
         return RFULL_CONFIG_SCHEMA_MARKET_VALUE;
@@ -4447,7 +4475,7 @@ fn market_version_of(cfg: &RFullConfig) -> u16 {
 }
 
 /// True for the fundamental block versions of a run with a market profile
-/// outside a continuous run: 12 and 14 to 21.
+/// outside a continuous run: 12 and 14 to 22.
 const fn is_market_version(v: u16) -> bool {
     v == RFULL_CONFIG_SCHEMA_MARKET
         || v == RFULL_CONFIG_SCHEMA_MARKET_GRID
@@ -4457,7 +4485,24 @@ const fn is_market_version(v: u16) -> bool {
         || v == RFULL_CONFIG_SCHEMA_MARKET_IMPACT
         || v == RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP
         || v == RFULL_CONFIG_SCHEMA_MARKET_VALUE
-        || v == RFULL_CONFIG_SCHEMA_MARKET_DESKS
+        || has_desks(v)
+}
+
+/// True for the fundamental block versions with market makers of several
+/// books.
+const fn has_desks(v: u16) -> bool {
+    v == RFULL_CONFIG_SCHEMA_MARKET_DESKS || v == RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE
+}
+
+/// The market makers of several books a fundamental block records, and the
+/// block of version 20 they follow.
+fn desks_block(b: &Block) -> Result<FundamentalConfigDesksOwnMove, RunFileError> {
+    if b.version == RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE {
+        return decode_block(b, "fundamental");
+    }
+    let desks: FundamentalConfigDesks = decode_block(b, "fundamental")?;
+    let own_moves = vec![None; desks.desks.len()];
+    Ok(FundamentalConfigDesksOwnMove { desks, own_moves })
 }
 
 /// The fundamental block version of a run with a market profile: `grid`
@@ -5571,18 +5616,28 @@ fn rfull_blocks_base(
                                         .map(TakerValueRecord::of)
                                         .collect();
                                     if !cfg.desks.is_empty() {
-                                        block(
-                                            SCHEMA_RFULL_FUNDAMENTAL,
-                                            RFULL_CONFIG_SCHEMA_MARKET_DESKS,
-                                            &FundamentalConfigDesks {
-                                                value: FundamentalConfigValue { cap, value },
-                                                desks: cfg
-                                                    .desks
-                                                    .iter()
-                                                    .map(DeskRecord::of)
-                                                    .collect(),
-                                            },
-                                        )?
+                                        let desks = FundamentalConfigDesks {
+                                            value: FundamentalConfigValue { cap, value },
+                                            desks: cfg.desks.iter().map(DeskRecord::of).collect(),
+                                        };
+                                        let own_moves: Vec<_> = cfg
+                                            .desks
+                                            .iter()
+                                            .map(|d| d.options?.own_move.map(|m| m.normalize()))
+                                            .collect();
+                                        if own_moves.iter().all(Option::is_none) {
+                                            block(
+                                                SCHEMA_RFULL_FUNDAMENTAL,
+                                                RFULL_CONFIG_SCHEMA_MARKET_DESKS,
+                                                &desks,
+                                            )?
+                                        } else {
+                                            block(
+                                                SCHEMA_RFULL_FUNDAMENTAL,
+                                                RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE,
+                                                &FundamentalConfigDesksOwnMove { desks, own_moves },
+                                            )?
+                                        }
                                     } else if value.is_empty() {
                                         block(
                                             SCHEMA_RFULL_FUNDAMENTAL,
@@ -6117,6 +6172,7 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
                 | RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP
                 | RFULL_CONFIG_SCHEMA_MARKET_VALUE
                 | RFULL_CONFIG_SCHEMA_MARKET_DESKS
+                | RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE
         ),
         takers,
         desks: rfull_desks_of(&manifest.fundamental)?,
@@ -6233,37 +6289,37 @@ fn rfull_fundamental_of(b: &Block, version: u16) -> Result<FundamentalOf, RunFil
             || b.version == RFULL_CONFIG_SCHEMA_MARKET_IMPACT
             || b.version == RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP
             || b.version == RFULL_CONFIG_SCHEMA_MARKET_VALUE
-            || b.version == RFULL_CONFIG_SCHEMA_MARKET_DESKS
+            || has_desks(b.version)
         {
             // Version 17: version 16 with the arbitrage desks' terms;
             // version 18: version 17 with the impact's half life; version
             // 19: version 18 with the bound of its level; version 20:
             // version 19 with the value agents; version 21: version 20
-            // with the makers of several books ([`rfull_desks_of`]).
+            // with the makers of several books ([`rfull_desks_of`]); version
+            // 22: version 21 with the own move of each.
             let mut value = Vec::new();
-            let a: FundamentalConfigArbitrage = if b.version == RFULL_CONFIG_SCHEMA_MARKET_VALUE
-                || b.version == RFULL_CONFIG_SCHEMA_MARKET_DESKS
-            {
-                let v = if b.version == RFULL_CONFIG_SCHEMA_MARKET_DESKS {
-                    decode_block::<FundamentalConfigDesks>(b, "fundamental")?.value
+            let a: FundamentalConfigArbitrage =
+                if b.version == RFULL_CONFIG_SCHEMA_MARKET_VALUE || has_desks(b.version) {
+                    let v = if has_desks(b.version) {
+                        desks_block(b)?.desks.value
+                    } else {
+                        decode_block::<FundamentalConfigValue>(b, "fundamental")?
+                    };
+                    value = v.value.iter().map(TakerValueRecord::spec).collect();
+                    let i = v.cap;
+                    impact = Some((i.impact.half_life, Some(i.level_cap)));
+                    i.impact.arbitrage
+                } else if b.version == RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP {
+                    let i: FundamentalConfigImpactCap = decode_block(b, "fundamental")?;
+                    impact = Some((i.impact.half_life, Some(i.level_cap)));
+                    i.impact.arbitrage
+                } else if b.version == RFULL_CONFIG_SCHEMA_MARKET_IMPACT {
+                    let i: FundamentalConfigImpact = decode_block(b, "fundamental")?;
+                    impact = Some((i.half_life, None));
+                    i.arbitrage
                 } else {
-                    decode_block::<FundamentalConfigValue>(b, "fundamental")?
+                    decode_block(b, "fundamental")?
                 };
-                value = v.value.iter().map(TakerValueRecord::spec).collect();
-                let i = v.cap;
-                impact = Some((i.impact.half_life, Some(i.level_cap)));
-                i.impact.arbitrage
-            } else if b.version == RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP {
-                let i: FundamentalConfigImpactCap = decode_block(b, "fundamental")?;
-                impact = Some((i.impact.half_life, Some(i.level_cap)));
-                i.impact.arbitrage
-            } else if b.version == RFULL_CONFIG_SCHEMA_MARKET_IMPACT {
-                let i: FundamentalConfigImpact = decode_block(b, "fundamental")?;
-                impact = Some((i.half_life, None));
-                i.arbitrage
-            } else {
-                decode_block(b, "fundamental")?
-            };
             let activity = a.activity.activity.spec()?;
             let (f, makers, takers) = population(a.activity.population)?;
             let Some(mut takers) = takers else {
@@ -6344,16 +6400,33 @@ fn rfull_fundamental_of(b: &Block, version: u16) -> Result<FundamentalOf, RunFil
 }
 
 /// The market makers of several books a fundamental block declares: none
-/// before version 21, at least one there.
+/// before version 21, at least one there. A version 22 block has one own move
+/// a maker, none for one without options, and at least one set: anything else
+/// is not what a run writes.
 fn rfull_desks_of(b: &Block) -> Result<Vec<crate::desks::DeskLayout>, RunFileError> {
-    if b.version != RFULL_CONFIG_SCHEMA_MARKET_DESKS {
+    if !has_desks(b.version) {
         return Ok(Vec::new());
     }
-    let f: FundamentalConfigDesks = decode_block(b, "fundamental")?;
-    let desks: Option<Vec<_>> = f.desks.iter().map(DeskRecord::layout).collect();
-    desks
-        .filter(|d| !d.is_empty())
-        .ok_or(RunFileError::InvalidConfig { field: "desks" })
+    let refused = RunFileError::InvalidConfig { field: "desks" };
+    let f = desks_block(b)?;
+    let desks: Option<Vec<_>> = f.desks.desks.iter().map(DeskRecord::layout).collect();
+    let Some(mut desks) = desks.filter(|d| !d.is_empty()) else {
+        return Err(refused);
+    };
+    let any = f.own_moves.iter().any(Option::is_some);
+    if f.own_moves.len() != desks.len()
+        || any != (b.version == RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE)
+    {
+        return Err(refused);
+    }
+    for (desk, own_move) in desks.iter_mut().zip(f.own_moves) {
+        match &mut desk.options {
+            Some(o) => o.own_move = own_move,
+            None if own_move.is_some() => return Err(refused),
+            None => {}
+        }
+    }
+    Ok(desks)
 }
 
 /// What a fundamental block declares: the block, the feedback, the market
@@ -7444,6 +7517,7 @@ mod tests {
                 limit: 100,
                 requote_move: Decimal::new(1, 3),
                 requote_interval: SimDuration(5_000_000_000),
+                own_move: None,
             }),
             hedge: DeskHedge {
                 book: Some(xynthex_agents::desk_mm::HedgeBook::Perpetual),
@@ -7503,6 +7577,64 @@ mod tests {
             m21.fundamental.version = RFULL_CONFIG_SCHEMA_MARKET_DESKS;
             assert!(rfull_config_of(&m21).is_err());
         }
+    }
+
+    /// ADR 0034: version 22 is version 21 with the own move of each maker,
+    /// written when one has it. A block with none set, with one for a maker
+    /// without options, or with more or fewer than the makers is refused.
+    #[test]
+    fn the_own_move_of_a_desk_is_recorded_at_version_22() {
+        use crate::desks::{DeskLayout, OWN_MOVE};
+        let now = DeskLayout::LIVE_OPTIONS;
+        let mut before = now;
+        let options = before.options.as_mut().unwrap();
+        (options.own_move, options.half_spread) = (None, Decimal::new(5, 3));
+        let base = RFullConfig::live_market(7, 1);
+        let version = |desks: &[DeskLayout]| {
+            let cfg = base.clone().with_desks(desks.to_vec());
+            let m = rfull_manifest(&cfg, fingerprint_input()).unwrap();
+            assert_eq!(rfull_config_of(&m).unwrap(), cfg);
+            m.fundamental.version
+        };
+        assert_eq!(version(&[before]), RFULL_CONFIG_SCHEMA_MARKET_DESKS);
+        for desks in [[now, before], [before, now]] {
+            assert_eq!(version(&desks), RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE);
+        }
+        let cfg = base.with_desks(vec![now]);
+        let m = rfull_manifest(&cfg, fingerprint_input()).unwrap();
+        let rewrite = |own_moves: Vec<Option<Decimal>>, options: bool| {
+            let mut f: FundamentalConfigDesksOwnMove =
+                decode_block(&m.fundamental, "fundamental").unwrap();
+            f.own_moves = own_moves;
+            if !options {
+                f.desks.desks[0].options = None;
+            }
+            let mut m2 = m.clone();
+            m2.fundamental = block(
+                SCHEMA_RFULL_FUNDAMENTAL,
+                RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE,
+                &f,
+            )
+            .unwrap();
+            rfull_config_of(&m2)
+        };
+        assert_eq!(rewrite(vec![Some(OWN_MOVE)], true).unwrap(), cfg);
+        for (own_moves, options) in [
+            (vec![], true),
+            (vec![None], true),
+            (vec![Some(OWN_MOVE); 2], true),
+            (vec![Some(Decimal::TWO)], true),
+            (vec![Some(OWN_MOVE)], false),
+        ] {
+            let got = rewrite(own_moves.clone(), options);
+            assert!(
+                matches!(got, Err(RunFileError::InvalidConfig { field: "desks" })),
+                "{own_moves:?} {options}: {got:?}"
+            );
+        }
+        let mut m21 = m.clone();
+        m21.fundamental.version = RFULL_CONFIG_SCHEMA_MARKET_DESKS;
+        assert!(rfull_config_of(&m21).is_err());
     }
 
     /// feat/liquidation-impact: the live preset, with liquidation on and
