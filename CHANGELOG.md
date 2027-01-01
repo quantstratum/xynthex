@@ -8,6 +8,13 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- The web app says when auto-deleveraging (ADL) closes a position of yours, on every screen and until you dismiss it: the
+  position, how much was closed and at what price, that your orders on that instrument were cancelled, and that a hedge
+  may have lost one side. Closes of the same position are added up, and with more than five positions "Show all" opens
+  the rest. It was only a line in Account events.
+
 ### Fixed
 
 - The audit log of the admin panel says of "Apply now" what changed in the run, where it said what changed from the
