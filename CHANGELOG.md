@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.123] - 2027-01-01
+
 ### Fixed
 
 - A WebSocket connection subscribed to the account with no order session gets `adlClose` and `liquidationStatus`, as
