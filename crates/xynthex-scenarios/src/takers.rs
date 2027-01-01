@@ -748,7 +748,7 @@ impl TakerProfile {
     /// with
     ///
     /// - 6 retail traders more, whose orders are large and rare
-    ///   ([`LARGE_ORDERS`]): each opens the basis of the one book it hits.
+    ///   (`LARGE_ORDERS`): each opens the basis of the one book it hits.
     /// - 3 parity arbitrageurs, all on the options of the nearest future: on
     ///   the later ones parity never leaves the quotes of the options by more
     ///   than the fees.
