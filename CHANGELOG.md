@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.116] - 2027-01-01
+
 ### Added
 
 - Admin panel: a change of the actors can be applied to the run under way, beside saving it for the next one (ADR 0033,
