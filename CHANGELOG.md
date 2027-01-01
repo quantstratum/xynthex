@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.115] - 2026-12-31
+
 ### Added
 
 - The actors of the build have a second market maker on the options, `mm-options-2`, hedged in the nearest future: the
