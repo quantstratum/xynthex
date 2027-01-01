@@ -73,12 +73,15 @@ function leftText(g: AdlGroup): string {
 
 const quantity = (g: AdlGroup): string => showQuantity(g.lots as Lots, g.last.lot);
 
-/** What was closed, in one sentence; with several positions, the lead of their list. */
+/**
+ * What was closed. Of several positions, how many and the last one: it is
+ * what a screen reader hears of each new close, without the list.
+ */
 export function adlLead(groups: readonly AdlGroup[]): string {
   const [g] = groups;
   if (g === undefined) return '';
   if (groups.length > 1) {
-    return `Auto-deleveraging (ADL) closed all or part of ${String(groups.length)} of your positions:`;
+    return `Auto-deleveraging (ADL) closed all or part of ${String(groups.length)} of your positions. Last: ${quantity(g)} of your ${positionName(g)}.`;
   }
   return `Auto-deleveraging (ADL) closed ${quantity(g)} of your ${positionName(g)}${priceText(g)}${leftText(g)}.`;
 }
@@ -130,29 +133,38 @@ export function AdlNotice({
   const any = account !== null && groups.length > 0;
   return (
     <div className={any ? `${ui.notice} ${styles.adl}` : undefined}>
-      {/* Always mounted and filled later, so a close is announced; the button stays out of it. */}
-      <div className={styles.text} role="status" aria-label="positions closed by auto-deleveraging">
-        {any && (
-          <>
-            <strong>{adlLead(groups)}</strong>
-            {groups.length > 1 && (
-              // Open, it scrolls on its own: the notice never takes the screen.
-              <div
-                id={listId}
-                className={all ? styles.all : undefined}
-                role="group"
-                aria-label="closed positions"
-                tabIndex={all ? 0 : undefined}
-              >
-                <ul>
-                  {shown.map((g) => (
-                    <li key={g.key}>{adlItem(g)}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-            <span>{adlEffect(groups)}</span>
-          </>
+      <div className={styles.text}>
+        {/* Always mounted and filled later, so a close is announced. Not atomic: of
+            a later close only the sentence that changes is read. The list and the
+            buttons stay out of it. */}
+        <div
+          className={styles.status}
+          role="status"
+          aria-atomic="false"
+          aria-label="positions closed by auto-deleveraging"
+        >
+          {any && (
+            <>
+              <strong>{adlLead(groups)}</strong>
+              <span>{adlEffect(groups)}</span>
+            </>
+          )}
+        </div>
+        {groups.length > 1 && any && (
+          // Open, it scrolls on its own: the notice never takes the screen.
+          <div
+            id={listId}
+            className={all ? styles.all : undefined}
+            role="group"
+            aria-label="closed positions"
+            tabIndex={all ? 0 : undefined}
+          >
+            <ul>
+              {shown.map((g) => (
+                <li key={g.key}>{adlItem(g)}</li>
+              ))}
+            </ul>
+          </div>
         )}
       </div>
       {any && (

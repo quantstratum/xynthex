@@ -151,7 +151,9 @@ describe('the words of an ADL close', () => {
     const c = connect();
     show(c);
     c.emit(adl(1), adl(2, { instrument: 45, position: '0' }));
-    expect(lead()).toBe('Auto-deleveraging (ADL) closed all or part of 2 of your positions:');
+    expect(lead()).toBe(
+      'Auto-deleveraging (ADL) closed all or part of 2 of your positions. Last: 3.00 of your XYZ-20270326 long.',
+    );
     expect(items()).toEqual([
       'XYZ-20270326 long: 3.00 at 1,003.42, the mark price; none left',
       'XYZ-PERP long: 3.00 at 1,003.42, the mark price; 2.00 left',
@@ -205,6 +207,39 @@ describe('the words of an ADL close', () => {
     c.emit(...closes(1, 7).map((x, k) => ({ ...x, acctSeq: String(20 + k) })));
     expect(items()).toHaveLength(5);
     screen.getByRole('button', { name: 'Show all 7' });
+  });
+
+  it('the status says how many and the last one; the list is out of it (QA N268)', () => {
+    const c = connect();
+    show(c);
+    const close = (n: number, extra: object = {}) => adl(n, { instrument: 50 + n, ...extra });
+    c.emit(...[1, 2, 3, 4, 5, 6].map((n) => close(n)));
+    const said = (count: number, last: string) =>
+      `Auto-deleveraging (ADL) closed all or part of ${String(count)} of your positions. Last: ${last}.`;
+    expect(lead()).toBe(said(6, '3.00 of your XYZ-F6 long'));
+    expect(live().contains(screen.getByRole('group', { name: 'closed positions' }))).toBe(false);
+    expect(live().getAttribute('aria-atomic')).toBe('false');
+
+    const changes = new MutationObserver(() => undefined);
+    changes.observe(live(), {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 6' }));
+    expect(items()).toHaveLength(6);
+    fireEvent.click(screen.getByRole('button', { name: 'Show fewer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 6' }));
+    expect(changes.takeRecords()).toEqual([]);
+
+    // A new position, and more of one already listed: the first sentence alone changes.
+    const heard = () => changes.takeRecords().map((r) => r.target.textContent);
+    c.emit(close(7));
+    expect(heard()).toEqual([said(7, '3.00 of your XYZ-F7 long')]);
+    c.emit(close(8, { instrument: 57, lots: '100', cash: '1003420000' }));
+    expect(heard()).toEqual([said(7, '4.00 of your XYZ-F7 long')]);
+    changes.disconnect();
   });
 
   it('a hedged account: each leg is a position, and the net is not said of a leg', () => {
