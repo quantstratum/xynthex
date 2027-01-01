@@ -2150,7 +2150,7 @@ impl Venue {
         };
         let index = matches!(p.kind, InstrumentKind::Option { .. }).then(|| self.refs.index());
         let mark = p.mark.ok_or("a position without a mark")?;
-        let cap = slippage_cap(side, mark, spec.tick, index, params.max_slippage)
+        let cap = slippage_cap(side, mark, spec.tick, index, params.slippage_of(p.kind))
             .ok_or("slippage cap overflow")?;
         let mut levels = Vec::new();
         for (price, lots) in self.levels(p.instrument, side, params.max_levels)? {
