@@ -3000,6 +3000,8 @@ pub struct RFullHooks {
     /// The last discount it was given, with its instant and expiry: every
     /// delivery of an instant has the same.
     arb_discount: Option<(SimTime, SimTime, Decimal)>,
+    /// Whether one of `arb_tops` moved since it read them.
+    arb_moved: bool,
     /// Fills of the options makers at their floor price (host rule 4).
     floor_fills: u64,
     /// Fills reported to the options makers.
@@ -3314,6 +3316,7 @@ impl RFullHooks {
             liquidation_due: false,
             arb_tops: crate::tops::Tops::default(),
             arb_discount: None,
+            arb_moved: true,
             floor_fills: 0,
             omm_fills: 0,
             external: cfg
@@ -3597,6 +3600,7 @@ impl RFullHooks {
             Decimal::from(params.arb_future_bps),
             params.arb_option_cap,
         );
+        self.arb_moved = true;
         self.arb_tops = self
             .feeds
             .first()
@@ -4496,7 +4500,7 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                 };
                 feed.deliver(&msg);
                 if id == 0 {
-                    self.arb_tops.delivered(feed, &msg);
+                    self.arb_moved |= self.arb_tops.delivered(feed, &msg);
                     self.refilled(cx, &msg);
                 }
                 if id == 0
@@ -4551,15 +4555,19 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                         _ => discount(now, *expiry),
                     };
                     self.arb_discount = Some((now, *expiry, d));
-                    let event = ArbEvent::Market {
-                        t: now,
-                        tops: self.arb_tops.take(),
-                        discount: d,
-                        index,
-                    };
-                    arb.on_event(&mut AgentApi::new(slot, cx), &event);
-                    if let ArbEvent::Market { tops, .. } = event {
-                        self.arb_tops.put(tops);
+                    // Most messages of a mark move no top it reads.
+                    let moved = std::mem::take(&mut self.arb_moved);
+                    if moved || !arb.has_nothing(now, d, index) {
+                        let event = ArbEvent::Market {
+                            t: now,
+                            tops: self.arb_tops.take(),
+                            discount: d,
+                            index,
+                        };
+                        arb.on_event(&mut AgentApi::new(slot, cx), &event);
+                        if let ArbEvent::Market { tops, .. } = event {
+                            self.arb_tops.put(tops);
+                        }
                     }
                 }
             }

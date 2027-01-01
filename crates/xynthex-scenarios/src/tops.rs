@@ -40,21 +40,28 @@ impl Tops {
     }
 
     /// Follows `message`, which `feed` has just applied to its replica.
-    pub(crate) fn delivered(&mut self, feed: &Feed, message: &FeedMessage) {
+    /// False if every top stays as it was.
+    pub(crate) fn delivered(&mut self, feed: &Feed, message: &FeedMessage) -> bool {
+        let mut moved = false;
+        let mut set = |top: &mut BookTop, id| {
+            let now = read(feed, id);
+            moved |= *top != now;
+            *top = now;
+        };
         match message {
             FeedMessage::Deltas(deltas) => {
                 for delta in deltas {
                     if let Some(top) = self.0.get_mut(&delta.instrument)
                         && moves(top, delta)
                     {
-                        *top = read(feed, delta.instrument);
+                        set(top, delta.instrument);
                     }
                 }
             }
             FeedMessage::Tops(tops) => {
                 for t in tops {
                     if let Some(top) = self.0.get_mut(&t.instrument) {
-                        *top = read(feed, t.instrument);
+                        set(top, t.instrument);
                     }
                 }
             }
@@ -63,6 +70,7 @@ impl Tops {
             self.0.iter().all(|(id, top)| *top == read(feed, *id)),
             "the kept tops differ from the feed's"
         );
+        moved
     }
 
     /// The tops, to give them to the arbitrageur in an event: [`Self::put`]
@@ -120,9 +128,10 @@ mod tests {
             let message = FeedMessage::Deltas(deltas);
             feed.deliver(&message);
             let before = tops.0.clone();
-            tops.delivered(&feed, &message);
+            let told = tops.delivered(&feed, &message);
             assert_eq!(tops.0, Tops::of(&feed, kept).0);
-            moved += usize::from(before != tops.0);
+            assert_eq!(told, before != tops.0);
+            moved += usize::from(told);
         }
         assert!(moved > 1_000, "{moved}");
         let given = tops.take();

@@ -266,13 +266,26 @@ fn one_alike_decides_the_same_with_what_another_worked_out() {
                 // One that never sends, so what it knows is of its strikes.
                 one.arb.look();
                 one.send(event(first));
-                let other = one.arb.known();
-                assert_eq!(told.arb.learn(&other), tau == "5");
+                assert_eq!(told.arb.is_like(&one.arb), tau == "5");
 
                 let mut same = run(tau);
                 same.arb.look();
                 same.send(event(first));
-                assert!(told.arb.learn(&same.arb.known()));
+                let known = same.arb.known();
+                assert!(told.arb.is_like(&same.arb));
+                // With the same books, one that learns of no edge has none.
+                let (t, one, index) = (SimTime::from_millis(5_000).unwrap(), d("1"), d("101"));
+                let nothing = told.arb.has_nothing_as(&known, t, one, index);
+                assert_eq!(nothing, !same.arb.is_working());
+                assert_eq!(same.arb.has_nothing(t, one, index), nothing);
+                assert!(!told.arb.has_nothing_as(&known, t, one, d("102")));
+                assert!(!told.arb.has_nothing_as(&known, t, d("0.9"), index));
+                assert!(
+                    !told
+                        .arb
+                        .has_nothing_as(&known, SimTime(t.0 + 1), one, index)
+                );
+                told.arb.learn(&known);
                 alone.arb.look();
                 told.arb.look();
                 let orders = alone.send(event(second));

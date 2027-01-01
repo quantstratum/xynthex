@@ -152,6 +152,9 @@ pub struct Arbitrageur {
     quiet: Vec<Option<Quiet>>,
     /// The last look.
     looked: Option<Looked>,
+    /// The instant, the discount and the index of the last market data, if
+    /// no strike paid then.
+    nothing: Option<(SimTime, Decimal, Decimal)>,
 }
 
 /// What a strike read when it gave no package. The answer is a pure function
@@ -176,12 +179,12 @@ struct Looked {
     best: Option<Decimal>,
 }
 
-/// What an arbitrageur worked out of its strikes, for another with the same
-/// strikes, package and threshold: both answers are pure functions of what
-/// they read, which goes with them.
+/// What an arbitrageur worked out of its strikes, for one alike
+/// ([`Arbitrageur::is_like`]): each answer is a pure function of what it
+/// read, which goes with it.
 #[derive(Debug, Clone)]
 pub struct Known {
-    params: ArbParams,
+    nothing: Option<(SimTime, Decimal, Decimal)>,
     quiet: Vec<Option<Quiet>>,
     looked: Option<Looked>,
 }
@@ -222,6 +225,7 @@ impl Arbitrageur {
             seen: None,
             quiet: Vec::new(),
             looked: None,
+            nothing: None,
         }
     }
 
@@ -248,30 +252,54 @@ impl Arbitrageur {
     #[must_use]
     pub fn known(&self) -> Known {
         Known {
-            params: self.params.clone(),
+            nothing: self.nothing,
             quiet: self.quiet.clone(),
             looked: self.looked.clone(),
         }
     }
 
+    /// Whether `other` has its strikes, package and threshold: with the same
+    /// market data they work out the same.
+    #[must_use]
+    pub fn is_like(&self, other: &Self) -> bool {
+        let (a, b) = (&self.params, &other.params);
+        a.tau == b.tau && a.package == b.package && a.strikes == b.strikes
+    }
+
+    /// Whether market data at `t` changes nothing in it, given that the tops
+    /// are those of its last: no strike paid, and nothing else moved.
+    #[must_use]
+    pub fn has_nothing(&self, t: SimTime, discount: Decimal, index: Decimal) -> bool {
+        self.working.is_none() && !self.look && self.nothing == Some((t, discount, index))
+    }
+
+    /// [`Self::has_nothing`], given that the tops are those of the last of
+    /// the one alike `known` is of.
+    #[must_use]
+    pub fn has_nothing_as(
+        &self,
+        known: &Known,
+        t: SimTime,
+        discount: Decimal,
+        index: Decimal,
+    ) -> bool {
+        self.working.is_none() && !self.look && known.nothing == Some((t, discount, index))
+    }
+
     /// Puts what it worked out since in `known`, of one alike.
     pub fn teach(&self, known: &mut Known) {
+        known.nothing = self.nothing;
         known.quiet.clone_from(&self.quiet);
         if self.looked != known.looked {
             known.looked.clone_from(&self.looked);
         }
     }
 
-    /// Takes what one alike worked out, and answers whether it was alike: it
-    /// decides the same, without working it out again.
-    pub fn learn(&mut self, known: &Known) -> bool {
-        let (a, b) = (&self.params, &known.params);
-        let alike = a.tau == b.tau && a.package == b.package && a.strikes == b.strikes;
-        if alike {
-            self.quiet.clone_from(&known.quiet);
-            self.looked.clone_from(&known.looked);
-        }
-        alike
+    /// Takes what one alike worked out: it decides the same as alone, without
+    /// working it out again.
+    pub fn learn(&mut self, known: &Known) {
+        self.quiet.clone_from(&known.quiet);
+        self.looked.clone_from(&known.looked);
     }
 
     /// Starts no more packages: it only works the one under way to its end
@@ -290,6 +318,7 @@ impl Arbitrageur {
         self.working = None;
         self.quiet.clear();
         self.looked = None;
+        self.nothing = None;
     }
 
     /// The strikes of its chain.
@@ -462,6 +491,7 @@ impl Arbitrageur {
         discount: Decimal,
         index: Decimal,
     ) {
+        self.nothing = None;
         if self.working.is_some() {
             self.feed(api, &PackageEvent::Tick { at: ms(t) });
             self.retry_unwinds(api);
@@ -578,6 +608,7 @@ impl Arbitrageur {
             self.working = Some(working);
             return;
         }
+        self.nothing = Some((t, discount, index));
     }
 
     /// Applies a plan event and carries out its actions.

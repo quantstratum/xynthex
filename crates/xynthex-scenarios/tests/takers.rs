@@ -19,7 +19,7 @@ use xynthex_scenarios::run_files::{
     rfull_manifest, write_rfull_run,
 };
 use xynthex_scenarios::takers::{
-    LIMIT_FIRST, PARITY_FIRST, RELATION_FIRST, SIGNAL_FIRST, TakerProfile,
+    LIMIT_FIRST, PARITY_FIRST, ParitySpec, RELATION_FIRST, SIGNAL_FIRST, TakerProfile,
 };
 use xynthex_types::{Decimal, SimDuration};
 
@@ -255,4 +255,46 @@ fn a_live_run_with_the_takers_trades_replays_and_resimulates() {
     let results = m.results.unwrap();
     assert_eq!(r.input_hash, results.input_hash);
     assert_eq!(r.output_hash, results.output_hash);
+}
+
+/// Arbitrageurs alike with one fixed latency, which share their books and
+/// what they work out, beside one with another threshold, one of another
+/// chain and two with another latency: the hashes and the counts are those
+/// of each on its own books (1.2.116).
+#[test]
+fn arbitrageurs_alike_do_what_each_did_alone() {
+    let mut cfg = RFullConfig::hosted_market(7, 60);
+    cfg.strikes.count = 2;
+    let t = cfg.takers.as_mut().unwrap();
+    let mut one = t.parity[0];
+    one.tau = Decimal::new(5, 4);
+    one.max_packages = 1_000;
+    // The one that asks for more looks first.
+    let mut all = vec![t.parity[0]];
+    all.extend([one; 4]);
+    all.push(ParitySpec { rank: 1, ..one });
+    for _ in 0..2 {
+        let mut slow = one;
+        slow.latency.market_data = LatencyModel::Fixed(SimDuration(3 * MS));
+        all.push(slow);
+    }
+    t.parity = all;
+    // Takers who only buy, most of them futures, take them off the parity.
+    for n in t.noise.iter_mut().take(2) {
+        (n.mean_gap, n.buy_per_mille) = (SimDuration(100 * MS), 1_000);
+        (n.min_lots, n.max_lots) = (400, 500);
+        n.weights.spot = 0;
+        n.weights.option = 0;
+        n.weights.perpetual = 1;
+        n.weights.future = 20;
+    }
+    let run = run_with_mode(&cfg, &mut Afap, true);
+    let c = run.takers.unwrap();
+    let hash = run.tape.output_hash.map(|b| format!("{b:02x}")).concat();
+    assert!(c.parity_started > 10, "{c:?}");
+    assert_eq!((c.parity_scans, c.relation_scans), (16_660, 1_520));
+    assert_eq!(
+        hash,
+        "a94701f1125fb7d00828a71e08640295dbf7bab6c2e292f43b8fc2a2a8331fd4"
+    );
 }
