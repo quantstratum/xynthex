@@ -215,7 +215,7 @@ describe('the fields', () => {
       pastLimit: 'With the inventory limit, at most 1,000,000 lots',
     });
     const saved = Object.entries(maker('spot', '0.0009')).filter(([k]) => k !== 'pastLimit');
-    expect(of(Object.fromEntries(saved))).toEqual({});
+    expect(of(Object.fromEntries(saved) as Config)).toEqual({});
     expect(Object.keys(of({ ...maker('spot', '0.0009'), refillNs: 5_500_000 }))).toEqual([
       'refillNs',
     ]);
