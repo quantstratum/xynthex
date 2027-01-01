@@ -45,6 +45,9 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 - Admin panel: with an actor's detail open at 1440 px, the table of Actors went under it when an actor was removed from
   the next run on: its Volume was hidden. The status has its label and "Keep it" on a second line (N242).
+- Admin panel: a change that another administrator makes shows in Actors within about five seconds, without losing what
+  is typed. What is typed over the actors of before is still not saved until they are seen (N247).
+- Admin panel: in the form of an arbitrageur, a long label went over the one beside it. It takes two lines (N249).
 
 ## [1.2.115] - 2027-01-01
 
