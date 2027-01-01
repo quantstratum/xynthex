@@ -651,11 +651,11 @@ function bandConflict(c: Config, part: '' | 'linear.', out: Map<string, string>)
 const LEAST_INVENTORY = 250_000;
 /** Those of the one each future always has (rfull.rs `agent_params`). */
 const BASE_INVENTORY = 10_000;
-/** The lots `c` may hold on each future, 0 if it quotes none. One of several
+/** The lots `c` may hold on each future, those past its limit too, 0 if it quotes none. One of several
     books has its limit in XYZ, and a lot of a future is 0.01 XYZ. */
 const futureLimit = (c: Config): number =>
   c.type === 'maker' && c.book === 'future'
-    ? numberAt(c, 'limit')
+    ? numberAt(c, 'limit') + numberAt(c, 'pastLimit')
     : c.type === 'desk' && booksOf(c).includes('future')
       ? (wholeNumber(shiftPoint(textAt(c, 'linear.limit'), 2).split('.')[0] ?? '') ?? 0)
       : 0;
@@ -679,7 +679,7 @@ export function lowInventory(now: number | null, next: number, start = 'The'): s
       : now === next
         ? lots(next)
         : `${lots(now)} in this run and ${lots(next)} from the next`;
-  return `${start} inventory limits on each future add up to ${sums}. ${WHY_LOW}`;
+  return `${start} inventory limits on each future, with the lots past them, add up to ${sums}. ${WHY_LOW}`;
 }
 /** Whether a save changed a market maker of the futures: from `was` to `now`, in the next run or in this one. */
 export function changedInventory(was: Roster, now: Roster): boolean {

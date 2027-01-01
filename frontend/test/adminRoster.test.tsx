@@ -436,6 +436,8 @@ describe('what the market makers of the futures may hold', () => {
     expect(inventoryOf([future(2000), future(50_000, false), entry('s', maker('spot'))])).toBe(
       12_000,
     );
+    const past = future(2000);
+    expect(inventoryOf([{ ...past, actor: { ...past.actor, pastLimit: 300_000 } }])).toBe(312_000);
     expect(inventoryOf([desk('1000'), future(500)])).toBe(110_500);
     expect(inventoryOf([desk('0.25')])).toBe(10_025);
     expect(inventoryOf([desk('1000', ['spot', 'option'])])).toBe(10_000);
@@ -443,7 +445,7 @@ describe('what the market makers of the futures may hold', () => {
   });
 
   it('is said when it is low, of this run, of the next one or of both', () => {
-    const start = 'The inventory limits on each future add up to';
+    const start = 'The inventory limits on each future, with the lots past them, add up to';
     expect(lowInventory(250_000, 250_000)).toBeNull();
     expect(lowInventory(null, 250_000)).toBeNull();
     expect(lowInventory(249_999, 249_999)).toBe(`${start} 249,999 lots. ${WHY}`);
@@ -490,11 +492,11 @@ describe('what the market makers of the futures may hold', () => {
     await userEvent.clear(limit);
     await userEvent.type(limit, '20000');
     screen.getByText(
-      `With these settings, the inventory limits on each future add up to 30,000 lots from the next run. ${WHY}`,
+      `With these settings, the inventory limits on each future, with the lots past them, add up to 30,000 lots from the next run. ${WHY}`,
     );
     await userEvent.click(screen.getByRole('button', { name: 'Save for next run' }));
     // The service's answer has the actors of the build in this run: 5,000 and the base.
-    const low = `The inventory limits on each future add up to 15,000 lots in this run and 30,000 lots from the next. ${WHY}`;
+    const low = `The inventory limits on each future, with the lots past them, add up to 15,000 lots in this run and 30,000 lots from the next. ${WHY}`;
     // Said where the page goes after the save too, and read out (N262).
     const said = await screen.findByText(`mm-fut-2 saved. ${low}`);
     expect(said.closest('[role="status"]')).not.toBeNull();
@@ -631,7 +633,7 @@ describe('the page', () => {
     expect(row('mm-fut-2.f2').getByRole<HTMLInputElement>('checkbox').checked).toBe(true);
     await userEvent.click(screen.getByRole('button', { name: 'Deactivate' }));
     const said = await screen.findByText(
-      /^mm-fut-2 off from the next run\. The inventory limits on each future add up to /,
+      /^mm-fut-2 off from the next run\. The inventory limits on each future, with the lots past them, add up to /,
     );
     // The button is gone: the focus is on what it did.
     expect(document.activeElement).toBe(said);

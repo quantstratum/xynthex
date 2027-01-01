@@ -16,6 +16,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 - Market makers have "Lots past the limit": what they still take once they are at their inventory limit, with their
   quotes where the limit put them. 0, which is what every saved maker has, stops at the limit. A run with one above 0
   writes version 25 of the manifest (ADR 0035).
+- The message of a save that changes a market maker of the futures says it too when their inventory limits add up to too
+  little, and screen readers hear it and the warning of the form. The sum counts the lots past the limit.
 
 ### Changed
 
@@ -59,8 +61,7 @@ the project uses [Semantic Versioning](https://semver.org/).
 ### Added
 
 - The admin panel warns, in Actors and in the form of a market maker, when the inventory limits of the active market
-  makers of a future add up to less than 250,000 lots, in this run or in the next one. The message of a save that
-  changes one of them says it too, and screen readers hear both.
+  makers of a future add up to less than 250,000 lots, in this run or in the next one.
 
 ### Fixed
 

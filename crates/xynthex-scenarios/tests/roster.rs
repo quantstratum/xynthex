@@ -96,11 +96,11 @@ fn the_factory_makers_of_a_future_hold_enough() {
     for a in actors.as_array().unwrap() {
         let of = &a["actor"];
         if of["type"] == "maker" && of["book"] == "future" {
-            lots += of["limit"].as_u64().unwrap();
+            lots += of["limit"].as_u64().unwrap() + of["pastLimit"].as_u64().unwrap();
         }
         assert!(of["type"] != "desk" || of["linear"].is_null(), "{of}");
     }
-    assert_eq!(lots, 562_000);
+    assert_eq!(lots, 1_031_200);
 }
 
 #[test]
