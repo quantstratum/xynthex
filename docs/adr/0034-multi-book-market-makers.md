@@ -280,26 +280,28 @@ changed. At the nominal price a ladder of 250 levels stays inside the band with
 a step of 19 ticks when its half spread and its skew add up to 26 bps at most. A
 ladder that breaks one of the three is refused with the cause and what to lower.
 
-Measured near the limit of orders: the same 1,200 simulated seconds, seed 42,
-on another shared Linux host of 20 threads, with one or two other runs at the
-same time. The instructions are those of a run of 12 simulated seconds, which
-the load of the host does not change.
+Measured near the limit of orders: 1,200 simulated seconds at the highest speed,
+seed 42, on a shared Linux host of 16 cores, two runs at a time.
 
-| roster | estimate | run, wall | against the clock | run, peak | verifier, peak | verifier, wall | folder | instructions |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| factory | 4,187 | 334 s | 3.6x | 497 MB | 481 MB | 164 s | 682 MB | 25.8 G |
-| and 7 desks and 5 makers of 20 levels: the old bounds | 7,147 | 664 s | 1.8x | 1,001 MB | 970 MB | 314 s | 1,453 MB | 47.6 G |
-| and 7 makers of 128 levels: the old bounds | 7,259 | 1,005 s | 1.2x | 1,022 MB | 1,000 MB | 533 s | 1,479 MB | 73.5 G |
-| and 4 makers and a desk of spot and perpetual, of 250 levels | 7,187 | 1,488 s | 0.8x | 1,008 MB | 988 MB | 1,025 s | 1,460 MB | 99.5 G |
-| and 2 makers and 4 desks of the perpetual, of 250 levels | 7,187 | 1,608 s | 0.7x | 1,005 MB | 982 MB | 1,131 s | 1,461 MB | 116.1 G |
+| roster | estimate | run, wall | against the clock | run, peak | verifier, peak | verifier, wall | folder |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| factory | 4,187 | 114 s | 10.5x | 492 MB | 457 MB | 70 s | 682 MB |
+| and 4 desks of spot and perpetual and 11 makers, of 100 levels | 7,247 | 194 s | 6.2x | 997 MB | 950 MB | 117 s | 1,452 MB |
+| and 4 desks and 3 makers, of 150 levels | 7,287 | 195 s | 6.2x | 1,056 MB | 1,006 MB | 119 s | 1,535 MB |
+| and 3 desks and 2 makers, of 200 levels | 7,187 | 202 s | 5.9x | 1,040 MB | 992 MB | 123 s | 1,509 MB |
+| and 3 desks, of 250 levels | 7,187 | 197 s | 6.1x | 1,013 MB | 965 MB | 125 s | 1,460 MB |
 
-The time grows with the orders one account rests in a margined book, because the
-venue checks each new order against them (ADR 0018). So the same total of orders
-costs more in deep ladders, and **a roster of 250 levels at the limit does not
-keep up with the clock**: with 200 levels the two rosters took 93.2 G and 96.4 G
-instructions, and with 160 levels 83.6 G and 87.5 G. Below the limit there is
-room: the factory roster with a maker and a desk of two books taken to 250
-levels goes at 2.3x.
+**What a run costs is set by its orders, not by how deep each ladder is**: 100 and
+250 levels take the same time, memory and folder. At the pace of the clock the
+public time fell behind by 361 ms at most with 250 levels, 358 with 100 and 326
+with the factory roster (80 simulated seconds each). At three times the clock,
+which is a core three times slower, 250 levels fell behind by 350 ms at most. So
+the bound is 250 and the total of section 8 is what protects the run.
+
+It was not so before the venue kept what the other orders of an account add up
+to (ADR 0018): it read them all again at each new order, and two rosters of 250
+levels at the limit ran at 0.7 and 0.8 times the clock on another host, where the
+factory roster ran at 3.6.
 
 A level that would take the net delta of a maker of several books past its limit
 is not quoted: 250 levels of 1 XYZ need a delta limit of 250 XYZ, and with 100
