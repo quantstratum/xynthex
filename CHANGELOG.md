@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.117] - 2027-01-01
+
 ### Changed
 
 - The simulated clock falls behind less after each mark: the arbitrageur keeps the best prices of its books and looks
