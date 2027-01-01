@@ -35,9 +35,6 @@ the project uses [Semantic Versioning](https://semver.org/).
 - A deployment with saved actors keeps them and every value of them until "Factory settings". The fee of its
   arbitrageurs, the size from which an order on spot excites the volume (5,000 lots, from 450) and the end of the parity
   arbitrageur that no roster shows, which never traded, apply to it too.
-- A run of the live market records the slippage cap of options in version 24 of the manifest's fundamental block: the
-  block it had, then the cap. It is inside version 25, above, and that inside version 23 when the run has reserve
-  accounts. A build before this one refuses such a run. A run recorded before replays with the caps it was recorded with.
 
 ### Fixed
 
@@ -46,6 +43,20 @@ the project uses [Semantic Versioning](https://semver.org/).
   resting quotes, unless the requote would leave it outside too. At the limit of a series it no longer moves its other
   side at every mark. It applies to saved actors too. A run with one writes version 25 of the manifest; one of
   version 21 or 22 replays as it ran.
+
+## [1.2.121] - 2027-01-01
+
+### Changed
+
+- A run of the live market writes version 24 of the manifest's fundamental block (inside version 23 when it has reserve
+  accounts): the block it had, then the slippage cap of options. A build before this one refuses such a run. A run
+  recorded before replays with the caps it was recorded with.
+
+### Fixed
+
+- After End, the order book stays at its end as the book gets shorter and longer, where it went back towards the best
+  price and the level with the focus left the view. The focus goes back to its level once it is there again.
+- The keyboard focus stays on "Best ask", "Best bid" and the Size and Total heads of the order book as its levels change.
 
 ### Security
 

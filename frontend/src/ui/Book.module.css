@@ -53,6 +53,7 @@
 }
 .sideRows {
   flex: none;
+  box-sizing: border-box;
 }
 /* The heads stand over the columns where a scrollbar takes its own width. */
 .ladder[data-fit='true'] > .table {
@@ -521,6 +522,7 @@
   }
   .sideRows {
     padding: 0 !important;
+    height: auto !important;
   }
   .toBest {
     display: none;
