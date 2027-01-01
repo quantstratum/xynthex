@@ -901,12 +901,8 @@ fn check(kind: &Kind) -> Result<(), String> {
     if let Some(v) = p.value.first() {
         v.config.validate().map_err(|e| out_of_range(e.0))?;
     }
-    if p.makers.values().flatten().any(|m| !m.valid()) {
-        return Err(
-            "the ladder: the limit holds one whole side, the requote move is below the half spread, \
-             and the farthest level stays within 5% of the price"
-                .to_owned(),
-        );
+    for m in p.makers.values().flatten() {
+        m.check(|lots| format!("{} lots", grouped(lots)))?;
     }
     // The rules of the profile, for this actor alone: the rest is live.
     let live = TakerProfile::live();
@@ -1158,6 +1154,41 @@ pub fn orders_a_second(actors: &[Entry], base: &RFullConfig) -> u64 {
         .saturating_add(orders_of_base(base))
 }
 
+/// How to send `over` orders a second less, for the end of the message about
+/// [`MAX_ORDERS`]: what to change of the active actor that sends most, when
+/// it alone sends that many.
+fn relief(actors: &[Entry], over: u64) -> String {
+    // From the end: of several alike, the first.
+    let active = actors.iter().rev().filter(|e| e.enabled);
+    let Some(e) = active.max_by_key(|e| orders_of(&e.actor)) else {
+        return String::new();
+    };
+    let sends = orders_of(&e.actor).div_ceil(1_000);
+    if sends < over {
+        return ". None alone sends what is too much: deactivate several".to_owned();
+    }
+    let change = match &e.actor {
+        Kind::Maker { .. } => "lower its levels",
+        // As the form: the part that sends more.
+        Kind::Desk { options, .. } => {
+            let options = options
+                .as_ref()
+                .map_or(0, |o| options_of_desk(o.requote_ns, o.half_spread));
+            if orders_of(&e.actor).saturating_sub(options) > options {
+                "lower its levels"
+            } else {
+                "make its options requote less often"
+            }
+        }
+        _ => "make it trade less often",
+    };
+    format!(
+        ". {} sends the most, about {}: {change}, or deactivate some",
+        e.name,
+        grouped(sends)
+    )
+}
+
 /// `n` with a comma every three digits.
 fn grouped(n: u64) -> String {
     let digits = n.to_string();
@@ -1222,12 +1253,13 @@ pub fn apply(actors: &[Entry], base: &RFullConfig) -> Result<RFullConfig, Roster
     }
     let orders = orders_a_second(actors, base);
     if orders > MAX_ORDERS {
+        let relief = relief(actors, orders - MAX_ORDERS);
         let (orders, most) = (grouped(orders), grouped(MAX_ORDERS));
         return Err(invalid(
             None,
             format!(
                 "all active actors together would send about {orders} orders a second: \
-                 the most is {most}"
+                 the most is {most}{relief}"
             ),
         ));
     }

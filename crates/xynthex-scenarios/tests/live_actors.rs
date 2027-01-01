@@ -147,6 +147,8 @@ struct Admin<'a> {
     sent: BTreeMap<u64, (BTreeMap<u32, u64>, u64)>,
     /// Cash and base quanta that came into the venue.
     came: (i128, i128),
+    /// When each second began on the clock of the host.
+    began: BTreeMap<u64, Instant>,
 }
 
 impl HubSink<Out> for Admin<'_> {
@@ -157,6 +159,7 @@ impl HubSink<Out> for Admin<'_> {
         self.board.observe(t, outputs);
         self.last = t;
         let second = (t.0 - self.from.0) / 1_000_000_000;
+        self.began.entry(second).or_insert_with(Instant::now);
         for o in outputs {
             if let VenueOutput::Core(c) = &o.0 {
                 let of = self.sent.entry(second).or_default();
@@ -205,6 +208,7 @@ struct Ran {
     shown: BTreeSet<u32>,
     orders: BTreeMap<u32, BTreeSet<u64>>,
     sent: BTreeMap<u64, (BTreeMap<u32, u64>, u64)>,
+    began: BTreeMap<u64, Instant>,
     dir: support::RunDir,
     runs: PathBuf,
     store: RosterStore,
@@ -284,6 +288,7 @@ fn changed_with(
         orders: BTreeMap::new(),
         sent: BTreeMap::new(),
         came: (0, 0),
+        began: BTreeMap::new(),
     };
     let watch = Watch {
         packages: Arc::default(),
@@ -318,6 +323,7 @@ fn changed_with(
         .collect();
     let orders = std::mem::take(&mut hub.orders);
     let sent = std::mem::take(&mut hub.sent);
+    let began = std::mem::take(&mut hub.began);
     drop(hub);
 
     let looks = run
@@ -340,6 +346,7 @@ fn changed_with(
         shown,
         orders,
         sent,
+        began,
         dir,
         runs,
         store,
@@ -1077,6 +1084,104 @@ fn arbitrageurs_change_with_messages_on_their_way() {
         ran.hash,
         "97909449920abaf6938a655a2c54589ce79d37e8f1dad9f0af9d25281f31602b"
     );
+}
+
+/// A market maker of one book and one of several go to 250 levels a side
+/// while the run goes on: their ladders are whole within seconds, and the
+/// venue has no second over the limit of orders, nor the one of the change.
+fn deeper(name: &str, strikes: Option<u32>) -> Ran {
+    let both = ["mm-perp-2", "new-desk"];
+    let script: Script<'_> = vec![
+        (
+            10,
+            Box::new(|s| {
+                let doc = now(s, &["new-desk"], |a| {
+                    a.as_array_mut().expect("a list").push(json!({
+                        "id": "new-desk",
+                        "name": "new-desk",
+                        "enabled": true,
+                        "actor": {
+                            "type": "desk",
+                            "books": ["spot", "perpetual"],
+                            "linear": {
+                                "levels": 20, "step": 5, "size": "1", "limit": "500",
+                                "halfSpread": "0.00091", "skew": "0.0005",
+                                "requoteMove": "0", "refillNs": 100_000_000,
+                            },
+                            "options": null,
+                            "hedge": {
+                                "book": "future", "band": "1", "limit": "300",
+                                "gapNs": 1_000_000_000,
+                            },
+                        },
+                    }));
+                });
+                assert_eq!(doc["live"]["waiting"], json!([]), "{}", doc["live"]);
+            }),
+        ),
+        (
+            40,
+            Box::new(move |s| {
+                let before = s.show()["live"]["ordersPerSecond"].as_u64();
+                let doc = now(s, &both, |a| {
+                    let maker = &mut at(a, "mm-perp-2")["actor"];
+                    (maker["levels"], maker["step"]) = (json!(250), json!(5));
+                    (maker["size"], maker["sizeStep"]) = (json!(1), json!(0));
+                    maker["limit"] = json!(500);
+                    at(a, "new-desk")["actor"]["linear"]["levels"] = json!(250);
+                });
+                assert_eq!(doc["live"]["waiting"], json!([]), "{}", doc["live"]);
+                // 240 levels more of one book and 230 of two, a side.
+                assert_eq!(
+                    doc["live"]["ordersPerSecond"].as_u64(),
+                    before.map(|n| n + 2 * 240 + 2 * 2 * 230)
+                );
+            }),
+        ),
+    ];
+    let (ran, venue) = changed_with(name, 100, strikes, script);
+    for (id, whole) in [("mm-perp-2", 500), ("new-desk", 1_000)] {
+        assert_eq!(ran.live(id)["state"], "running", "{id}");
+        let agents = ran.agents(&venue, id);
+        assert_eq!(agents.len(), 1, "{id}");
+        let placed: u64 = (40..45)
+            .filter_map(|s| ran.sent.get(&s)?.0.get(&agents[0]))
+            .sum();
+        let open = ran.end[&agents[0]].0;
+        println!("{id}: {placed} orders in five seconds, {open} open at the end");
+        assert!(placed * 10 >= whole * 9, "{id}: {placed} of {whole}");
+        assert!(
+            open * 10 >= u128::from(whole) * 9,
+            "{id}: {open} of {whole}"
+        );
+    }
+    let every = ran.sent.range(1..).map(|(s, (orders, requotes))| {
+        let all = orders.values().sum::<u64>() + requotes;
+        (all, *s)
+    });
+    let most = every.max().expect("orders");
+    println!("most in a second: {most:?}");
+    assert!(most.0 <= 7_300, "{most:?}");
+    ran
+}
+
+#[test]
+fn makers_go_to_250_levels_in_the_run() {
+    deeper("deeper", Some(2));
+}
+
+/// The pace of a run of the hosted market around that change.
+#[test]
+#[ignore = "a measurement: cargo test --release -- --ignored --nocapture the_pace_of_a_deeper"]
+fn the_pace_of_a_deeper_ladder() {
+    let ran = deeper("pace", None);
+    let of = |from: u64, to: u64| {
+        let took = ran.began[&to].duration_since(ran.began[&from]);
+        took.as_millis() / u128::from(to - from)
+    };
+    for (from, to) in [(20, 40), (40, 41), (41, 42), (42, 45), (45, 60), (60, 99)] {
+        println!("seconds {from} to {to}: {} ms each", of(from, to));
+    }
 }
 
 /// Actors of every type start on reserve accounts and trade; past the

@@ -235,6 +235,52 @@ describe('one update re-renders one row', () => {
     expect(new Set(calls.price).size).toBe(40);
   });
 
+  it('fitted ladder: with 250 levels a side, no more rows than with 30', () => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private readonly report: () => void) {}
+        observe() {
+          this.report();
+        }
+        unobserve() {
+          return undefined;
+        }
+        disconnect() {
+          return undefined;
+        }
+      },
+    );
+    // Panes of 140 px: seven rows, and four more past the edge.
+    const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(140);
+    try {
+      for (const deep of [30, 250]) {
+        const { client, s } = connected('all');
+        s.emit(definition(42, 'XYZ-PERP', 'Perpetual', 1));
+        const levels = [];
+        for (let k = 0; k < deep; k++)
+          levels.push(lvl('bid', 2000 - k, 10), lvl('ask', 2001 + k, 10));
+        s.emit({ type: 'bookDelta', ...released(2), instrument: 42, instSeq: '1', levels });
+        render(<Ladder store={client.store} id={42} fit />);
+        calls.price.length = 0;
+        act(() => {
+          s.emit({
+            type: 'bookDelta',
+            ...released(3),
+            instrument: 42,
+            instSeq: '2',
+            levels: [lvl('bid', 2000, 500)],
+          });
+        });
+        expect(calls.price.length, String(deep)).toBe(2 * (7 + 4));
+        cleanup();
+      }
+    } finally {
+      height.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('chain: one option mark re-renders one strike row', () => {
     const { client, s } = connected('all');
     for (const [id, k, pc] of [

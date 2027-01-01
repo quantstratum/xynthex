@@ -16,7 +16,7 @@ import {
   resetAdvancedOpen,
   TICKET_PREFS_KEY,
 } from '../src/ui/AdvancedOptions';
-import { fitLevels, FIT_MAX_LEVELS, FIT_MIN_LEVELS, Ladder, LADDER_DEPTH } from '../src/ui/Ladder';
+import { fitLevels, FIT_MIN_LEVELS, Ladder, OVERSCAN_AT_BEST, windowOf } from '../src/ui/Ladder';
 import { StopTab } from '../src/ui/StopTab';
 import { fitTabs } from '../src/ui/tabs';
 import { TicketPanel } from '../src/ui/Trading';
@@ -137,7 +137,7 @@ describe('37: the ticket keeps its height in a short window, the book yields', (
     expect(rule(chain, '.contractColumn > :not(.contract)')).toMatch(/flex: none;/);
   });
 
-  it('levels a side: floor((book - 126) / 40), at least 1 and at most 20 (QA 57)', () => {
+  it('levels a side: floor((book - 126) / 40), at least 1, and as many as fit (QA 57)', () => {
     // Panes of (book - 126) / 2 each, rows of 20 px.
     const perSide = (book: number) => fitLevels((book - 126) / 2, 20);
     expect(perSide(342)).toBe(5); // 1440 x 757, Limit: 677 - 331 - 4
@@ -145,9 +145,7 @@ describe('37: the ticket keeps its height in a short window, the book yields', (
     // A pane under two rows shows one whole row, never a cut one.
     expect(FIT_MIN_LEVELS).toBe(1);
     expect(perSide(140)).toBe(FIT_MIN_LEVELS);
-    expect(FIT_MAX_LEVELS).toBe(LADDER_DEPTH);
-    expect(perSide(1200)).toBe(FIT_MAX_LEVELS);
-    for (let h = 166; h <= 926; h++) expect(perSide(h)).toBe(Math.floor((h - 126) / 40));
+    for (let h = 166; h <= 1400; h++) expect(perSide(h)).toBe(Math.floor((h - 126) / 40));
   });
 
   it('the fitted ladder shows the whole levels its panes hold, measured', () => {
@@ -185,12 +183,28 @@ describe('37: the ticket keeps its height in a short window, the book yields', (
     );
     const rows = (name: string) =>
       within(screen.getByRole('table', { name })).getAllByRole('row').length - 1;
-    // 108 px panes of 20 px rows: five levels a side.
-    expect(rows('Asks (sell orders)')).toBe(5);
-    expect(rows('Bids (buy orders)')).toBe(5);
+    // 108 px panes of 20 px rows: five whole levels a side, and the next ones
+    // drawn past the edge for the scroll.
+    for (const [side, table] of [
+      ['asks', 'Asks (sell orders)'],
+      ['bids', 'Bids (buy orders)'],
+    ] as const) {
+      expect(screen.getByRole('group', { name: side }).style.maxHeight).toBe('100px');
+      expect(rows(table)).toBe(5 + OVERSCAN_AT_BEST);
+    }
     // Not fitted (the component's default; the Trade screen's book always fits): the 20 levels.
     rerender(<Ladder store={client.store} id={42} />);
     expect(rows('Bids (buy orders)')).toBe(20);
+  });
+
+  it('the window of a side: what its pane shows and a few more, never past the book', () => {
+    expect(windowOf(250, 0, 5)).toEqual({ start: 0, end: 9 });
+    expect(windowOf(250, 100, 5)).toEqual({ start: 92, end: 113 });
+    // At the far end, and past it (levels went while it was scrolled).
+    expect(windowOf(250, 245, 5)).toEqual({ start: 237, end: 250 });
+    expect(windowOf(30, 245, 5)).toEqual({ start: 17, end: 30 });
+    expect(windowOf(3, 0, 5)).toEqual({ start: 0, end: 3 });
+    expect(windowOf(0, 0, 5)).toEqual({ start: 0, end: 0 });
   });
 
   it("the bar switch is the Size and Total heads, with the scale in the pressed one's title", () => {

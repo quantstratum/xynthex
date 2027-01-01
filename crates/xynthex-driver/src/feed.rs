@@ -241,6 +241,11 @@ impl Feed {
         }
     }
 
+    /// Takes the books of `other`, as delivered.
+    pub fn take_books(&mut self, other: &Self) {
+        self.levels.clone_from(&other.levels);
+    }
+
     /// Applies a delivery to the replica, at its class 4 instant.
     pub fn deliver(&mut self, message: &FeedMessage) {
         match message {

@@ -30,9 +30,10 @@ use crate::rfull::{MakerLayout, RFullConfig, linear_books, xyz_per_lot};
 pub const DESK_FIRST: u32 = 11_001;
 /// The most desks of a run.
 pub const MAX_DESKS: usize = 8;
-/// The most levels a side of a linear book of a desk. A desk rests them on
-/// up to seven books, so fewer than a maker of one book.
-pub const MAX_LEVELS: u32 = 20;
+/// The most levels a side of a linear book of a desk: those of a maker of
+/// one book. A desk rests them on up to seven books, and the limit of the
+/// orders of all the actors ([`crate::roster::MAX_ORDERS`]) counts each.
+pub const MAX_LEVELS: u32 = crate::rfull::MAX_MAKER_LEVELS;
 /// The largest inventory limit of a linear book and the largest limit of the
 /// net delta, in XYZ.
 pub const MAX_XYZ: Decimal = Decimal::from_parts(1_000, 0, 0, false, 0);
@@ -264,13 +265,12 @@ impl DeskLayout {
                         book_words(book),
                     ));
                 };
-                if !layout.valid() {
-                    return no(
-                        "the ladder: the inventory limit holds one whole side, the requote move \
-                         is below the half spread, the refill is whole milliseconds up to 1 s, \
-                         and the farthest level stays within 5% of the price",
-                    );
-                }
+                layout.check(|lots| {
+                    format!(
+                        "{} XYZ",
+                        (Decimal::from(lots) * xyz_per_lot(book)).normalize()
+                    )
+                })?;
             }
         }
         if let Some(o) = &self.options {

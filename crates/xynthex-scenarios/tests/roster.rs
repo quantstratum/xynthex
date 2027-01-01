@@ -267,6 +267,95 @@ fn a_maker_of_several_books_is_kept_and_listed() {
     std::fs::remove_dir_all(runs).unwrap();
 }
 
+/// A ladder takes up to 250 levels a side. What breaks a rule names the
+/// cause, with its figures, and what to lower.
+#[test]
+fn a_deep_ladder_is_kept_and_a_refusal_says_what_to_lower() {
+    let runs = dir("deep");
+    let store = RosterStore::open(&live(), &runs).unwrap();
+    let all = store.show()["actors"].clone();
+    let with = |more: &[(&str, Value)]| {
+        let mut actors = all.clone();
+        let deep = &mut at(&mut actors, "mm-spot-2")["actor"];
+        for (key, value) in [
+            ("levels", json!(250)),
+            ("step", json!(10)),
+            ("size", json!(10)),
+            ("sizeStep", json!(0)),
+            ("halfSpread", json!("0.0008")),
+            ("skew", json!("0.0005")),
+            ("limit", json!(2_500)),
+        ] {
+            deep[key] = value;
+        }
+        for (key, value) in more {
+            deep[*key] = value.clone();
+        }
+        actors
+    };
+    let refused = |actors: Value| match store.keep(0, Some(actors)) {
+        Err(RosterRefused::Invalid { actor, reason }) => (actor.unwrap_or_default(), reason),
+        other => panic!("{other:?}"),
+    };
+    for (more, why) in [
+        (
+            vec![("levels", json!(251))],
+            "the ladder: from 1 to 250 levels a side",
+        ),
+        (
+            vec![("limit", json!(2_499))],
+            "the ladder: one whole side is 2,500 lots and the inventory limit 2,499 lots: lower the \
+             levels or the size, or raise the limit",
+        ),
+        (
+            vec![("step", json!(20))],
+            "the ladder: its farthest level, with the half spread and the skew, is 5.11% from the \
+             price and the most is 5%: lower the levels to 244, or the step",
+        ),
+        (
+            vec![("halfSpread", json!("0.05"))],
+            "the ladder: the half spread and the skew together are at most 5% of the price: lower \
+             them",
+        ),
+    ] {
+        let said = refused(with(&more));
+        assert_eq!(said, ("mm-spot-2".to_owned(), why.to_owned()));
+    }
+    // What it says to lower to is the most that fits.
+    store
+        .keep(
+            0,
+            Some(with(&[("step", json!(20)), ("levels", json!(244))])),
+        )
+        .unwrap();
+    refused(with(&[("step", json!(20)), ("levels", json!(245))]));
+    store.keep(1, Some(with(&[]))).unwrap();
+    let mut next = live();
+    restore_roster(&mut next, &runs).unwrap();
+    next.validate_serve().unwrap();
+    assert_eq!(
+        next.market.unwrap().linear_makers.spot.as_slice()[0].levels,
+        250
+    );
+    // Too many orders: the ladder that sends most is named.
+    let mut one = desk("d");
+    one["actor"]["books"] = json!(["spot", "perpetual", "future"]);
+    one["actor"]["options"] = Value::Null;
+    let linear = &mut one["actor"]["linear"];
+    (linear["levels"], linear["limit"]) = (json!(250), json!("250"));
+    linear["size"] = json!("1");
+    let mut actors = with(&[]);
+    actors.as_array_mut().unwrap().push(one);
+    let said = refused(actors);
+    assert!(
+        said.1.ends_with(
+            "the most is 7,300. d sends the most, about 3,500: lower its levels, or deactivate some"
+        ),
+        "{said:?}"
+    );
+    std::fs::remove_dir_all(runs).unwrap();
+}
+
 #[test]
 fn a_maker_of_several_books_that_cannot_run_is_refused() {
     let runs = dir("desk-refused");
@@ -290,7 +379,7 @@ fn a_maker_of_several_books_that_cannot_run_is_refused() {
         ("/linear", Value::Null, "missing"),
         ("/options", Value::Null, "missing"),
         ("/books", json!(["option"]), "none is chosen"),
-        ("/linear/levels", json!(21), "levels"),
+        ("/linear/levels", json!(251), "from 1 to 250"),
         ("/linear/size", json!("0.005"), "whole lots"),
         ("/options/requoteNs", json!(1), "requote"),
         ("/hedge/band", json!("31"), "band"),
@@ -552,7 +641,10 @@ fn actors_that_send_too_many_orders_together_are_refused() {
     };
     assert!(
         reason.starts_with("all active actors together would send about 23,")
-            && reason.ends_with(" orders a second: the most is 7,300"),
+            && reason.ends_with(
+                " orders a second: the most is 7,300. None alone sends what is too much: \
+                 deactivate several"
+            ),
         "{reason}"
     );
     // Off, they send none.

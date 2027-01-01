@@ -271,11 +271,47 @@ one list before it replays; the live run holds its tape until it closes.
 
 The host was shared, so the wall times vary; sizes and memory do not.
 
+### 9. Up to 250 levels a side
+
+A maker of one book took at most 128 levels a side, and one of several books 20.
+Both take 250 now. The bound of one actor does not protect a run: the total of
+section 8, the 5% price band and the inventory limit do, and none of them
+changed. At the nominal price a ladder of 250 levels stays inside the band with
+a step of 19 ticks when its half spread and its skew add up to 26 bps at most. A
+ladder that breaks one of the three is refused with the cause and what to lower.
+
+Measured near the limit of orders: 1,200 simulated seconds at the highest speed,
+seed 42, on a shared Linux host of 16 cores, two runs at a time.
+
+| roster | estimate | run, wall | against the clock | run, peak | verifier, peak | verifier, wall | folder |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| factory | 4,187 | 114 s | 10.5x | 492 MB | 457 MB | 70 s | 682 MB |
+| and 4 desks of spot and perpetual and 11 makers, of 100 levels | 7,247 | 194 s | 6.2x | 997 MB | 950 MB | 117 s | 1,452 MB |
+| and 4 desks and 3 makers, of 150 levels | 7,287 | 195 s | 6.2x | 1,056 MB | 1,006 MB | 119 s | 1,535 MB |
+| and 3 desks and 2 makers, of 200 levels | 7,187 | 202 s | 5.9x | 1,040 MB | 992 MB | 123 s | 1,509 MB |
+| and 3 desks, of 250 levels | 7,187 | 197 s | 6.1x | 1,013 MB | 965 MB | 125 s | 1,460 MB |
+
+**What a run costs is set by its orders, not by how deep each ladder is**: 100 and
+250 levels take the same time, memory and folder. At the pace of the clock the
+public time fell behind by 361 ms at most with 250 levels, 358 with 100 and 326
+with the factory roster (80 simulated seconds each). At three times the clock,
+which is a core three times slower, 250 levels fell behind by 350 ms at most. So
+the bound is 250 and the total of section 8 is what protects the run.
+
+It was not so before the venue kept what the other orders of an account add up
+to (ADR 0018): it read them all again at each new order, and two rosters of 250
+levels at the limit ran at 0.7 and 0.8 times the clock on another host, where the
+factory roster ran at 3.6.
+
+A level that would take the net delta of a maker of several books past its limit
+is not quoted: 250 levels of 1 XYZ need a delta limit of 250 XYZ, and with 100
+it rests 100 a side. The form says so beside the limit.
+
 ## Consequences
 
 - The options can have more than one maker and a tighter spread.
-- Eight desks at every bound (20 levels, options every second) pass the limit
-  of orders: the bounds of one desk stay, and the total refuses it.
+- One desk at every bound (250 levels on the seven linear books, options every
+  second) passes the limit of orders: the total refuses it, not its own bounds.
 - The estimate exists twice, in the service and in the form. Both tests have
   the same numbers.
 
