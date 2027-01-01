@@ -4,22 +4,29 @@
 //! without it, as fast as possible. Prints one JSON line.
 //!
 //! `cargo run --release -p xynthex-scenarios --example mark_attack --
-//! [--seed S] [--seconds L] [--half-life S [--max BPS] [--max-step BPS]] [--way take|push|rest] [--up 0|1]
-//! [--lots N] [--reach BPS] [--at S] [--hold S] [--offset MS] [--victims LOTS]`.
+//! [--seed S] [--seconds L] [--half-life S [--max BPS] [--max-step BPS]]
+//! [--way take|push|drain|rest] [--up 0|1]
+//! [--lots N] [--reach BPS] [--at S] [--hold S] [--offset MS] [--victims LOTS]
+//! [--step MS] [--book future1|..|perp|spot] [--before] [--roster FILE]
+//! [--room BPS] [--follow]`.
 //!
 //! - `take`: a market order of `--lots` at each decision;
 //! - `push`: a limit order of `--lots` at `--reach` basis points from the
 //!   fair price, whose rest stays as the best price on its side until the next
 //!   decision, and one lot two ticks beyond it on the other side: once it has
 //!   emptied the book, its own two orders are the whole of it;
+//! - `drain`: at every decision, an order of `--lots` that takes what there is
+//!   up to `--reach` basis points from the fair price at the start and leaves
+//!   nothing: what it costs to keep a book empty that far;
 //! - `rest`: a limit order of `--lots` one tick inside the best price of the
 //!   other side.
 //!
-//! Decisions are once a second, `--offset` ms after the mark, so 995 is 5 ms
+//! Decisions are once a second, or every `--step`, `--offset` ms after the mark, so 995 is 5 ms
 //! before the next one: the worst case, since the mark reads the book at an
 //! instant everybody knows. After `--hold` seconds the account closes what it
 //! has in parts. `--victims` declares accounts with that many lots of the
 //! future against the push, each nearer its maintenance margin than the last,
+//! or all `--room` basis points of their position from it,
 //! and the account then also rests an order where their liquidations end. A
 //! lockstep run refuses external accounts, so `--victims` needs a build with
 //! that check of `RFullConfig::validate` taken out; it is for measuring only.
@@ -35,11 +42,14 @@ use xynthex_core::sessions::ExternalAccount;
 use xynthex_core::venue::{CarryIn, VenueOutput};
 use xynthex_driver::agent::AgentCommand;
 use xynthex_driver::lockstep::Step;
+use xynthex_scenarios::desks::DeskLayout;
 use xynthex_scenarios::lockstep_rfull::{LockstepRFull, LockstepRFullRun, Report};
-use xynthex_scenarios::rfull::{CONTROLLED_FIRST, RFullConfig, RFullControlled, initial_listing};
+use xynthex_scenarios::rfull::{
+    CONTROLLED_FIRST, PERP, RFullConfig, RFullControlled, initial_listing,
+};
+use xynthex_scenarios::roster::{Entry, apply};
 use xynthex_types::{
-    AccountId, BaseQ, CashQ, Decimal, FeedId, InstrumentId, InstrumentKind, Lots, OrderId,
-    SimDuration, Ticks,
+    AccountId, BaseQ, CashQ, Decimal, FeedId, InstrumentId, Lots, OrderId, SimDuration, Ticks,
 };
 
 const SEC: u64 = 1_000_000_000;
@@ -59,6 +69,7 @@ enum Way {
     Idle,
     Take,
     Push,
+    Drain,
     Rest,
 }
 
@@ -71,6 +82,10 @@ struct Plan {
     at: u64,
     hold: u64,
     cover: bool,
+    step: u64,
+    /// Measures the reach of a drain from the last mark and not from the
+    /// price at the start.
+    follow: bool,
 }
 
 #[derive(Default)]
@@ -93,6 +108,7 @@ fn run(cfg: &RFullConfig, future: InstrumentId, carry: f64, plan: Plan) -> Seen 
     let mut run = LockstepRFullRun::start(&host, cfg.seed).expect("starts");
     let (mut net, mut working) = (0_i64, BTreeSet::<OrderId>::new());
     let (mut index, mut seen) = (1_000.0_f64, Seen::default());
+    let (mut from, mut last_mark) = (None, None);
     let (mine, theirs) = if plan.up {
         (Side::Buy, Side::Sell)
     } else {
@@ -100,12 +116,19 @@ fn run(cfg: &RFullConfig, future: InstrumentId, carry: f64, plan: Plan) -> Seen 
     };
     let sign = if plan.up { 1.0 } else { -1.0 };
     while let Step::Decision(d) = run.run_until_decision().expect("runs") {
-        let second = (d.t.0 - cfg.start.0) / SEC;
+        let since = d.t.0 - cfg.start.0;
+        let second = since / SEC;
+        // The first decision of a second.
+        let first = since % SEC < plan.step;
         let mut actions = Vec::new();
         for (agent, deliveries) in &d.agents {
             for r in deliveries.iter().flat_map(|x| &x.reports) {
                 match r {
-                    Report::Marks(_, i) => index = f(*i),
+                    Report::Marks(marks, i) => {
+                        index = f(*i);
+                        let mine = marks.iter().find(|m| m.instrument == future);
+                        last_mark = mine.map(|m| f(m.value)).or(last_mark);
+                    }
                     Report::Order(CoreOutput::Accepted {
                         order,
                         owner: Owner::Agent(a),
@@ -150,13 +173,28 @@ fn run(cfg: &RFullConfig, future: InstrumentId, carry: f64, plan: Plan) -> Seen 
                 .map(|o| AgentCommand::Cancel { order: *o })
                 .collect();
             let on = plan.way != Way::Idle && (plan.at..plan.at + plan.hold).contains(&second);
-            let target = index * carry * (1.0 + sign * plan.reach / 1e4) * 100.0;
+            let mut fair = index * carry;
+            if on && plan.way == Way::Drain {
+                fair = if plan.follow {
+                    last_mark.unwrap_or(fair)
+                } else {
+                    *from.get_or_insert(fair)
+                };
+            }
+            let target = fair * (1.0 + sign * plan.reach / 1e4) * 100.0;
             if on {
                 match plan.way {
                     Way::Take => out.push(new(mine, plan.lots, OrderKind::Market)),
                     Way::Push => {
                         out.push(new(mine, plan.lots, rest(target)));
                         out.push(new(theirs, 1, rest(target + 2.0 * sign)));
+                    }
+                    Way::Drain => {
+                        let OrderKind::Limit { price, .. } = rest(target) else {
+                            unreachable!("a limit order");
+                        };
+                        let tif = Tif::Ioc;
+                        out.push(new(mine, plan.lots, OrderKind::Limit { price, tif }));
                     }
                     Way::Rest => {
                         let other = if plan.up { top.ask } else { top.bid };
@@ -175,9 +213,15 @@ fn run(cfg: &RFullConfig, future: InstrumentId, carry: f64, plan: Plan) -> Seen 
                     Way::Idle => {}
                 }
                 if plan.cover && net != 0 {
-                    out.push(new(theirs, net.unsigned_abs(), rest(target + sign)));
+                    // Beyond what a drain takes, so that it never meets itself.
+                    let past = if plan.way == Way::Drain {
+                        fair * 0.05
+                    } else {
+                        1.0
+                    };
+                    out.push(new(theirs, net.unsigned_abs(), rest(target + sign * past)));
                 }
-            } else if net != 0 && second >= plan.at + plan.hold {
+            } else if net != 0 && first && second >= plan.at + plan.hold {
                 let side = if net > 0 { Side::Sell } else { Side::Buy };
                 let part = (seen.most.unsigned_abs() / 60).max(200);
                 out.push(new(side, net.unsigned_abs().min(part), OrderKind::Market));
@@ -220,7 +264,17 @@ fn main() {
     };
     let number = |name: &str, or: u64| arg(name).and_then(|v| v.parse().ok()).unwrap_or(or);
     let (seed, seconds) = (number("--seed", 11), number("--seconds", 420));
-    let mut cfg = RFullConfig::hosted_market(seed, seconds);
+    let mut cfg = if args.iter().any(|a| a == "--before") {
+        RFullConfig::live_market(seed, seconds).with_desks(vec![DeskLayout::LIVE_OPTIONS])
+    } else {
+        RFullConfig::hosted_market(seed, seconds)
+    };
+    if let Some(p) = arg("--roster") {
+        let text = std::fs::read_to_string(p).expect("the roster reads");
+        let actors: Vec<Entry> = serde_json::from_str(&text).expect("a roster");
+        cfg = apply(&actors, &cfg).expect("the roster is valid");
+    }
+    let step = number("--step", 1_000) * 1_000_000;
     if let Some(h) = arg("--half-life").and_then(|v| v.parse::<u64>().ok()) {
         // The rule of every run but for the half life, unless told otherwise.
         let bps = |name: &str| Decimal::new(number(name, 500).cast_signed(), 4);
@@ -236,24 +290,31 @@ fn main() {
         crate_name: "xynthex-scenarios".to_owned(),
         version: "0.1.0".to_owned(),
         think: SimDuration(0),
-        step: SimDuration(SEC),
-        decision_offset: SimDuration(number("--offset", 995) * 1_000_000),
+        step: SimDuration(step),
+        decision_offset: SimDuration(number("--offset", step / 1_000_000 - 5) * 1_000_000),
+    });
+    let book = InstrumentId(match arg("--book").as_deref() {
+        Some("spot") => 0,
+        Some("perp") => PERP.0,
+        Some(k) => k.trim_start_matches("future").parse().expect("a book"),
+        None => 1,
     });
     let listed = initial_listing(&cfg);
     let spec = listed
         .iter()
         .map(|(s, _)| s.spec())
-        .filter(|s| s.kind == InstrumentKind::Future)
-        .min_by_key(|s| s.dated.map(|d| d.expiry))
-        .expect("a future");
+        .find(|s| s.id == book)
+        .expect("the book");
     let years = spec
         .dated
         .map_or(0.0, |d| (d.expiry.0 - cfg.start.0) as f64 / 31_536e12);
     let carry = (0.04 * years).exp();
     let up = number("--up", 1) == 1;
     let victims = number("--victims", 0);
+    let same = arg("--room").and_then(|v| v.parse::<i64>().ok());
+    let rooms = ROOM.map(|r| same.unwrap_or(r));
     if victims > 0 {
-        for (k, room) in (0_u32..).zip(ROOM) {
+        for (k, room) in (0_u32..).zip(rooms) {
             let account = AccountId(FIRST_VICTIM + k);
             // Against the push: short when it goes up.
             let q = victims.cast_signed() * if up { -1 } else { 1 };
@@ -281,6 +342,7 @@ fn main() {
     }
     let way = match arg("--way").as_deref() {
         Some("take") => Way::Take,
+        Some("drain") => Way::Drain,
         Some("rest") => Way::Rest,
         _ => Way::Push,
     };
@@ -293,6 +355,8 @@ fn main() {
         at,
         hold,
         cover: victims > 0,
+        step,
+        follow: args.iter().any(|a| a == "--follow"),
     };
     let idle = Plan {
         way: Way::Idle,
@@ -335,7 +399,7 @@ fn main() {
     let room = me.values().map(|v| v.0 - first.0).fold(f64::MIN, f64::max);
     let worst = me.values().map(|v| v.0 - first.0).fold(f64::MAX, f64::min);
     let ruined: Vec<_> = (0_u32..)
-        .zip(ROOM)
+        .zip(rooms)
         .filter_map(|(k, room)| {
             let v = hit.views.get(&(FIRST_VICTIM + k))?;
             let u = plain.views.get(&(FIRST_VICTIM + k))?;
@@ -353,7 +417,7 @@ fn main() {
     println!(
         "{}",
         json!({"seed": seed, "rule": format!("{:?}", cfg.futures_basis), "way": arg("--way"),
-            "up": up, "lots": plan.lots, "reach": plan.reach, "hold": hold,
+            "up": up, "lots": plan.lots, "reach": plan.reach, "hold": hold, "book": book.0,
             "peak": peak.1, "peakAt": peak.0.saturating_sub(at), "indexAtPeak": peak.2,
             "after1": after(1), "after5": after(5), "after15": after(15), "after60": after(60),
             "halfBack": back, "endowment": first.0, "pnl": last.0 - first.0,

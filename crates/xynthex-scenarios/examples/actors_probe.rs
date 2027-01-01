@@ -53,6 +53,9 @@ struct Account {
     lots: u64,
     cash: f64,
     fees: f64,
+    /// The second of its first order and that of each fill.
+    first_order: Option<u64>,
+    filled: Vec<u64>,
     /// What its fills were worth against the mark when they happened.
     edge: f64,
     net: BTreeMap<u32, i64>,
@@ -179,6 +182,7 @@ impl Seen {
         } else {
             a.taker += 1;
         }
+        a.filled.push((t.0 - self.start) / SEC);
         a.lots += x.qty.0;
         a.cash -= sign * price * qty;
         a.fees += x.fee as f64 / 1e6;
@@ -326,7 +330,10 @@ impl HubSink<Out> for Seen {
                     owner: Owner::Agent(a),
                     ..
                 }) => {
-                    self.accounts.entry(a.0).or_default().new += 1;
+                    let second = (t.0 - self.start) / SEC;
+                    let account = self.accounts.entry(a.0).or_default();
+                    account.new += 1;
+                    account.first_order.get_or_insert(second);
                     *self.orders.entry((t.0 - self.start) / SEC).or_default() += 1;
                 }
                 VenueOutput::Core(CoreOutput::Replaced {
@@ -399,6 +406,13 @@ fn main() {
             .expect("a roster"),
         None => of(&base),
     };
+    if args.iter().any(|a| a == "--print-roster") {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&actors).expect("a roster")
+        );
+        return;
+    }
     let mut cfg = apply(&actors, &base).expect("the roster is valid");
     if args.iter().any(|a| a == "--marks-outside") {
         for o in cfg.desks.iter_mut().flat_map(|d| &mut d.options) {
@@ -429,7 +443,10 @@ fn main() {
                     *q as f64 * l.xyz * seen.marks.get(i).copied().unwrap_or(0.0)
                 })
                 .sum();
+            let fills_in = [300, 600, 1_200].map(|s| a.filled.iter().filter(|t| **t < s).count());
             json!({"id": id, "new": a.new, "changed": a.changed, "maker": a.maker,
+                "firstOrder": a.first_order, "firstFill": a.filled.first(),
+                "fillsIn": fills_in,
                 "taker": a.taker, "lots": a.lots, "pnl": a.cash - a.fees + held,
                 "edge": a.edge, "fees": a.fees, "net": a.net})
         })

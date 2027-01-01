@@ -61,8 +61,8 @@ book rests ten levels a side from a 1 bp half spread, sized by notional
 (about 500 USDC a level on spot, 2,500 on a future, 10,000 on the
 perpetual). The others quote from 0.5 to 1.1 bp, close enough that each of them
 trades in every run, and differ in depth, size and limit: from 3 levels of 1 lot
-and a limit of 60 lots on the perpetual to 24 levels of 30 lots and more and a
-limit of 100,000. The perpetual rests about 3,500 lots a side,
+and a limit of 60 lots on the perpetual to 12 levels of 66 lots and more and a
+limit of 100,000, with 900,000 more past it at the same prices. The perpetual rests about 15,500 lots a side,
 all of them within 1.9 % of the mark, inside the 5 % price
 band (ADR 0027); a maker rests a filled level again 5 to 250 ms after the
 fill, without waiting for the next mark. Option marks are at the
@@ -76,11 +76,10 @@ the rarer), buy bias (350 to 650 per mille) and
 books (perpetual, spot, futures, options or mixed), about 49 orders a
 second in all; three momentum and three mean reverting takers on the
 perpetual and spot; four limit order takers quoting at or inside the
-spread, GTC orders cancelled after 5 s to 60 s; three parity
-arbitrageurs on the options of the nearest future and four relation
-arbitrageurs (two of cash and carry, two of the perpetual basis), each with its
-own threshold, size and market data, order and report latencies from about 0.1
-ms to about 0.5 s. They close what a large order opens between one book and the
+spread, GTC orders cancelled after 5 s to 60 s; seven relation
+arbitrageurs (four of cash and carry, three of the perpetual basis), each with its
+own threshold, size and market data, order and report latencies from about 0.2
+ms to about 60 ms. They close what a large order opens between one book and the
 others, at a 0.25 bp taker tier of their own (every other account pays the
 published schedule), and size their legs from the depth a package sweeps. ADR
 0035 has what each of them did in measured runs. The noise and limit takers' order rates follow one market activity

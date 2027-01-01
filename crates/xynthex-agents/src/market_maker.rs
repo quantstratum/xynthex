@@ -17,7 +17,9 @@
 //! - **Depth (XM3-16b).** A [`Ladder`] of `levels` resting orders a side,
 //!   each `step` ticks behind the one before (CORE 14 "resting depth").
 //!   Level `i` is quoted only while `i + 1` fills of it keep the position
-//!   within `limit`. The default ladder is one level, the X-M2 maker.
+//!   within `limit`, and within `past_limit` lots more for a maker with them,
+//!   whose skew stays at that of the limit. The default ladder is one level,
+//!   the X-M2 maker.
 //! - **Growing sizes.** With [`MarketMaker::with_size_step`] level `i` rests
 //!   `size + i * size_step` lots, so a ladder holds more away from the
 //!   mark; the inventory rule counts the lots of the levels up to `i`.
@@ -50,6 +52,27 @@ pub struct QuoteParams {
     pub skew: Decimal,
     /// Inventory limit in lots, positive.
     pub limit: u64,
+    /// Lots it takes past the limit, at the skew of the limit and no more: the
+    /// depth of its far levels under a flow that does not stop. Zero stops at
+    /// the limit.
+    pub past_limit: u64,
+}
+
+impl QuoteParams {
+    /// The most lots it holds.
+    fn most(&self) -> i64 {
+        i64::try_from(self.limit.saturating_add(self.past_limit)).unwrap_or(i64::MAX)
+    }
+
+    /// The position its skew reads: its own, up to the limit when it goes past
+    /// it.
+    fn leaning(&self, position: i64) -> i64 {
+        if self.past_limit == 0 {
+            return position;
+        }
+        let limit = i64::try_from(self.limit).unwrap_or(i64::MAX);
+        position.clamp(-limit, limit)
+    }
 }
 
 /// The resting depth: `levels` orders a side, `step` ticks apart.
@@ -473,7 +496,7 @@ impl MarketMaker {
         desk: Option<View>,
     ) -> LadderTargets {
         let (bid, ask) = Self::targets(p, position, mark, desk);
-        let limit = i64::try_from(p.limit).unwrap_or(i64::MAX);
+        let limit = p.most();
         let mut bids = Vec::new();
         let mut asks = Vec::new();
         // The lots of the levels up to this one: `size * (i + 1)` with no
@@ -514,7 +537,7 @@ impl MarketMaker {
         }
         let skew = match desk {
             Some(d) => d.shift(p, position),
-            None => p.skew * Decimal::from(position) / Decimal::from(p.limit),
+            None => p.skew * Decimal::from(p.leaning(position)) / Decimal::from(p.limit),
         };
         let bid =
             floor_ticks(mark * (Decimal::ONE - p.half_spread - skew), p.tick).filter(|t| t.0 > 0);
@@ -524,7 +547,7 @@ impl MarketMaker {
             other => other,
         };
         let size = i64::try_from(p.size.0).unwrap_or(i64::MAX);
-        let limit = i64::try_from(p.limit).unwrap_or(i64::MAX);
+        let limit = p.most();
         let can_buy = position.saturating_add(size) <= limit;
         let can_sell = position.saturating_sub(size) >= -limit;
         (bid.filter(|_| can_buy), ask.filter(|_| can_sell))

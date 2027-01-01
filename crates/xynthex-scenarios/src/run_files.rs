@@ -1326,6 +1326,7 @@ impl MakersRecord {
                     requote_move: r.requote_move,
                     refill: r.refill,
                     fair_weight: Decimal::ZERO,
+                    past_limit: 0,
                 })
                 .collect();
             crate::rfull::MakerSet::try_of(&makers)
@@ -4517,14 +4518,15 @@ pub const RFULL_CONFIG_SCHEMA_MARKET_RESERVES: u16 = 23;
 pub const RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE: u16 = 24;
 
 /// The R-FULL fundamental block version of a run with a linear maker that
-/// quotes around the fair price (ADR 0035,
-/// [`crate::rfull::MakerLayout::fair_weight`]), a maker of several books
+/// quotes around the fair price or takes lots past its limit (ADR 0035,
+/// [`crate::rfull::MakerLayout::fair_weight`],
+/// [`crate::rfull::MakerLayout::past_limit`]), a maker of several books
 /// that keeps the marks of its series inside its quotes
 /// ([`crate::desks::DeskOptions::mark_inside`]) or a basis rule of its own
 /// for the futures ([`crate::rfull::RFullConfig::futures_basis`]): the
 /// version and the bytes of the block the same run has without them, then the
-/// weights, for each maker of several books, whether it does, and the basis
-/// rule; at least one of the three. It goes around version
+/// weight and the lots of each linear maker, for each maker of several books,
+/// whether it does, and the basis rule; at least one of the four. It goes around version
 /// [`RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE`], and the reserve accounts of
 /// version 23 around it. A run without any keeps that block byte for byte, so
 /// every run recorded before replays and re-simulates as it ran.
@@ -5398,9 +5400,11 @@ fn with_fair(cfg: &RFullConfig, blocks: [Block; 3]) -> Result<[Block; 3], XencEr
     let Some(m) = &cfg.market else {
         return Ok(blocks);
     };
-    let weights = |set: &crate::rfull::MakerSet| -> Vec<Decimal> {
+    let weights = |set: &crate::rfull::MakerSet| -> Vec<(Decimal, u64)> {
         let makers = set.as_slice().iter();
-        makers.map(|l| l.fair_weight.normalize()).collect()
+        makers
+            .map(|l| (l.fair_weight.normalize(), l.past_limit))
+            .collect()
     };
     let r = &m.linear_makers;
     let weights = (weights(&r.spot), weights(&r.future), weights(&r.perpetual));
@@ -5410,7 +5414,7 @@ fn with_fair(cfg: &RFullConfig, blocks: [Block; 3]) -> Result<[Block; 3], XencEr
     if [spot, future, perpetual]
         .into_iter()
         .flatten()
-        .all(Decimal::is_zero)
+        .all(|(w, past)| w.is_zero() && *past == 0)
         && !marks_inside.contains(&true)
         && cfg.futures_basis.is_none()
     {
@@ -5454,9 +5458,13 @@ fn without_option_slippage(b: Block) -> Result<(Block, Option<Decimal>), RunFile
     Ok((inner, Some(f.option_max_slippage)))
 }
 
-/// The weights of the fair price of the extra makers of spot, the futures
-/// and the perpetual.
-type FairWeights = (Vec<Decimal>, Vec<Decimal>, Vec<Decimal>);
+/// The weight of the fair price and the lots past the limit of each extra
+/// maker of spot, the futures and the perpetual.
+type FairWeights = (
+    Vec<(Decimal, u64)>,
+    Vec<(Decimal, u64)>,
+    Vec<(Decimal, u64)>,
+);
 
 /// What version 25 records around the fundamental block.
 struct Fair {
@@ -5479,7 +5487,7 @@ fn without_fair(b: Block) -> Result<(Block, Option<Fair>), RunFileError> {
     let any = all
         .into_iter()
         .flatten()
-        .any(|w| !w.is_zero());
+        .any(|(w, past)| !w.is_zero() || *past > 0);
     let any = any || f.marks_inside.contains(&true) || f.futures_basis.is_some();
     let inner = is_market_version(f.version) || f.version == RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE;
     if !inner || !any {
@@ -5513,13 +5521,14 @@ fn with_weights(
     let Some((spot, future, perpetual)) = weights else {
         return Ok(market);
     };
-    let set = |makers: crate::rfull::MakerSet, weights: &[Decimal]| {
+    let set = |makers: crate::rfull::MakerSet, weights: &[(Decimal, u64)]| {
         let mut makers = makers.as_slice().to_vec();
         if makers.len() != weights.len() {
             return None;
         }
-        for (m, w) in makers.iter_mut().zip(weights) {
+        for (m, (w, past)) in makers.iter_mut().zip(weights) {
             m.fair_weight = *w;
+            m.past_limit = *past;
         }
         crate::rfull::MakerSet::try_of(&makers)
     };
@@ -8044,8 +8053,9 @@ mod tests {
     }
 
     /// ADR 0035: version 25 is the block of the same run with every weight of
-    /// the fair price at zero, then the weights; the reserve accounts of
-    /// version 23 go around it. One with no weight above zero, with more or
+    /// the fair price and the lots past the limits at zero, then both; the
+    /// reserve accounts of version 23 go around it. Lots alone need it too. One
+    /// with none above zero, with more or
     /// fewer than the makers, or out of its domain is refused, and so is a
     /// block inside that is no market's.
     #[test]
@@ -8057,6 +8067,7 @@ mod tests {
                 let mut makers = s.as_slice().to_vec();
                 for l in &mut makers {
                     l.fair_weight = Decimal::ZERO;
+                    l.past_limit = 0;
                 }
                 crate::rfull::MakerSet::of(&makers)
             };
@@ -8075,7 +8086,21 @@ mod tests {
         let inner: FundamentalConfigOptionSlippage =
             decode_block(&p.fundamental, "fundamental").unwrap();
         assert_eq!(inner.version, RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE);
-        assert_eq!(rfull_config_of(&p).unwrap(), plain);
+        // Its far makers rest more than their limits, which only the lots past
+        // them allow: alone it runs with higher limits.
+        assert!(rfull_config_of(&p).is_err());
+        let mut whole = plain.clone();
+        let r = &mut whole.market.as_mut().unwrap().linear_makers;
+        for set in [&mut r.spot, &mut r.future, &mut r.perpetual] {
+            let mut makers = set.as_slice().to_vec();
+            for l in &mut makers {
+                l.limit = l.limit.max(l.side_lots().unwrap());
+            }
+            *set = crate::rfull::MakerSet::of(&makers);
+        }
+        let w = rfull_manifest(&whole, fingerprint_input()).unwrap();
+        assert_eq!(w.fundamental.version, RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE);
+        assert_eq!(rfull_config_of(&w).unwrap(), whole);
         let m = rfull_manifest(&cfg, fingerprint_input()).unwrap();
         assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_FAIR);
         // The other way round, the cap around the weights, is refused.
@@ -8114,6 +8139,15 @@ mod tests {
         let r = rfull_manifest(&reserved, fingerprint_input()).unwrap();
         assert_eq!(r.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_RESERVES);
         assert_eq!(rfull_config_of(&r).unwrap(), reserved);
+        // Lots past a limit and nothing else.
+        let mut lots = whole.clone();
+        let m3 = lots.market.as_mut().unwrap();
+        let mut spot = m3.linear_makers.spot.as_slice().to_vec();
+        spot[2].past_limit = 7;
+        m3.linear_makers.spot = crate::rfull::MakerSet::of(&spot);
+        let l = rfull_manifest(&lots, fingerprint_input()).unwrap();
+        assert_eq!(l.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_FAIR);
+        assert_eq!(rfull_config_of(&l).unwrap(), lots);
         // A run with the weights and one cap for all has no version 24.
         let mut one = cfg.clone();
         one.liquidation.as_mut().unwrap().option_max_slippage = None;
@@ -8139,15 +8173,15 @@ mod tests {
             &|f| {
                 let (spot, future, perpetual) = &mut f.weights;
                 for w in [spot, future, perpetual].into_iter().flatten() {
-                    *w = Decimal::ZERO;
+                    *w = (Decimal::ZERO, 0);
                 }
                 f.marks_inside.fill(false);
                 f.futures_basis = None;
             },
             &|f| f.weights.0.truncate(2),
-            &|f| f.weights.2.push(Decimal::ONE),
-            &|f| f.weights.1[0] = Decimal::TWO,
-            &|f| f.weights.1[0] = Decimal::NEGATIVE_ONE,
+            &|f| f.weights.2.push((Decimal::ONE, 0)),
+            &|f| f.weights.1[0].0 = Decimal::TWO,
+            &|f| f.weights.1[0].0 = Decimal::NEGATIVE_ONE,
             &|f| f.version = RFULL_CONFIG_SCHEMA_MARKET_FAIR,
         ];
         for (n, alter) in refused.into_iter().enumerate() {
@@ -8171,7 +8205,7 @@ mod tests {
                 "{marks:?}: {got:?}"
             );
         }
-        let mut inside = plain.clone();
+        let mut inside = whole.clone();
         inside.desks.clone_from(&cfg.desks);
         let i = rfull_manifest(&inside, fingerprint_input()).unwrap();
         assert_eq!(i.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_FAIR);
@@ -8179,7 +8213,7 @@ mod tests {
         // So is the basis rule of the futures, within its bounds.
         let average = RFullConfig {
             futures_basis: cfg.futures_basis,
-            ..plain.clone()
+            ..whole
         };
         let a = rfull_manifest(&average, fingerprint_input()).unwrap();
         assert_eq!(a.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_FAIR);

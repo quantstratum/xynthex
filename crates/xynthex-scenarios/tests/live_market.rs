@@ -404,9 +404,8 @@ impl HubSink<Out> for Fills {
 }
 
 /// ADR 0035: in the hosted market every linear maker trades within ten
-/// minutes, those on the futures on each of the five, and so do the two
-/// arbitrageurs of the perpetual basis. Those of cash and carry wait for a
-/// future further from spot. Before it, most makers of a book had no fill in
+/// minutes, those on the futures on each of the five, and so does every
+/// arbitrageur. Before it, most makers of a book had no fill in
 /// twenty minutes.
 #[test]
 #[ignore = "release gate: make gate"]
@@ -424,9 +423,9 @@ fn every_maker_of_the_hosted_market_trades() {
     eprintln!("fills of the makers: {makers:?}");
     assert_eq!(makers.len(), 7 + 3 + 6 + 5 * 3);
     assert!(makers.iter().all(|(_, n)| *n >= 5), "{makers:?}");
-    let relations: Vec<u64> = (4_301..=4_304).map(of).collect();
+    let relations: Vec<u64> = (4_301..=4_307).map(of).collect();
     eprintln!("fills of the relation arbitrageurs: {relations:?}");
-    assert!(relations[0] > 0 && relations[3] > 0, "{relations:?}");
+    assert!(relations.iter().all(|n| *n > 0), "{relations:?}");
 }
 
 /// QA N37.

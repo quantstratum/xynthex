@@ -61,6 +61,11 @@
       "unit": "lots",
       "shift": 0
     },
+    "pastLimit": {
+      "label": "Lots past the limit",
+      "unit": "lots",
+      "shift": 0
+    },
     "requoteMove": {
       "label": "Requote move",
       "unit": "bps",

@@ -34,6 +34,9 @@ use xynthex_ws::venue_state::{AccountLine, VenueState};
 #[path = "support/mod.rs"]
 mod support;
 
+#[path = "support/before_depth.rs"]
+mod before_depth;
+
 fn with(seconds: u64, reserves: Reserves) -> RFullConfig {
     RFullConfig {
         reserves,
@@ -243,14 +246,16 @@ impl Ran {
 /// administrator who does `script`. Checks what every such run must keep:
 /// no money but what the adjustments brought, and a replay that verifies.
 fn changed(name: &str, seconds: u64, script: Script<'_>) -> (Ran, Arc<VenueState>) {
-    changed_with(name, seconds, Some(2), script)
+    changed_with(name, seconds, Some(2), false, script)
 }
 
-/// As [`changed`], with `strikes` a chain or those of the hosted market.
+/// As [`changed`], with `strikes` a chain or those of the hosted market, and
+/// with the first roster of ADR 0035 when `before` is set.
 fn changed_with(
     name: &str,
     seconds: u64,
     strikes: Option<u32>,
+    before: bool,
     script: Script<'_>,
 ) -> (Ran, Arc<VenueState>) {
     let runs = std::env::temp_dir().join(format!("xynthex-live-{name}-{}", std::process::id()));
@@ -260,7 +265,12 @@ fn changed_with(
     if let Some(n) = strikes {
         cfg.strikes.count = n;
     }
-    assert_eq!(restore_roster(&mut cfg, &runs), None);
+    if before {
+        let store = RosterStore::open(&cfg, &runs).expect("the live market");
+        let actors = serde_json::to_value(before_depth::actors()).expect("json");
+        store.keep(0, Some(actors)).expect("kept");
+    }
+    assert_eq!(restore_roster(&mut cfg, &runs).is_some(), before);
     let mut store = RosterStore::open(&cfg, &runs).expect("the live market");
     let mut rows = actors(&cfg);
     store.name(&mut rows, &cfg);
@@ -398,7 +408,7 @@ fn actors_stop_close_and_come_back() {
         "limit-1",
         "value-1",
         "arb-relation-1",
-        "arb-parity-1",
+        "arb-relation-2",
     ];
     let set = |a: &mut Value, ids: &[&str], on: bool| {
         for id in ids {
@@ -498,7 +508,7 @@ fn actors_take_new_parameters() {
         ("reversion-4", "cooldownNs", json!(9_000_000_000_u64)),
         ("limit-2", "meanGapNs", json!(700_000_000_u64)),
         ("value-2", "meanGapNs", json!(600_000_000_u64)),
-        ("arb-parity-2", "tau", json!("0.01")),
+        ("arb-relation-2", "tau", json!("0.01")),
         ("arb-relation-1", "tau", json!("0.01")),
     ];
     let ids: Vec<&str> = set.iter().map(|s| s.0).collect();
@@ -740,7 +750,7 @@ fn closing_stays_within_the_limit_of_orders() {
             }),
         ),
     ];
-    let (ran, venue) = changed_with("limit", 136, None, script);
+    let (ran, venue) = changed_with("limit", 136, None, false, script);
     let (room, began) = (room.into_inner(), began.into_inner());
     let tight = tight.into_inner();
     let closing: BTreeSet<u32> = all.iter().flat_map(|id| ran.agents(&venue, id)).collect();
@@ -854,7 +864,7 @@ fn closing_goes_on_in_a_book_that_empties() {
             Box::new(move |s| println!("after {after} s: {} XYZ", left(s))),
         ));
     }
-    let (ran, venue) = changed_with("empties", BEGAN + 90, None, script);
+    let (ran, venue) = changed_with("empties", BEGAN + 90, None, false, script);
     let closing: BTreeSet<u32> = short.iter().flat_map(|id| ran.agents(&venue, id)).collect();
     let orders = ran.sent.range(BEGAN..).map(|(_, (orders, _))| {
         let of = orders.iter().filter(|(a, _)| closing.contains(a));
@@ -934,7 +944,7 @@ fn takes(at_once: bool) {
     for after in [10, 20, 30, 60, 90, 120, 180, 245] {
         script.push((306 + after, Box::new(move |s| count(s, after))));
     }
-    let (ran, venue) = changed_with("takes", 555, None, script);
+    let (ran, venue) = changed_with("takes", 555, None, false, script);
     let closing: BTreeSet<u32> = ids.iter().flat_map(|id| ran.agents(&venue, id)).collect();
     let mut by: Vec<(u64, u64, u64)> = Vec::new();
     for (second, (orders, requotes)) in ran.sent.range(304..) {
@@ -1079,7 +1089,7 @@ fn arbitrageurs_change_with_messages_on_their_way() {
         ),
         (95, Box::new(|s| on(s, &new, false))),
     ];
-    let (ran, venue) = changed("latency", 130, script);
+    let (ran, venue) = changed_with("latency", 130, Some(2), true, script);
     for id in [parity, relation] {
         assert_eq!(ran.live(id)["state"], "running", "{id}");
     }
@@ -1151,7 +1161,7 @@ fn deeper(name: &str, strikes: Option<u32>) -> Ran {
             }),
         ),
     ];
-    let (ran, venue) = changed_with(name, 100, strikes, script);
+    let (ran, venue) = changed_with(name, 100, strikes, false, script);
     for (id, whole) in [("mm-perp-2", 500), ("new-desk", 1_000)] {
         assert_eq!(ran.live(id)["state"], "running", "{id}");
         let agents = ran.agents(&venue, id);
@@ -1212,7 +1222,12 @@ fn actors_are_added_from_the_reserves() {
     ];
     let new: Vec<String> = of.iter().map(|o| format!("new-{}", o.0)).collect();
     let copy = |a: &mut Value, id: &str, as_id: &str| {
-        let mut e = at(a, id).clone();
+        // The factory roster has none of parity.
+        let mut e = if id == "arb-parity-1" {
+            serde_json::to_value(before_depth::parity()).expect("json")
+        } else {
+            at(a, id).clone()
+        };
         e["id"] = json!(as_id);
         e["name"] = json!(as_id);
         a.as_array_mut().expect("a list").push(e);

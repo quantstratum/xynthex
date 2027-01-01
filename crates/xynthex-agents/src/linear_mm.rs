@@ -179,6 +179,8 @@ pub struct LinearMarketMaker {
     requote_move: Decimal,
     /// The weight of the fair price in the price it quotes around.
     fair_weight: Decimal,
+    /// The lots it takes past its limit.
+    past_limit: u64,
     /// The mark its quotes are built around: the mark of its last requote.
     anchor: Option<Decimal>,
     /// A fill of its instrument asks for a refill.
@@ -201,6 +203,7 @@ impl LinearMarketMaker {
             refused: 0,
             requote_move: Decimal::ZERO,
             fair_weight: Decimal::ZERO,
+            past_limit: 0,
             anchor: None,
             refill: false,
             filled: false,
@@ -231,6 +234,15 @@ impl LinearMarketMaker {
     #[must_use]
     pub const fn with_fair_weight(mut self, weight: Decimal) -> Self {
         self.fair_weight = weight;
+        self
+    }
+
+    /// The same maker with `lots` past its inventory limit, which it takes at
+    /// the skew of the limit ([`QuoteParams::past_limit`]); zero, the default,
+    /// stops at the limit.
+    #[must_use]
+    pub const fn with_past_limit(mut self, lots: u64) -> Self {
+        self.past_limit = lots;
         self
     }
 
@@ -361,6 +373,7 @@ impl LinearMarketMaker {
             half_spread: self.config.half_spread,
             skew: self.config.skew,
             limit: self.config.limit,
+            past_limit: self.past_limit,
         }
     }
 

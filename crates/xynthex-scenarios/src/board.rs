@@ -854,6 +854,7 @@ pub fn actors(cfg: &RFullConfig) -> Vec<Actor> {
                     (l.fair_weight * Decimal::ONE_HUNDRED).normalize(),
                     "%",
                 ),
+                param("Lots past the limit", l.past_limit, "lots"),
             ],
         });
     }

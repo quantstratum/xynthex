@@ -193,6 +193,7 @@ fn the_layered_profile_is_valid_and_no_two_makers_of_a_book_are_alike() {
             requote_move: Decimal::ZERO,
             refill: m.linear_refill,
             fair_weight: Decimal::ZERO,
+            past_limit: 0,
         };
         let mut makers = vec![base];
         makers.extend_from_slice(m.linear_makers.of(book));
@@ -279,6 +280,10 @@ fn the_makers_of_the_hosted_market_are_near_one_another() {
             }
         }
     }
+    // What a flow that does not stop finds in a future before its makers do:
+    // the far one alone held 500,000 lots before ADR 0035.
+    let most = m.linear_makers.future.as_slice().iter();
+    assert!(most.map(MakerLayout::most_lots).sum::<u64>() >= 500_000);
     // The execution environment keeps its own (ADR 0030).
     let live = RFullConfig::live_market(7, 60);
     assert_eq!(live.market, Some(MarketProfile::LAYERED));
@@ -312,6 +317,7 @@ fn a_roster_that_breaks_a_rule_is_refused() {
         requote_move: bp(1, 0),
         refill: SimDuration(20 * MS),
         fair_weight: Decimal::ZERO,
+        past_limit: 0,
     };
     let with = |makers: &[MakerLayout]| MarketProfile {
         linear_makers: LinearMakers {
@@ -322,6 +328,16 @@ fn a_roster_that_breaks_a_rule_is_refused() {
     };
     assert_eq!(ok.side_lots(), Some(85));
     with(&[ok]).validate().unwrap();
+    // A side fits with the lots past the limit too, up to the bound of both.
+    for (limit, past_limit) in [(15, 70), (1_000, 999_000)] {
+        let past = MakerLayout {
+            limit,
+            past_limit,
+            ..ok
+        };
+        assert_eq!(past.most_lots(), limit + past_limit);
+        with(&[past]).validate().unwrap();
+    }
     let bad = [
         ("no level", MakerLayout { levels: 0, ..ok }),
         ("too many levels", MakerLayout { levels: 129, ..ok }),
@@ -346,6 +362,13 @@ fn a_roster_that_breaks_a_rule_is_refused() {
             "a limit past the bound",
             MakerLayout {
                 limit: 1_000_001,
+                ..ok
+            },
+        ),
+        (
+            "lots past the limit beyond the bound",
+            MakerLayout {
+                past_limit: 999_001,
                 ..ok
             },
         ),

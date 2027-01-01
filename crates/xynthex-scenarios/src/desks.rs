@@ -133,6 +133,7 @@ impl DeskLinear {
             requote_move: self.requote_move,
             refill: self.refill,
             fair_weight: Decimal::ZERO,
+            past_limit: 0,
         })
     }
 }

@@ -30,6 +30,7 @@ const maker = (levels = 10): Config => ({
   requoteMove: '0',
   refillNs: 5_000_000,
   fairWeight: '0',
+  pastLimit: 0,
 });
 const entry = (id: string, actor = maker(), enabled = true): Entry => ({
   id,

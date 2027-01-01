@@ -732,6 +732,10 @@ pub struct MakerLayout {
     /// perpetual (ADR 0035). Zero quotes around the mark, which drifts with
     /// what the makers lean. Without effect on spot, whose mark is the index.
     pub fair_weight: Decimal,
+    /// Lots it takes past `limit`, at the skew of the limit and no more (ADR
+    /// 0035): what a flow that does not stop finds in its far levels. Its
+    /// account is endowed for both. Zero stops at the limit.
+    pub past_limit: u64,
 }
 
 impl MakerLayout {
@@ -747,7 +751,14 @@ impl MakerLayout {
         requote_move: Decimal::ZERO,
         refill: SimDuration(0),
         fair_weight: Decimal::ZERO,
+        past_limit: 0,
     };
+
+    /// The most lots it holds: its limit and those past it.
+    #[must_use]
+    pub const fn most_lots(&self) -> u64 {
+        self.limit.saturating_add(self.past_limit)
+    }
 
     /// The lots of one whole side of its ladder, `None` on overflow.
     #[must_use]
@@ -795,8 +806,11 @@ impl MakerLayout {
         if self.limit > MAX_MAKER_LIMIT {
             return no("the inventory limit is at most 1,000,000 lots");
         }
+        if self.most_lots() > MAX_MAKER_LIMIT {
+            return no("the inventory limit and the lots past it are at most 1,000,000");
+        }
         let side = self.side_lots();
-        if side.is_none_or(|lots| lots > self.limit) {
+        if side.is_none_or(|lots| lots > self.most_lots()) {
             let side = side.map_or_else(|| "too much".to_owned(), &amount);
             return no(&format!(
                 "one whole side is {side} and the inventory limit {}: lower the levels or the \
@@ -1105,6 +1119,7 @@ impl MarketProfile {
                     requote_move: Decimal::ZERO,
                     refill: ms(5),
                     fair_weight: Decimal::ZERO,
+                    past_limit: 0,
                 },
                 MakerLayout {
                     levels: 30,
@@ -1117,6 +1132,7 @@ impl MarketProfile {
                     requote_move: bp(15, 1),
                     refill: ms(25),
                     fair_weight: Decimal::ZERO,
+                    past_limit: 0,
                 },
                 MakerLayout {
                     levels: 100,
@@ -1129,6 +1145,7 @@ impl MarketProfile {
                     requote_move: bp(5, 0),
                     refill: ms(100),
                     fair_weight: Decimal::ZERO,
+                    past_limit: 0,
                 },
             ]),
             future: MakerSet::of(&[
@@ -1143,6 +1160,7 @@ impl MarketProfile {
                     requote_move: bp(1, 0),
                     refill: ms(10),
                     fair_weight: Decimal::ZERO,
+                    past_limit: 0,
                 },
                 MakerLayout {
                     levels: 30,
@@ -1155,6 +1173,7 @@ impl MarketProfile {
                     requote_move: bp(25, 1),
                     refill: ms(40),
                     fair_weight: Decimal::ZERO,
+                    past_limit: 0,
                 },
                 MakerLayout {
                     levels: 60,
@@ -1167,6 +1186,7 @@ impl MarketProfile {
                     requote_move: bp(6, 0),
                     refill: ms(150),
                     fair_weight: Decimal::ZERO,
+                    past_limit: 0,
                 },
             ]),
             perpetual: MakerSet::of(&[
@@ -1181,6 +1201,7 @@ impl MarketProfile {
                     requote_move: Decimal::ZERO,
                     refill: ms(5),
                     fair_weight: Decimal::ZERO,
+                    past_limit: 0,
                 },
                 MakerLayout {
                     levels: 20,
@@ -1193,6 +1214,7 @@ impl MarketProfile {
                     requote_move: Decimal::ZERO,
                     refill: ms(10),
                     fair_weight: Decimal::ZERO,
+                    past_limit: 0,
                 },
                 MakerLayout {
                     levels: 30,
@@ -1205,6 +1227,7 @@ impl MarketProfile {
                     requote_move: bp(15, 1),
                     refill: ms(20),
                     fair_weight: Decimal::ZERO,
+                    past_limit: 0,
                 },
                 MakerLayout {
                     levels: 50,
@@ -1217,6 +1240,7 @@ impl MarketProfile {
                     requote_move: bp(25, 1),
                     refill: ms(50),
                     fair_weight: Decimal::ZERO,
+                    past_limit: 0,
                 },
                 MakerLayout {
                     levels: 100,
@@ -1229,6 +1253,7 @@ impl MarketProfile {
                     requote_move: bp(4, 0),
                     refill: ms(100),
                     fair_weight: Decimal::ZERO,
+                    past_limit: 0,
                 },
                 MakerLayout {
                     levels: 100,
@@ -1241,6 +1266,7 @@ impl MarketProfile {
                     requote_move: bp(10, 0),
                     refill: ms(250),
                     fair_weight: Decimal::ZERO,
+                    past_limit: 0,
                 },
             ]),
         },
@@ -1255,34 +1281,37 @@ impl MarketProfile {
     /// they come back. On the futures and the perpetual they quote around the
     /// fair price, the index with its carry, and lean by their own position:
     /// flow that hits one book opens its basis, and who closes it is paid. The
-    /// columns are those of [`MarketProfile::LAYERED`].
+    /// far ones go on for some lots past their limit, at the prices of the
+    /// limit ([`MakerLayout::past_limit`]): who pushes a book pays for all of
+    /// them. The columns are those of [`MarketProfile::LAYERED`] with these
+    /// lots.
     ///
     /// Spot:
     ///
-    /// | levels | step | size | grows | half spread | skew | limit | requote | refill |
-    /// |-------:|-----:|-----:|------:|------------:|-----:|------:|--------:|-------:|
-    /// | 3 | 6 | 40 | 0 | 0.5 bp | 6 bp | 600 | every mark | 5 ms |
-    /// | 7 | 12 | 300 | 75 | 0.6 bp | 20 bp | 15,000 | 0.25 bp | 25 ms |
-    /// | 12 | 80 | 700 | 580 | 0.7 bp | 60 bp | 60,000 | 0.3 bp | 100 ms |
+    /// | levels | step | size | grows | half spread | skew | limit | past it | requote | refill |
+    /// |-------:|-----:|-----:|------:|------------:|-----:|------:|--------:|--------:|-------:|
+    /// | 3 | 6 | 40 | 0 | 0.5 bp | 6 bp | 600 | 0 | every mark | 5 ms |
+    /// | 7 | 12 | 300 | 75 | 0.6 bp | 20 bp | 15,000 | 0 | 0.25 bp | 25 ms |
+    /// | 12 | 80 | 700 | 950 | 0.7 bp | 60 bp | 60,000 | 100,000 | 0.3 bp | 100 ms |
     ///
     /// Each of the five futures:
     ///
-    /// | levels | step | size | grows | half spread | skew | limit | requote | refill |
-    /// |-------:|-----:|-----:|------:|------------:|-----:|------:|--------:|-------:|
-    /// | 3 | 6 | 10 | 0 | 0.7 bp | 8 bp | 200 | 0.3 bp | 10 ms |
-    /// | 8 | 15 | 120 | 45 | 0.75 bp | 24 bp | 6,000 | 0.35 bp | 40 ms |
-    /// | 8 | 80 | 300 | 270 | 0.9 bp | 45 bp | 15,000 | 0.4 bp | 150 ms |
+    /// | levels | step | size | grows | half spread | skew | limit | past it | requote | refill |
+    /// |-------:|-----:|-----:|------:|------------:|-----:|------:|--------:|--------:|-------:|
+    /// | 3 | 6 | 10 | 0 | 0.7 bp | 8 bp | 200 | 0 | 0.3 bp | 10 ms |
+    /// | 8 | 15 | 120 | 45 | 0.75 bp | 24 bp | 6,000 | 100,000 | 0.35 bp | 40 ms |
+    /// | 10 | 80 | 300 | 1000 | 0.9 bp | 45 bp | 15,000 | 900,000 | 0.4 bp | 150 ms |
     ///
     /// The perpetual:
     ///
-    /// | levels | step | size | grows | half spread | skew | limit | requote | refill |
-    /// |-------:|-----:|-----:|------:|------------:|-----:|------:|--------:|-------:|
-    /// | 3 | 6 | 1 | 0 | 0.5 bp | 6 bp | 60 | every mark | 5 ms |
-    /// | 8 | 6 | 4 | 0 | 0.6 bp | 12 bp | 1,500 | every mark | 10 ms |
-    /// | 10 | 10 | 6 | 1 | 0.7 bp | 30 bp | 6,000 | 0.3 bp | 20 ms |
-    /// | 9 | 23 | 16 | 2 | 0.8 bp | 50 bp | 10,000 | 0.35 bp | 50 ms |
-    /// | 10 | 50 | 32 | 8 | 0.9 bp | 100 bp | 25,000 | 0.4 bp | 100 ms |
-    /// | 12 | 160 | 66 | 24 | 1.1 bp | 200 bp | 100,000 | 0.5 bp | 250 ms |
+    /// | levels | step | size | grows | half spread | skew | limit | past it | requote | refill |
+    /// |-------:|-----:|-----:|------:|------------:|-----:|------:|--------:|--------:|-------:|
+    /// | 3 | 6 | 1 | 0 | 0.5 bp | 6 bp | 60 | 0 | every mark | 5 ms |
+    /// | 8 | 6 | 4 | 0 | 0.6 bp | 12 bp | 1,500 | 0 | every mark | 10 ms |
+    /// | 10 | 10 | 6 | 4 | 0.7 bp | 30 bp | 6,000 | 200,000 | 0.3 bp | 20 ms |
+    /// | 9 | 23 | 16 | 4 | 0.8 bp | 50 bp | 10,000 | 100,000 | 0.35 bp | 50 ms |
+    /// | 10 | 50 | 32 | 12 | 0.9 bp | 100 bp | 25,000 | 200,000 | 0.4 bp | 100 ms |
+    /// | 12 | 160 | 66 | 200 | 1.1 bp | 100 bp | 100,000 | 900,000 | 0.5 bp | 250 ms |
     pub const ACTIVE: Self = Self {
         linear_makers: LinearMakers {
             spot: MakerSet::of(&[
@@ -1297,6 +1326,7 @@ impl MarketProfile {
                     requote_move: Decimal::ZERO,
                     refill: ms(5),
                     fair_weight: Decimal::ZERO,
+                    past_limit: 0,
                 },
                 MakerLayout {
                     levels: 7,
@@ -1309,18 +1339,20 @@ impl MarketProfile {
                     requote_move: bp(25, 2),
                     refill: ms(25),
                     fair_weight: Decimal::ZERO,
+                    past_limit: 0,
                 },
                 MakerLayout {
                     levels: 12,
                     step: 80,
                     size: Lots(700),
-                    size_step: 580,
+                    size_step: 950,
                     half_spread: bp(7, 1),
                     skew: bp(60, 0),
                     limit: 60_000,
                     requote_move: bp(3, 1),
                     refill: ms(100),
                     fair_weight: Decimal::ZERO,
+                    past_limit: 100_000,
                 },
             ]),
             future: MakerSet::of(&[
@@ -1335,6 +1367,7 @@ impl MarketProfile {
                     requote_move: bp(3, 1),
                     refill: ms(10),
                     fair_weight: Decimal::ONE,
+                    past_limit: 0,
                 },
                 MakerLayout {
                     levels: 8,
@@ -1347,18 +1380,20 @@ impl MarketProfile {
                     requote_move: bp(35, 2),
                     refill: ms(40),
                     fair_weight: Decimal::ONE,
+                    past_limit: 100_000,
                 },
                 MakerLayout {
-                    levels: 8,
+                    levels: 10,
                     step: 80,
                     size: Lots(300),
-                    size_step: 270,
+                    size_step: 1_000,
                     half_spread: bp(9, 1),
                     skew: bp(45, 0),
                     limit: 15_000,
                     requote_move: bp(4, 1),
                     refill: ms(150),
                     fair_weight: Decimal::ONE,
+                    past_limit: 900_000,
                 },
             ]),
             perpetual: MakerSet::of(&[
@@ -1373,6 +1408,7 @@ impl MarketProfile {
                     requote_move: Decimal::ZERO,
                     refill: ms(5),
                     fair_weight: Decimal::ONE,
+                    past_limit: 0,
                 },
                 MakerLayout {
                     levels: 8,
@@ -1385,54 +1421,59 @@ impl MarketProfile {
                     requote_move: Decimal::ZERO,
                     refill: ms(10),
                     fair_weight: Decimal::ONE,
+                    past_limit: 0,
                 },
                 MakerLayout {
                     levels: 10,
                     step: 10,
                     size: Lots(6),
-                    size_step: 1,
+                    size_step: 4,
                     half_spread: bp(7, 1),
                     skew: bp(30, 0),
                     limit: 6_000,
                     requote_move: bp(3, 1),
                     refill: ms(20),
                     fair_weight: Decimal::ONE,
+                    past_limit: 200_000,
                 },
                 MakerLayout {
                     levels: 9,
                     step: 23,
                     size: Lots(16),
-                    size_step: 2,
+                    size_step: 4,
                     half_spread: bp(8, 1),
                     skew: bp(50, 0),
                     limit: 10_000,
                     requote_move: bp(35, 2),
                     refill: ms(50),
                     fair_weight: Decimal::ONE,
+                    past_limit: 100_000,
                 },
                 MakerLayout {
                     levels: 10,
                     step: 50,
                     size: Lots(32),
-                    size_step: 8,
+                    size_step: 12,
                     half_spread: bp(9, 1),
                     skew: bp(100, 0),
                     limit: 25_000,
                     requote_move: bp(4, 1),
                     refill: ms(100),
                     fair_weight: Decimal::ONE,
+                    past_limit: 200_000,
                 },
                 MakerLayout {
                     levels: 12,
                     step: 160,
                     size: Lots(66),
-                    size_step: 24,
+                    size_step: 200,
                     half_spread: bp(11, 1),
-                    skew: bp(200, 0),
+                    skew: bp(100, 0),
                     limit: 100_000,
                     requote_move: bp(5, 1),
                     refill: ms(250),
                     fair_weight: Decimal::ONE,
+                    past_limit: 900_000,
                 },
             ]),
         },
@@ -2476,7 +2517,7 @@ impl RFullConfig {
             // Every extra maker's endowment has a value ([`maker_endowment`]).
             if extra_makers(self)
                 .iter()
-                .any(|(_, book, m)| limit_notional(self, *book, m.limit).is_none())
+                .any(|(_, book, m)| limit_notional(self, *book, m.most_lots()).is_none())
             {
                 return Err("market.linear_makers");
             }
@@ -2907,6 +2948,7 @@ fn linear_maker(
     .with_size_step(layout.size_step)
     .with_requote_move(layout.requote_move)
     .with_fair_weight(layout.fair_weight)
+    .with_past_limit(layout.past_limit)
     .with_refill(refill.is_some());
     (m, refill)
 }
@@ -2932,7 +2974,7 @@ fn endowment_of(cfg: &RFullConfig, id: u32) -> (i128, i128) {
             .into_iter()
             .find(|(maker, _, _)| *maker == id)
             .map_or(AGENT_CASH, |(_, book, layout)| {
-                maker_endowment(cfg, book, layout.limit)
+                maker_endowment(cfg, book, layout.most_lots())
             }),
     };
     (cash, AGENT_BASE)

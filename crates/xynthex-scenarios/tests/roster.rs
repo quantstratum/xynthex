@@ -15,6 +15,9 @@ use xynthex_scenarios::roster::{
 use xynthex_types::{AccountId, BaseQ, CashQ, Decimal, FeedId, SimDuration};
 use xynthex_ws::RosterRefused;
 
+#[path = "support/before_depth.rs"]
+mod before_depth;
+
 fn live() -> RFullConfig {
     RFullConfig::hosted_market(7, 60)
 }
@@ -40,8 +43,7 @@ fn at<'a>(actors: &'a mut Value, id: &str) -> &'a mut Value {
 }
 
 /// ADR 0034: the options desk by its name and its settings, with the half
-/// spread no other maker of the options has. ADR 0035: what each parity
-/// arbitrageur asks for, all of them on the nearest future.
+/// spread no other maker of the options has.
 #[test]
 fn the_factory_roster_has_a_market_maker_on_the_options() {
     let mut actors = serde_json::to_value(factory()).unwrap();
@@ -59,12 +61,26 @@ fn the_factory_roster_has_a_market_maker_on_the_options() {
     );
     let base = live().market.unwrap().options_half_spread;
     assert!(base > "0.004".parse::<Decimal>().unwrap());
-    let parity: Vec<_> = (1..=3)
-        .map(|n| at(&mut actors, &format!("arb-parity-{n}"))["actor"].clone())
-        .collect();
-    let taus: Vec<_> = parity.iter().map(|a| a["tau"].clone()).collect();
-    assert_eq!(taus, ["0.003", "0.002", "0.002"]);
-    assert!(parity.iter().all(|a| a["rank"] == 0));
+}
+
+/// ADR 0035: the arbitrageurs are of the perpetual basis and of cash and
+/// carry. None is of parity, which finds something only while the mark of a
+/// future is outside its quotes.
+#[test]
+fn the_factory_arbitrageurs_trade_the_linear_books() {
+    let actors = serde_json::to_value(factory()).unwrap();
+    let all = actors.as_array().unwrap().iter().map(|a| &a["actor"]);
+    let of = |kind: &str| -> Vec<String> {
+        let own = all.clone().filter(|a| a["type"] == kind);
+        own.map(|a| a["relations"][0].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    assert!(of("parity").is_empty());
+    let (basis, carry) = ("perpBasis", "cashAndCarry");
+    assert_eq!(
+        of("relation"),
+        [basis, carry, carry, basis, carry, carry, basis]
+    );
 }
 
 #[test]
@@ -80,7 +96,8 @@ fn the_factory_roster_is_the_live_market() {
     assert_eq!(apply(&back, &live()).unwrap(), live());
 }
 
-/// ADR 0035: a roster stored before it has no weight of the fair price. It
+/// ADR 0035: a roster stored before it has no weight of the fair price and no
+/// lots past a limit. It
 /// runs its own actors, as they were; its maker of the options keeps the marks
 /// inside its quotes (QA N251), which is what version 25 records of it.
 #[test]
@@ -93,8 +110,9 @@ fn a_roster_stored_before_the_fair_price_keeps_its_actors() {
     let mut stored = serde_json::to_value(roster::of(&before)).unwrap();
     for a in stored.as_array_mut().unwrap() {
         if a["actor"]["type"] == "maker" {
-            let gone = a["actor"].as_object_mut().unwrap().remove("fairWeight");
-            assert_eq!(gone, Some(json!("0")));
+            let of = a["actor"].as_object_mut().unwrap();
+            assert_eq!(of.remove("fairWeight"), Some(json!("0")));
+            assert_eq!(of.remove("pastLimit"), Some(json!(0)));
         }
     }
     let actors: Vec<roster::Entry> = serde_json::from_value(stored).unwrap();
@@ -132,7 +150,7 @@ fn a_kept_roster_starts_the_next_run_and_the_factory_one_comes_back() {
     at(&mut actors, "mm-spot-2")["enabled"] = json!(false);
     at(&mut actors, "mm-fut-3")["name"] = json!("deep");
     at(&mut actors, "retail-1")["enabled"] = json!(false);
-    at(&mut actors, "arb-parity-1")["actor"]["tau"] = json!("0.02");
+    at(&mut actors, "arb-relation-1")["actor"]["tau"] = json!("0.02");
     let kept = store.keep(0, Some(actors)).unwrap();
     assert_eq!(
         (&kept["revision"], &kept["source"]),
@@ -148,7 +166,7 @@ fn a_kept_roster_starts_the_next_run_and_the_factory_one_comes_back() {
     let (m, t) = (next.market.unwrap(), next.takers.clone().unwrap());
     assert_eq!(m.linear_makers.spot.as_slice().len(), 2);
     assert_eq!((t.noise.len(), next.noise_traders), (51, 51));
-    assert_eq!(t.parity[0].tau, Decimal::new(2, 2));
+    assert_eq!(t.relation[0].tau, Decimal::new(2, 2));
     next.validate_serve().unwrap();
 
     let store = RosterStore::open(&next, &runs).unwrap();
@@ -187,7 +205,9 @@ fn a_kept_roster_starts_the_next_run_and_the_factory_one_comes_back() {
 fn a_roster_that_cannot_run_is_refused_by_name() {
     let runs = dir("refused");
     let store = RosterStore::open(&live(), &runs).unwrap();
-    let all = store.show()["actors"].clone();
+    let mut all = store.show()["actors"].clone();
+    let parity = serde_json::to_value(before_depth::parity()).unwrap();
+    all.as_array_mut().unwrap().push(parity);
     let refused = |change: &dyn Fn(&mut Value)| {
         let mut actors = all.clone();
         change(&mut actors);
@@ -203,6 +223,8 @@ fn a_roster_that_cannot_run_is_refused_by_name() {
         ("mm-spot-2", "levels", json!(500)),
         ("mm-perp-2", "fairWeight", json!("-0.1")),
         ("mm-perp-2", "fairWeight", json!("1.01")),
+        ("mm-fut-4", "pastLimit", json!(985_001)),
+        ("mm-perp-2", "pastLimit", json!(u64::MAX)),
         ("retail-1", "meanGapNs", json!(1)),
         ("retail-1", "option", json!(1_000)),
         ("limit-1", "bandBps", json!(501)),
@@ -493,6 +515,8 @@ fn an_arbitrageur_at_the_bounds_of_its_edge_and_scan_is_kept() {
     let runs = dir("bounds");
     let store = RosterStore::open(&live(), &runs).unwrap();
     let mut all = store.show()["actors"].clone();
+    let parity = serde_json::to_value(before_depth::parity()).unwrap();
+    all.as_array_mut().unwrap().push(parity);
     for id in ["arb-parity-1", "arb-relation-1"] {
         at(&mut all, id)["actor"]["scanNs"] = json!(1_000_000);
         at(&mut all, id)["actor"]["tau"] = json!("1000000");
@@ -626,7 +650,8 @@ fn the_orders_of_every_actor_are_counted() {
     assert_eq!(with("mm-spot-2", "levels", 30), 60);
     assert_eq!(with("mm-fut-2", "levels", 30), 300);
     assert_eq!(with("retail-1", "meanGapNs", 50_000_000), 100);
-    let mut parity = get("arb-parity-1");
+    let parity = serde_json::to_value(before_depth::parity()).unwrap();
+    let mut parity = parity["actor"].clone();
     parity["scanNs"] = json!(1_000_000);
     parity["maxPackages"] = json!(1_000);
     assert_eq!(of(parity), 25);
@@ -672,7 +697,7 @@ fn actors_that_send_too_many_orders_together_are_refused() {
     );
     assert_eq!(shown["limits"]["ordersPerSecond"], json!(MAX_ORDERS));
     // The factory roster has room for more than as much again.
-    assert_eq!(now, 2_718);
+    assert_eq!(now, 2_752);
     assert!(now * 24 / 10 <= MAX_ORDERS, "{now}");
     // 200 retail traders in the place of its own, with the same gap.
     let list = shown["actors"].as_array().unwrap();

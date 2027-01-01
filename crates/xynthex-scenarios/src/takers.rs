@@ -751,13 +751,14 @@ impl TakerProfile {
     ///
     /// - 6 retail traders more, whose orders are large and rare
     ///   (`LARGE_ORDERS`): each opens the basis of the one book it hits.
-    /// - 3 parity arbitrageurs, all on the options of the nearest future: on
-    ///   the later ones parity never leaves the quotes of the options by more
-    ///   than the fees.
-    /// - 4 relation arbitrageurs, two on the perpetual basis and two on cash
-    ///   and carry, a fast one and a slower one of each. None trades
-    ///   calendars, which lose: both legs pay a spread, and the one that is
-    ///   off comes back later than a run lasts.
+    /// - 7 relation arbitrageurs, three on the perpetual basis and four on cash
+    ///   and carry, which differ in the edge they ask for, their package, how
+    ///   often they look and their latency. None trades calendars, which lose:
+    ///   both legs pay a spread, and the one that is off comes back later than
+    ///   a run lasts.
+    /// - no parity arbitrageur: the options follow the mark of their future,
+    ///   so parity pays only while that mark is outside its own quotes, which
+    ///   is what the mark must not be.
     /// - the desks' fee tier at [`ACTIVE_ARB_TAKER_BPS`].
     #[must_use]
     pub fn active() -> Self {
@@ -770,55 +771,38 @@ impl TakerProfile {
             weights,
         };
         p.noise.extend(LARGE_ORDERS.map(large));
-        let fast = lat(fixed(100 * US), 150 * US, fixed(120 * US));
-        let near = lat(exp(500 * US, 500 * US), 700 * US, exp(400 * US, 400 * US));
-        let parity = |thousandths, deadline_ms: u64, latency, scan_ms: u64| ParitySpec {
-            rank: 0,
-            tau: Decimal::new(thousandths, 3),
-            package: Decimal::new(1, 1),
-            deadline: SimDuration(deadline_ms * MS),
-            latency,
-            scan: SimDuration(scan_ms * MS),
-            max_packages: 500,
-        };
-        p.parity = vec![
-            parity(3, 300, fast, 20),
-            parity(2, 1_000, near, 500),
-            parity(2, 300, fast, 200),
-        ];
+        p.parity = Vec::new();
         let quick = lat(exp(200 * US, 100 * US), 250 * US, fixed(200 * US));
         let middle = lat(fixed(5 * MS), 3 * MS, fixed(4 * MS));
         let slow = lat(exp(30 * MS, 30 * MS), 50 * MS, exp(20 * MS, 20 * MS));
-        let basis = |hundredths, deadline_ms: u64, slippage, latency, scan_ms: u64| RelationSpec {
-            relations: BTreeSet::from([Relation::PerpBasis]),
-            tau: Decimal::new(hundredths, 2),
-            package: Decimal::ONE,
-            deadline: SimDuration(deadline_ms * MS),
-            slippage,
-            latency,
-            scan: SimDuration(scan_ms * MS),
-            // Funding is every eight hours: one interval is what a run that
-            // ends before it may count on.
-            basis_intervals: 1,
-            max_packages: 1_000,
-        };
-        let carry =
-            |tenths, package, deadline_ms: u64, latency, scan_ms: u64, max_packages| RelationSpec {
-                relations: BTreeSet::from([Relation::CashAndCarry]),
-                tau: Decimal::new(tenths, 1),
-                package,
+        let desk = |relation, tau, package, deadline_ms: u64, slippage, latency, scan_ms: u64| {
+            RelationSpec {
+                relations: BTreeSet::from([relation]),
+                tau: Decimal::new(tau, 2),
+                package: Decimal::new(package, 2),
                 deadline: SimDuration(deadline_ms * MS),
-                slippage: 3,
+                slippage,
                 latency,
                 scan: SimDuration(scan_ms * MS),
-                basis_intervals: 3,
-                max_packages,
-            };
+                // Funding is every eight hours: one interval is what a run
+                // that ends before it may count on.
+                basis_intervals: if relation == Relation::PerpBasis {
+                    1
+                } else {
+                    3
+                },
+                max_packages: 1_000,
+            }
+        };
+        let (basis, carry) = (Relation::PerpBasis, Relation::CashAndCarry);
         p.relation = vec![
-            basis(8, 300, 2, quick, 100),
-            carry(3, Decimal::new(5, 1), 1_000, middle, 500, 1_000),
-            carry(8, Decimal::ONE, 2_000, slow, 1_000, 500),
-            basis(10, 1_000, 1, middle, 200),
+            desk(basis, 5, 100, 300, 2, quick, 100),
+            desk(carry, 10, 50, 1_000, 3, middle, 500),
+            desk(carry, 30, 100, 2_000, 3, slow, 1_000),
+            desk(basis, 6, 100, 1_000, 1, middle, 200),
+            desk(carry, 5, 25, 1_000, 3, quick, 200),
+            desk(carry, 13, 50, 1_000, 3, slow, 500),
+            desk(basis, 5, 100, 1_000, 2, middle, 500),
         ];
         if let Some(a) = &mut p.activity {
             a.spot_lots = ACTIVE_SPOT_LOTS;

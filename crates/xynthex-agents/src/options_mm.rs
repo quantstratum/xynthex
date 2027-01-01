@@ -380,6 +380,7 @@ impl OptionsMarketMaker {
             half_spread: self.config.half_spread,
             skew: self.config.skew,
             limit: self.config.limit,
+            past_limit: 0,
         });
     }
 
