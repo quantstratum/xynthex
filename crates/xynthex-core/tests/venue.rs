@@ -1837,6 +1837,13 @@ fn an_account_below_zero_for_the_wait_is_closed_at_the_mark() {
         }
         let adl = adl_of(&out).unwrap();
         assert_eq!((adl.y, adl.y_prime), (0, 0), "at the mark");
+        // Both sides are told so, and the counterparty is solvent (QA N269).
+        assert!(adl.lines.iter().all(|l| l.at_mark));
+        let fills = out.iter().filter_map(|o| match o {
+            VenueOutput::Core(CoreOutput::AdlClose(f)) => Some(f.at_mark),
+            _ => None,
+        });
+        assert_eq!(fills.collect::<Vec<_>>(), [true, true]);
         assert_eq!(outcome_of(&out, L), Some(Outcome::ClosedByAdl));
         assert_eq!((r.q(L, PERP), r.cash(L)), (0, 0));
         assert_eq!(r.fund(), 5_000 * USDC - x);

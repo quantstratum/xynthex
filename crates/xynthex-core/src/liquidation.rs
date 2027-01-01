@@ -382,7 +382,8 @@ pub struct AdlRecordLine {
     pub rank: u32,
     /// Lots closed.
     pub lots: Lots,
-    /// True if closed at the mark (a bankrupt counterparty).
+    /// True if closed at the mark: a bankrupt counterparty, or no shift under
+    /// `liq.bankrupt_wait`.
     pub at_mark: bool,
     /// The execution of the bankrupt side.
     pub exec_bankrupt: ExecId,

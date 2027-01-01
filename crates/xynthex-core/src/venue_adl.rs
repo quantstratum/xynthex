@@ -525,7 +525,13 @@ impl Venue {
             *core = super::count(*core, 1)?;
             Ok(e)
         };
+        // With no shift every close is at the mark, and says so. A run without
+        // `liq.bankrupt_wait` says it only of a bankrupt counterparty, as the
+        // ones recorded before (QA N269).
+        let waits = self.liquidation.is_some_and(|l| l.bankrupt_wait.is_some());
+        let unshifted = waits && y_prime == 0;
         for p in &planned {
+            let at_mark = p.at_mark || unshifted;
             let v = value(self, p.instrument, p.lots)?;
             let signed = |sign: i128, mode: Rounding| -> R<i128> {
                 if p.at_mark {
@@ -580,7 +586,7 @@ impl Venue {
                     lots: Lots(p.lots),
                     position: after,
                     cash,
-                    at_mark: p.at_mark,
+                    at_mark,
                 });
             }
             lines.push(AdlRecordLine {
@@ -588,7 +594,7 @@ impl Venue {
                 counterparty: p.counterparty,
                 rank: p.rank,
                 lots: Lots(p.lots),
-                at_mark: p.at_mark,
+                at_mark,
                 exec_bankrupt: e_own,
                 exec_counterparty: e_other,
             });
