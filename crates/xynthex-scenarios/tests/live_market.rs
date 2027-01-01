@@ -32,8 +32,9 @@ use xynthex_scenarios::rfull::{
 };
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::run_files::{
-    RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE, RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP, fingerprint_input,
-    replay_any, resim, rfull_config_of, write_rfull_run,
+    RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE, RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP,
+    RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE, fingerprint_input, replay_any, resim, rfull_config_of,
+    write_rfull_run,
 };
 use xynthex_scenarios::takers::TakerProfile;
 use xynthex_types::{AccountId, Decimal, SimDuration, SimTime};
@@ -146,11 +147,12 @@ fn an_underwater_account_of_the_live_market_is_liquidated_and_the_run_replays() 
         "the fund was drawn: {left} of {fund}"
     );
     ledger.check_zero_sum().unwrap();
-    // Recorded (version 19, the risk record with `liq.*` and the fund),
+    // Recorded (version 24, the risk record with `liq.*` and the fund, the
+    // slippage cap of options),
     // replayed and re-simulated to its hashes.
     let dir = support::RunDir::new("live-liquidation");
     let m = write_rfull_run(&dir, &cfg, &run, fingerprint_input()).unwrap();
-    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP);
+    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE);
     assert_eq!(rfull_config_of(&m).unwrap(), cfg);
     assert!(replay_any(&dir, &fingerprint_input(), false).is_ok());
     let r = resim(&m, &fingerprint_input()).unwrap();
@@ -167,6 +169,40 @@ fn an_underwater_account_of_the_live_market_is_liquidated_and_the_run_replays() 
     let m = write_rfull_run(&dir, &old_cfg, &old, fingerprint_input()).unwrap();
     assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_ARBITRAGE);
     assert_eq!(rfull_config_of(&m).unwrap(), old_cfg);
+}
+
+/// A run with liquidations as 1.2.119 ran it, one slippage cap of 5 % for
+/// every order, reaches the hashes the build of 1.2.119 recorded: neither the
+/// options' own cap nor the live value of 1 % changes a run that has neither
+/// (QA P70). A change of the core or of the agents that is meant to move a
+/// recorded run moves these too.
+#[test]
+#[ignore = "release gate: make gate"]
+fn a_run_of_1_2_119_with_liquidations_keeps_its_hashes() {
+    use xynthex_core::liquidation::LiquidationParams;
+    let mut cfg = crash();
+    cfg.liquidation = cfg.liquidation.map(|l| LiquidationParams {
+        max_slippage: Decimal::new(5, 2),
+        option_max_slippage: None,
+        ..l
+    });
+    let run = run_with_mode(&cfg, &mut Afap, true);
+    assert_eq!(run.cycles.liquidations.len(), 28);
+    let dir = support::RunDir::new("live-liquidation-1-2-119");
+    let m = write_rfull_run(&dir, &cfg, &run, fingerprint_input()).unwrap();
+    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP);
+    assert_eq!(rfull_config_of(&m).unwrap(), cfg);
+    assert!(replay_any(&dir, &fingerprint_input(), false).is_ok());
+    let hex = |h: &[u8]| h.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let results = m.results.unwrap();
+    assert_eq!(
+        hex(&results.input_hash),
+        "2367a3eb1d0a577dc2f8c1c019409b2c1847a47cfc029a5528e6cfaadc7dbb09"
+    );
+    assert_eq!(
+        hex(&results.output_hash),
+        "801df9299766b6a839aeab47ef60e2d13beaff3c7262b14b623e79dccfdf3ce3"
+    );
 }
 
 /// Every published index: its instant and value.

@@ -1342,8 +1342,10 @@ and perp marks read the book's impact mid through an EMA and a clamp,
 option marks are model marks, and the spot mark is `I_t`, which reads
 the spot book only under `index.source = spot_book` (DES-ECON 4, 5).
 So no plan or spot order trades beyond `liq.max_slippage` from the
-mark (`I_t` for spot), a declared value in `[0, 1)`, default 0.05. On an
-option the allowance is at least 0.1 % of `I_t` and two ticks, and a
+mark (`I_t` for spot), a declared value in `[0, 1)`, default 0.05; the
+live market declares 0.01 (ADR 0014 section 4.2). On an option the share
+is `liq.option_max_slippage` when the run declares it (the live market:
+0.05), and the allowance is at least 0.1 % of `I_t` and two ticks, and a
 sell never goes below one tick (ADR 0014 section 3).
 Levels beyond it are not offered to the plan, and their size stays
 open.
@@ -1878,7 +1880,8 @@ in the Dependencies group (ADR 0008).
 | `pm.short_option_floor_mm` | rate of `F` in `mm` | 0.5 % |
 | `pm.linear_spread_floor_im` | rate of the linear spread floor `G` in `im` | 1 % |
 | `pm.linear_spread_floor_mm` | rate of `G` in `mm` | 0.5 % |
-| `liq.max_slippage` | the furthest a liquidation order trades from the mark (`I_t` for spot), in `[0, 1)` | 0.05 |
+| `liq.max_slippage` | the furthest a liquidation order trades from the mark (`I_t` for spot), in `[0, 1)`; the live market declares 0.01 (ADR 0014 section 4.2) | 0.05 |
+| `liq.option_max_slippage` | the same for an order on an option, a share of its mark, in `[0, 1)`; the live market declares 0.05. Recorded around the fundamental block, R-FULL version 24, only when declared | unset: `liq.max_slippage` |
 | `liq.max_levels` | the most opposite-side book levels per instrument offered to the plan | required: a manifest without it is refused with a typed error |
 | `liq.target` | where the plan stops: `Maintenance`, the `Default` exit condition `cash >= 0` and `collateral >= mm` (DES-ECON 11.1), or `Flat` | `Maintenance` |
 | `liq.order` | the order of the plan's positions (ADR 0014 section 4.1, D12, xynthex#2): `largest-mm`, maintenance requirement largest first, ties by instrument id, as margin-rs orders it; or `cash-first`, the cash a close at the mark brings largest first. `cash-first` is refused at validation until a margin-rs release offers the ordering, so no config schema version records the field yet and every manifest of versions 2 to 10 reads as `largest-mm` | `largest-mm` |
@@ -2124,7 +2127,17 @@ one before, byte for byte. A run whose taker population has value agents
 list of agents, refused when empty or beside an unbounded impact
 (`takers.value`). The live presets' liquidation and insurance
 fund (ADR 0014 section 4.2) move no version: they are the risk record of
-the initial config block, present from version 2.
+the initial config block, present from version 2. The exception is a
+slippage cap of its own on options (`liq.option_max_slippage`, which the
+live presets declare): that record has no version of its own, so the cap
+goes around the fundamental block, at version 24
+(`RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE`), as the version and the bytes of
+the block the run has without it, then the cap (`Decimal`). A reader that
+does not know it refuses the run. The reader refuses a cap outside
+`[0, 1)`, one beside no liquidation, and a block inside of version 23 or
+24 (`liq.option_max_slippage`). With reserve accounts (version 23), that
+version goes around this one. A run without the cap keeps its block byte
+for byte.
 
 Version 2 (XM3-20c) appends the risk record (as R-M2's version 5) to the
 initial config and the leveraged account of the liquidation variants

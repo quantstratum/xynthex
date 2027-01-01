@@ -8,11 +8,25 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- A run of the live market writes version 24 of the manifest's fundamental block (inside version 23 when it has reserve
+  accounts): the block it had, then the slippage cap of options. A build before this one refuses such a run. A run
+  recorded before replays with the caps it was recorded with.
+
 ### Fixed
 
 - After End, the order book stays at its end as the book gets shorter and longer, where it went back towards the best
   price and the level with the focus left the view. The focus goes back to its level once it is there again.
 - The keyboard focus stays on "Best ask", "Best bid" and the Size and Total heads of the order book as its levels change.
+
+### Security
+
+- A liquidation in the live market no longer sells a future, the perpetual or XYZ more than 1 % from its mark, where it
+  accepted 5 %. An account could empty a future's book for a few seconds and, with a second account, buy the liquidations
+  of others almost 5 % below the mark. Options keep 5 %, through a cap of their own (`liq.option_max_slippage`): after a
+  fall their offers rest further than 1 % from the mark. With more than about 12 M USDC of others' positions at the edge
+  of their margin at once the attack can still pay, about a tenth as much (ADR 0014, section 4.2; QA P70).
 
 ## [1.2.120] - 2027-01-01
 

@@ -514,7 +514,7 @@ identity.
 **As implemented (live market, feat/liquidation-impact).** The `serve`
 presets `seconds` and `short` run with liquidation and the insurance
 fund on (ADR 0014 section 4.2: `liq.target` `MaintenanceBuffer`,
-`liq.max_slippage` 0.05, `liq.max_levels` 10, `largest-mm`, a fund of
+`liq.max_slippage` 0.01, `liq.option_max_slippage` 0.05, `liq.max_levels` 10, `largest-mm`, a fund of
 1,000,000 USDC, `adl.max_shift` 0.10) and with a transient
 `linear-impact` index (ADR 0017 section 2.1: `lambda` 0.000003 per XYZ
 on spot, the perpetual and the futures, a cap of 0.02 a step, a one
