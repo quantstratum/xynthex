@@ -2435,6 +2435,7 @@ mod tests {
         Rm2Config {
             liquidation: Some(xynthex_core::liquidation::LiquidationParams {
                 max_slippage: Decimal::new(5, 2),
+                option_max_slippage: None,
                 max_levels: 10,
                 target: xynthex_core::liquidation::Target::Maintenance,
                 order: xynthex_core::liquidation::Order::LargestMm,
@@ -2474,6 +2475,7 @@ mod tests {
         let with = |order| Rm2Config {
             liquidation: Some(LiquidationParams {
                 max_slippage: Decimal::new(5, 2),
+                option_max_slippage: None,
                 max_levels: 10,
                 target: Target::Maintenance,
                 order,
@@ -2493,6 +2495,7 @@ mod tests {
             None,
             Some(xynthex_core::liquidation::LiquidationParams {
                 max_slippage: Decimal::new(5, 2),
+                option_max_slippage: None,
                 max_levels: 10,
                 target: xynthex_core::liquidation::Target::Maintenance,
                 order: xynthex_core::liquidation::Order::LargestMm,

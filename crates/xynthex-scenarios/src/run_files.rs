@@ -925,6 +925,8 @@ fn risk_of(r: RiskRecord) -> Result<Risk, RunFileError> {
         .map(|l| {
             Ok(LiquidationParams {
                 max_slippage: l.max_slippage,
+                // Recorded around the fundamental block, not here.
+                option_max_slippage: None,
                 max_levels: l.max_levels,
                 target: match l.target {
                     0 => Target::Maintenance,
@@ -2208,6 +2210,20 @@ record!(FundamentalConfigReserves {
     reserves: (u32, u32, u32, u32),
 });
 
+/// The fundamental block of a run whose liquidation has a slippage cap of its
+/// own on options, version [`RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE`]: the block
+/// it has without it, then the cap.
+struct FundamentalConfigOptionSlippage {
+    version: u16,
+    block: Vec<u8>,
+    option_max_slippage: Decimal,
+}
+record!(FundamentalConfigOptionSlippage {
+    version: u16,
+    block: Vec<u8>,
+    option_max_slippage: Decimal,
+});
+
 /// The continuous market settings of a run (XM9-M4),
 /// [`crate::rfull::Continuous`] field by field.
 struct ContinuousRecord {
@@ -2490,6 +2506,16 @@ fn config_blocks_at(cfg: &Rm2Config, version: u16) -> Result<[Block; 3], XencErr
         && cfg.relation_arb.is_none();
     // Versions 2 to 5 have no volatility or relation record either.
     let x_m3_13 = cfg.vol_source == VolSource::Fundamental && cfg.relation_arb.is_none();
+    // No R-M2 version records a slippage cap of its own on options: a run
+    // that declares one is refused, not written without it.
+    if cfg
+        .liquidation
+        .is_some_and(|l| l.option_max_slippage.is_some())
+    {
+        return Err(XencError::Invalid {
+            what: "liq.option_max_slippage",
+        });
+    }
     // Versions 2 to 6 have no external accounts.
     if version < 7 && !cfg.external.is_empty() {
         return Err(XencError::Invalid {
@@ -4456,6 +4482,17 @@ pub const RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE: u16 = 22;
 /// byte, so every run recorded before replays and re-simulates as it ran.
 pub const RFULL_CONFIG_SCHEMA_MARKET_RESERVES: u16 = 23;
 
+/// The R-FULL fundamental block version of a run whose liquidation has a
+/// slippage cap of its own on options (ADR 0014 section 4.2,
+/// [`LiquidationParams::option_max_slippage`]): the version and the bytes of
+/// the block the same run without it has, then the cap. With reserve accounts,
+/// version [`RFULL_CONFIG_SCHEMA_MARKET_RESERVES`] goes around this one. The
+/// cap is here and not in the risk record, whose layout has no version of its
+/// own, so a reader that does not know it refuses the run. A run without it
+/// keeps its block byte for byte, so every run recorded before replays and
+/// re-simulates as it ran.
+pub const RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE: u16 = 24;
+
 /// True for a fundamental block version only the fundamental block
 /// carries (a market profile or a continuous run), the other blocks
 /// keeping their base version.
@@ -5288,7 +5325,53 @@ fn rfull_base_version(cfg: &RFullConfig) -> u16 {
 }
 
 fn rfull_blocks(cfg: &RFullConfig) -> Result<[Block; 3], XencError> {
-    with_reserves(cfg, rfull_blocks_at(cfg, rfull_fundamental_version(cfg))?)
+    wrapped(cfg, rfull_blocks_at(cfg, rfull_fundamental_version(cfg))?)
+}
+
+/// `blocks` of `cfg` with what is recorded around the fundamental one: the
+/// slippage cap of options, then the reserve accounts.
+fn wrapped(cfg: &RFullConfig, blocks: [Block; 3]) -> Result<[Block; 3], XencError> {
+    with_reserves(cfg, with_option_slippage(cfg, blocks)?)
+}
+
+/// `blocks` of `cfg` with the slippage cap of its liquidation on options
+/// recorded around the fundamental one, if it has one.
+fn with_option_slippage(cfg: &RFullConfig, blocks: [Block; 3]) -> Result<[Block; 3], XencError> {
+    let Some(cap) = cfg.liquidation.and_then(|l| l.option_max_slippage) else {
+        return Ok(blocks);
+    };
+    let [initial, agents, inner] = blocks;
+    let fundamental = block(
+        SCHEMA_RFULL_FUNDAMENTAL,
+        RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE,
+        &FundamentalConfigOptionSlippage {
+            version: inner.version,
+            block: inner.bytes,
+            option_max_slippage: cap,
+        },
+    )?;
+    Ok([initial, agents, fundamental])
+}
+
+/// The fundamental block of a run without the slippage cap of its liquidation
+/// on options, and it.
+fn without_option_slippage(b: Block) -> Result<(Block, Option<Decimal>), RunFileError> {
+    if b.schema != SCHEMA_RFULL_FUNDAMENTAL || b.version != RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE {
+        return Ok((b, None));
+    }
+    let f: FundamentalConfigOptionSlippage = decode_block(&b, "fundamental")?;
+    // The block inside is one that is never around another.
+    if f.version >= RFULL_CONFIG_SCHEMA_MARKET_RESERVES {
+        return Err(RunFileError::InvalidConfig {
+            field: "liq.option_max_slippage",
+        });
+    }
+    let inner = Block {
+        schema: b.schema,
+        version: f.version,
+        bytes: f.block,
+    };
+    Ok((inner, Some(f.option_max_slippage)))
 }
 
 /// `blocks` of `cfg` with its reserve accounts recorded around the
@@ -5324,7 +5407,8 @@ fn without_reserves(b: &Block) -> Result<(Block, Reserves), RunFileError> {
         arbitrageurs,
         desks,
     };
-    if reserves == Reserves::NONE || !is_market_version(f.version) {
+    let inner = is_market_version(f.version) || f.version == RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE;
+    if reserves == Reserves::NONE || !inner {
         return Err(RunFileError::InvalidConfig { field: "reserves" });
     }
     let inner = Block {
@@ -6045,6 +6129,10 @@ fn carried_of(manifest: &Manifest) -> Result<CarryRows, RunFileError> {
 fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileError> {
     let version = manifest.initial_config.version;
     let (recorded, reserves) = without_reserves(&manifest.fundamental)?;
+    let (recorded, option_max_slippage) = without_option_slippage(recorded)?;
+    if reserves != Reserves::NONE && !is_market_version(recorded.version) {
+        return Err(RunFileError::InvalidConfig { field: "reserves" });
+    }
     // A feedback run's fundamental block is version 7 and names the base
     // version of the other blocks (ADR 0017 section 2).
     let (f, feedback, market, continuous, takers, impact) =
@@ -6134,7 +6222,15 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
             external,
         )
     };
-    let (margin_rule, liquidation, fund) = risk.unwrap_or_default();
+    let (margin_rule, mut liquidation, fund) = risk.unwrap_or_default();
+    if option_max_slippage.is_some() {
+        liquidation
+            .as_mut()
+            .ok_or(RunFileError::InvalidConfig {
+                field: "liq.option_max_slippage",
+            })?
+            .option_max_slippage = option_max_slippage;
+    }
     let cfg = RFullConfig {
         // Set from the trigger block by the caller.
         trigger_cap: xynthex_core::triggers::DEFAULT_CASCADE_CAP,
@@ -6259,7 +6355,7 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
         (None, None, Feedback::LinearImpact(_)) => RFULL_CONFIG_SCHEMA_FEEDBACK,
     };
     let [i, a, f] = rfull_blocks_at(&cfg, at)
-        .and_then(|b| with_reserves(&cfg, b))
+        .and_then(|b| wrapped(&cfg, b))
         .map_err(RunFileError::Body)?;
     if i != manifest.initial_config || a != manifest.agents || f != manifest.fundamental {
         return Err(RunFileError::ConfigMismatch);
@@ -7091,6 +7187,16 @@ mod tests {
         }
     }
 
+    /// `cfg` with one slippage cap for every liquidation order, as the runs
+    /// recorded before version 24 have: the versions below it are written by
+    /// those alone.
+    fn one_cap(mut cfg: RFullConfig) -> RFullConfig {
+        if let Some(l) = &mut cfg.liquidation {
+            l.option_max_slippage = None;
+        }
+        cfg
+    }
+
     /// XM8-26: a market profile is the fundamental block at version 12 over
     /// the base of the other blocks, alone, with external feeds and with
     /// feedback; each reads back to the same config, a run without one
@@ -7603,7 +7709,7 @@ mod tests {
                 gap: SimDuration(2_000_000_000),
             },
         };
-        let plain = RFullConfig::live_market(7, 1);
+        let plain = one_cap(RFullConfig::live_market(7, 1));
         let mut no_value = plain.clone();
         no_value.takers.as_mut().unwrap().value.clear();
         for base in [plain, no_value] {
@@ -7678,7 +7784,7 @@ mod tests {
         let mut before = now;
         let options = before.options.as_mut().unwrap();
         (options.own_move, options.half_spread) = (None, Decimal::new(5, 3));
-        let base = RFullConfig::live_market(7, 1);
+        let base = one_cap(RFullConfig::live_market(7, 1));
         let version = |desks: &[DeskLayout]| {
             let cfg = base.clone().with_desks(desks.to_vec());
             let m = rfull_manifest(&cfg, fingerprint_input()).unwrap();
@@ -7743,7 +7849,7 @@ mod tests {
             .with_funding_on_grid()
             .with_roll()
             .with_takers(TakerProfile::live());
-        let liq = plain.clone().with_live_liquidation();
+        let liq = one_cap(plain.clone().with_live_liquidation());
         let cfg = RFullConfig {
             impact_level_cap: None,
             ..liq.clone().with_live_impact()
@@ -7823,13 +7929,15 @@ mod tests {
     fn the_live_market_is_recorded_at_version_19() {
         use crate::rfull::{LIVE_IMPACT_LEVEL_CAP, LIVE_LIQUIDATION, MarketProfile};
         use crate::takers::TakerProfile;
-        let cfg = RFullConfig::seconds(7, 1)
-            .with_market(MarketProfile::LAYERED)
-            .with_funding_on_grid()
-            .with_roll()
-            .with_takers(TakerProfile::live())
-            .with_live_liquidation()
-            .with_live_impact();
+        let cfg = one_cap(
+            RFullConfig::seconds(7, 1)
+                .with_market(MarketProfile::LAYERED)
+                .with_funding_on_grid()
+                .with_roll()
+                .with_takers(TakerProfile::live())
+                .with_live_liquidation()
+                .with_live_impact(),
+        );
         assert_eq!(cfg.impact_level_cap, Some(LIVE_IMPACT_LEVEL_CAP));
         let unbounded = RFullConfig {
             impact_level_cap: None,
@@ -7848,6 +7956,21 @@ mod tests {
         let old = RFullConfig {
             liquidation: Some(LiquidationParams {
                 target: Target::Maintenance,
+                option_max_slippage: None,
+                ..LIVE_LIQUIDATION
+            }),
+            ..cfg.clone()
+        };
+        let o = rfull_manifest(&old, fingerprint_input()).unwrap();
+        assert_eq!(o.initial_config.version, m.initial_config.version);
+        assert_ne!(o.initial_config, m.initial_config);
+        assert_eq!(rfull_config_of(&o).unwrap(), old);
+        // So does the slippage cap: a run recorded before QA P70 reads back
+        // with its 5 %, whatever the live value is now.
+        let old = RFullConfig {
+            liquidation: Some(LiquidationParams {
+                max_slippage: Decimal::new(5, 2),
+                option_max_slippage: None,
                 ..LIVE_LIQUIDATION
             }),
             ..cfg.clone()
@@ -7870,6 +7993,106 @@ mod tests {
         assert_eq!(bad.validate(), Err("feedback.level_cap"));
     }
 
+    /// QA P70: the slippage cap of options is recorded at version 24, around
+    /// the block of the same run without it, and inside the reserve accounts'
+    /// version 23. A run without it keeps its blocks, so one recorded before
+    /// reads back with one cap for all. A cap out of its domain, one without
+    /// a liquidation, and a wrapper inside another are refused.
+    #[test]
+    fn the_slippage_cap_of_options_is_recorded_at_version_24() {
+        use crate::rfull::LIVE_LIQUIDATION;
+        let capped = |cap: Option<Decimal>, cfg: &RFullConfig| RFullConfig {
+            liquidation: Some(LiquidationParams {
+                option_max_slippage: cap,
+                ..LIVE_LIQUIDATION
+            }),
+            ..cfg.clone()
+        };
+        let presets = [
+            RFullConfig::hosted_market(7, 1),
+            RFullConfig::continuous(7, Some(1)).with_live_liquidation(),
+            RFullConfig::b4(7).with_live_liquidation(),
+        ];
+        for cfg in &presets {
+            assert_eq!(cfg.liquidation, Some(LIVE_LIQUIDATION));
+            let plain = capped(None, cfg);
+            let p = rfull_manifest(&plain, fingerprint_input()).unwrap();
+            assert!(p.fundamental.version < RFULL_CONFIG_SCHEMA_MARKET_RESERVES);
+            assert_eq!(rfull_config_of(&p).unwrap(), plain);
+            let m = rfull_manifest(cfg, fingerprint_input()).unwrap();
+            assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE);
+            assert_eq!(rfull_config_of(&m).unwrap(), *cfg);
+            assert_eq!(
+                (&m.initial_config, &m.agents),
+                (&p.initial_config, &p.agents)
+            );
+            assert_ne!(m.run.run_id, p.run.run_id);
+            let f: FundamentalConfigOptionSlippage =
+                decode_block(&m.fundamental, "fundamental").unwrap();
+            assert_eq!(
+                (f.version, &f.block),
+                (p.fundamental.version, &p.fundamental.bytes)
+            );
+        }
+        let cfg = &presets[0];
+        let reserved = RFullConfig {
+            reserves: Reserves::LIVE,
+            ..cfg.clone()
+        };
+        let r = rfull_manifest(&reserved, fingerprint_input()).unwrap();
+        assert_eq!(r.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_RESERVES);
+        assert_eq!(rfull_config_of(&r).unwrap(), reserved);
+
+        let m = rfull_manifest(cfg, fingerprint_input()).unwrap();
+        let rewrite = |from: &Manifest, alter: &dyn Fn(&mut FundamentalConfigOptionSlippage)| {
+            let mut f: FundamentalConfigOptionSlippage =
+                decode_block(&m.fundamental, "fundamental").unwrap();
+            alter(&mut f);
+            let mut m2 = from.clone();
+            m2.fundamental = block(
+                SCHEMA_RFULL_FUNDAMENTAL,
+                RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE,
+                &f,
+            )
+            .unwrap();
+            rfull_config_of(&m2)
+        };
+        let refused = |r: Result<RFullConfig, RunFileError>| {
+            matches!(
+                r,
+                Err(RunFileError::InvalidConfig {
+                    field: "liq.option_max_slippage"
+                })
+            )
+        };
+        assert_eq!(rewrite(&m, &|_| {}).unwrap(), *cfg);
+        for cap in [Decimal::ONE, Decimal::new(-1, 2)] {
+            assert!(
+                refused(rewrite(&m, &|f| f.option_max_slippage = cap)),
+                "{cap}"
+            );
+        }
+        for version in [
+            RFULL_CONFIG_SCHEMA_MARKET_RESERVES,
+            RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE,
+        ] {
+            assert!(refused(rewrite(&m, &|f| f.version = version)), "{version}");
+        }
+        let idle = RFullConfig {
+            liquidation: None,
+            ..cfg.clone()
+        };
+        let idle = rfull_manifest(&idle, fingerprint_input()).unwrap();
+        assert!(refused(rewrite(&idle, &|_| {})));
+
+        // No R-M2 version records it.
+        let mut rm2 = Rm2Config::short(7);
+        rm2.liquidation = Some(LIVE_LIQUIDATION);
+        assert!(manifest(&rm2, fingerprint_input()).is_err());
+        rm2.liquidation = capped(None, cfg).liquidation;
+        assert!(manifest(&rm2, fingerprint_input()).is_ok());
+    }
+
     /// ADR 0029: the live preset with its value agents writes version 20:
     /// the version 19 block of the same run without them, then the agents.
     /// It reads back to its configuration; agents without the impact's
@@ -7879,13 +8102,15 @@ mod tests {
     fn the_value_agents_are_recorded_at_version_20() {
         use crate::rfull::MarketProfile;
         use crate::takers::TakerProfile;
-        let without = RFullConfig::seconds(7, 1)
-            .with_market(MarketProfile::LAYERED)
-            .with_funding_on_grid()
-            .with_roll()
-            .with_takers(TakerProfile::live())
-            .with_live_liquidation()
-            .with_live_impact();
+        let without = one_cap(
+            RFullConfig::seconds(7, 1)
+                .with_market(MarketProfile::LAYERED)
+                .with_funding_on_grid()
+                .with_roll()
+                .with_takers(TakerProfile::live())
+                .with_live_liquidation()
+                .with_live_impact(),
+        );
         let cfg = without.clone().with_value_agents();
         let m = rfull_manifest(&cfg, fingerprint_input()).unwrap();
         let m19 = rfull_manifest(&without, fingerprint_input()).unwrap();

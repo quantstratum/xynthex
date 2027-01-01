@@ -1224,6 +1224,7 @@ fn an_external_account_is_liquidated() {
     let mut cfg = tiny();
     cfg.liquidation = Some(LiquidationParams {
         max_slippage: Decimal::new(5, 2),
+        option_max_slippage: None,
         max_levels: 10,
         target: Target::Maintenance,
         order: xynthex_core::liquidation::Order::LargestMm,

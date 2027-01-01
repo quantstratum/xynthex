@@ -99,6 +99,23 @@ function book(deep = DEEP) {
       between();
       act(fill);
     },
+    /** Levels in one message. */
+    deltas: (levels: readonly { side: string; price: number; qty: number }[]) => {
+      seq += 1;
+      act(() => {
+        ms.emit({
+          type: 'bookDelta',
+          ...released(2 + seq),
+          instrument: 42,
+          instSeq: String(seq),
+          levels: levels.map((l) => ({
+            side: l.side,
+            price: String(l.price),
+            qty: String(l.qty),
+          })),
+        });
+      });
+    },
     delta: (side: string, price: number, qty: number) => {
       seq += 1;
       act(() => {
@@ -355,6 +372,95 @@ describe('the level with the keyboard focus', () => {
       expect(inView('asks')).toContain(focused()?.split(' ')[1]);
     }
     expect(focused()).toBe('ask 3220');
+  });
+
+  it('stays at the end of a book that gets shorter and longer as its row goes', () => {
+    const px = (text: string) => (text === '' ? 0 : (JSON.parse(text.slice(0, -2)) as number));
+    const b = book(60);
+    show(b);
+    focus(/^bid 1,499\.50:/);
+    const pane = scroller('bids');
+    const room = pane.firstElementChild as HTMLElement;
+    let top = 0;
+    /** The browser's stop: at the height the side has at that moment. */
+    const stop = (to: number) => {
+      const { height, paddingTop, paddingBottom } = room.style;
+      const rows = 20 * room.querySelectorAll('tbody tr').length;
+      const all = height === '' ? px(paddingTop) + rows + px(paddingBottom) : px(height);
+      top = Math.max(0, Math.min(to, all - 20 * SHOWN));
+    };
+    Object.defineProperty(pane, 'scrollTop', {
+      configurable: true,
+      get: () => top,
+      set: stop,
+    });
+    key('End');
+    expect(top).toBe(20 * (60 - SHOWN));
+    // It lays the side out as a row goes, with the others still to come.
+    const remove = Reflect.get(Node.prototype, 'removeChild') as (n: Node) => Node;
+    vi.spyOn(Node.prototype, 'removeChild').mockImplementation(function <T extends Node>(
+      this: Node,
+      child: T,
+    ) {
+      remove.call(this, child);
+      if (room.contains(this)) stop(top);
+      return child;
+    });
+    const requote = (from: number, deep: number) => {
+      const old = Array.from({ length: 80 }, (_, k) => 2930 + k).filter((p) => p < 3000);
+      b.deltas(
+        old.map((p) => ({ side: 'bid', price: p, qty: p <= from && p > from - deep ? 50 : 0 })),
+      );
+      fireEvent.scroll(pane);
+      fireEvent(pane, new Event('scrollend'));
+    };
+    for (const [from, deep] of [
+      [2997, 51],
+      [2999, 61],
+      [2995, 54],
+      [2998, 51],
+      [2999, 60],
+    ] as const) {
+      requote(from, deep);
+      expect(inView('bids')).toContain(focused()?.split(' ')[1]);
+      // Never more than what the book grew by from its end.
+      expect(top).toBeGreaterThanOrEqual(20 * (51 - SHOWN));
+    }
+  });
+
+  it('goes back to its level once it is there again, and does not wander', () => {
+    const b = book(20);
+    show(b);
+    focus(/^bid 1,499\.50:/);
+    key('End');
+    expect(focused()).toBe('bid 2980');
+    for (let k = 0; k < 3; k++) {
+      for (let p = 2980; p < 2986; p++) b.delta('bid', p, 0);
+      expect(focused()).toBe('bid 2986');
+      expect(inView('bids')).toContain('2986');
+      for (let p = 2985; p >= 2980; p--) b.delta('bid', p, 100);
+      expect(focused()).toBe('bid 2980');
+      expect(inView('bids')).toEqual(prices(2984, -1));
+    }
+    // The next key goes on from the level it is on.
+    b.delta('bid', 2980, 0);
+    key('ArrowUp');
+    expect(focused()).toBe('bid 2982');
+    b.delta('bid', 2980, 100);
+    expect(focused()).toBe('bid 2982');
+  });
+
+  it('is not taken from the buttons of the ladder', () => {
+    const b = book();
+    show(b);
+    focus(/^bid 1,499\.50:/);
+    rest('bids', 100);
+    const back = screen.getByRole('button', { name: 'Best bid' });
+    act(() => {
+      back.focus();
+    });
+    b.delta('bid', 3000, 50);
+    expect(document.activeElement).toBe(back);
   });
 
   it('does not pull the side back when the user scrolls away from it', () => {
@@ -762,7 +868,7 @@ describe('the fitted ladder', () => {
     const css = readFileSync('src/ui/Book.module.css', 'utf8');
     expect(css).toMatch(/\.sideScroll\[data-side='ask'\] \{\s*flex-direction: column-reverse;/);
     const print = css.slice(css.indexOf('@media print'));
-    expect(print).toMatch(/\.sideRows \{\s*padding: 0 !important;/);
+    expect(print).toMatch(/\.sideRows \{\s*padding: 0 !important;\s*height: auto !important;/);
     expect(print).toMatch(/\.sideScroll \{\s*max-height: none !important;/);
   });
 });

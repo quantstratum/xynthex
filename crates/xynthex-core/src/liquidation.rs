@@ -13,7 +13,7 @@
 
 use crate::ledger::collateral::CollateralView;
 use crate::orders::Side;
-use xynthex_types::{AccountId, Decimal, ExecId, InstrumentId, Lots, Ticks};
+use xynthex_types::{AccountId, Decimal, ExecId, InstrumentId, InstrumentKind, Lots, Ticks};
 
 /// Where the plan stops (`liq.target`, ADR 0014 section 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,8 +152,14 @@ pub struct Ranked {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LiquidationParams {
     /// The furthest a liquidation order trades from the mark (`I_t` for
-    /// spot), in `[0, 1)`. Default 0.05.
+    /// spot), in `[0, 1)`. Default 0.05. Also what the XYZ of an account is
+    /// valued at in its shortfall, and so in the insurance draw and in
+    /// auto-deleveraging: derivatives are valued at their marks there.
     pub max_slippage: Decimal,
+    /// The same for an order on an option, a share of the option's mark, in
+    /// `[0, 1)`. `None`, the value of every run recorded before the field
+    /// existed: [`Self::max_slippage`].
+    pub option_max_slippage: Option<Decimal>,
     /// The most opposite-side levels offered to the plan per instrument.
     pub max_levels: u32,
     /// Where the plan stops. Default `Maintenance`.
@@ -163,6 +169,17 @@ pub struct LiquidationParams {
 }
 
 impl LiquidationParams {
+    /// The slippage cap of an order on an instrument of `kind`.
+    #[must_use]
+    pub fn slippage_of(&self, kind: InstrumentKind) -> Decimal {
+        match kind {
+            InstrumentKind::Option { .. } => self.option_max_slippage.unwrap_or(self.max_slippage),
+            InstrumentKind::Spot | InstrumentKind::Future | InstrumentKind::Perpetual => {
+                self.max_slippage
+            }
+        }
+    }
+
     /// The ECON and ADR 0014 domains.
     ///
     /// # Errors
@@ -171,6 +188,12 @@ impl LiquidationParams {
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.max_slippage < Decimal::ZERO || self.max_slippage >= Decimal::ONE {
             return Err("liq.max_slippage");
+        }
+        if self
+            .option_max_slippage
+            .is_some_and(|s| s < Decimal::ZERO || s >= Decimal::ONE)
+        {
+            return Err("liq.option_max_slippage");
         }
         if self.max_levels == 0 {
             return Err("liq.max_levels");
@@ -490,6 +513,7 @@ mod tests {
         assert_eq!(Order::parse("smallest-mm"), Err("liq.order"));
         let mut p = LiquidationParams {
             max_slippage: Decimal::new(5, 2),
+            option_max_slippage: None,
             max_levels: 1,
             target: Target::Maintenance,
             order: Order::LargestMm,
@@ -497,6 +521,33 @@ mod tests {
         assert_eq!(p.validate(), Ok(()));
         p.order = Order::CashFirst;
         assert_eq!(p.validate(), Err("liq.order"));
+    }
+
+    /// QA P70: an option has its own cap, the rest the common one; without it
+    /// an option has the common one, as every run recorded before.
+    #[test]
+    fn an_option_has_its_own_slippage_cap() {
+        let option = InstrumentKind::Option {
+            strike: 100,
+            right: xynthex_types::OptionRight::Put,
+        };
+        let mut p = LiquidationParams {
+            max_slippage: Decimal::new(1, 2),
+            option_max_slippage: None,
+            max_levels: 1,
+            target: Target::Maintenance,
+            order: Order::LargestMm,
+        };
+        assert_eq!(p.slippage_of(option), Decimal::new(1, 2));
+        p.option_max_slippage = Some(Decimal::new(5, 2));
+        assert_eq!(p.slippage_of(option), Decimal::new(5, 2));
+        for kind in [
+            InstrumentKind::Spot,
+            InstrumentKind::Future,
+            InstrumentKind::Perpetual,
+        ] {
+            assert_eq!(p.slippage_of(kind), Decimal::new(1, 2), "{kind:?}");
+        }
     }
 
     /// QA N33: an option's allowance is the largest of 5 % of the mark, 0.1 %
@@ -521,6 +572,7 @@ mod tests {
     fn the_domains_are_checked() {
         let ok = LiquidationParams {
             max_slippage: Decimal::new(5, 2),
+            option_max_slippage: None,
             max_levels: 1,
             target: Target::Maintenance,
             order: crate::liquidation::Order::LargestMm,
@@ -531,6 +583,18 @@ mod tests {
             ..ok
         };
         assert_eq!(cap.validate(), Err("liq.max_slippage"));
+        for (slip, want) in [
+            (Decimal::new(-1, 2), Err("liq.option_max_slippage")),
+            (Decimal::ONE, Err("liq.option_max_slippage")),
+            (Decimal::ZERO, Ok(())),
+            (Decimal::new(99, 2), Ok(())),
+        ] {
+            let option = LiquidationParams {
+                option_max_slippage: Some(slip),
+                ..ok
+            };
+            assert_eq!(option.validate(), want, "{slip}");
+        }
         let levels = LiquidationParams {
             max_levels: 0,
             ..ok
