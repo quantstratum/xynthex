@@ -8,6 +8,14 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.117] - 2027-01-01
+
+### Changed
+
+- The simulated clock falls behind less after each mark: the arbitrageur keeps the best prices of its books and looks
+  again only at the strikes whose prices changed, where it read every book again at each message. No result of a run
+  changes.
+
 ## [1.2.116] - 2027-01-01
 
 ### Added

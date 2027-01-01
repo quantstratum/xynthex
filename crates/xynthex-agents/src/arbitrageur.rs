@@ -148,6 +148,20 @@ pub struct Arbitrageur {
     look: bool,
     /// What the best package left at the last look.
     seen: Option<Decimal>,
+    /// What each strike read when it last gave no package.
+    quiet: Vec<Option<Quiet>>,
+}
+
+/// What a strike read when it gave no package. The answer is a pure function
+/// of it, so the strike is not evaluated again until one of these changes:
+/// most market data is of another book.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Quiet {
+    /// The tops of the call, the put and the future.
+    tops: [BookTop; 3],
+    discount: Decimal,
+    /// The index and the instant, if the exact evaluation read them.
+    exact: Option<(Decimal, Timestamp)>,
 }
 
 fn ms(t: SimTime) -> Timestamp {
@@ -184,6 +198,7 @@ impl Arbitrageur {
             max_packages: None,
             look: false,
             seen: None,
+            quiet: Vec::new(),
         }
     }
 
@@ -220,6 +235,7 @@ impl Arbitrageur {
     pub fn roll(&mut self, strikes: Vec<StrikeTerms>) {
         self.params.strikes = strikes;
         self.working = None;
+        self.quiet.clear();
     }
 
     /// The strikes of its chain.
@@ -409,12 +425,31 @@ impl Arbitrageur {
         }
         let at = ms(t);
         let deadline = t.checked_add(self.params.deadline).ok().map(ms);
-        for terms in &self.params.strikes {
+        self.quiet.resize(self.params.strikes.len(), None);
+        for (terms, quiet) in self.params.strikes.iter().zip(&mut self.quiet) {
+            let read = [&terms.call, &terms.put, &terms.future]
+                .map(|l| tops.get(&l.instrument).copied().unwrap_or_default());
+            if quiet.is_some_and(|q| {
+                q.tops == read && q.discount == discount && q.exact.is_none_or(|e| e == (index, at))
+            }) {
+                continue;
+            }
+            *quiet = None;
             // Most strikes have no edge before fees: they skip the exact
             // evaluation, which held the commands behind it (QA N116).
             if !may_pay(terms, tops, discount, self.params.package, self.params.tau) {
+                *quiet = Some(Quiet {
+                    tops: read,
+                    discount,
+                    exact: None,
+                });
                 continue;
             }
+            let none = Some(Quiet {
+                tops: read,
+                discount,
+                exact: Some((index, at)),
+            });
             let Some(input) = Self::input(terms, tops, discount, index, self.params.package, at)
             else {
                 continue;
@@ -423,9 +458,11 @@ impl Arbitrageur {
                 continue;
             };
             let Some(edge) = evaluation.executable() else {
+                *quiet = none;
                 continue;
             };
             if edge.expected_net.amount() <= self.params.tau {
+                *quiet = none;
                 continue;
             }
             let Ok(venue) = VenueId::new("xynthex") else {
