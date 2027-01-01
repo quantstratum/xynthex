@@ -43,6 +43,8 @@ const SETTLE: SimDuration = SimDuration(2 * SEC.0);
 const WIND: SimDuration = SimDuration(10 * SEC.0);
 /// How often the rest is sent again when it is closed at once.
 const RETRY: SimDuration = SimDuration(2 * SEC.0);
+/// The longest a position waits for its next order while its book takes none.
+const LONGEST_WAIT: SimDuration = SimDuration(60 * SEC.0);
 /// Spot is a balance: nothing to close.
 const SPOT: InstrumentId = InstrumentId(0);
 
@@ -67,10 +69,36 @@ enum State {
     Starting(Box<ActorSpec>),
     Closing {
         of: Decimal,
-        /// The orders of each instrument it still has to close in time.
-        parts: u64,
-        next: SimTime,
+        series: BTreeMap<InstrumentId, Pace>,
     },
+}
+
+/// How the position in one instrument closes.
+struct Pace {
+    next: SimTime,
+    /// The orders still to come of those it is closed in.
+    parts: u64,
+    /// What was held at the last turn: the same at the next one, it did
+    /// nothing.
+    held: i64,
+    /// The turns in a row that did nothing.
+    idle: u32,
+}
+
+impl Pace {
+    /// It waits from `now` for its next turn: `every`, and twice as long
+    /// for each turn in a row that did nothing.
+    fn wait(&mut self, now: SimTime, every: SimDuration, q: i64) {
+        self.idle = if self.held == q {
+            self.idle.saturating_add(1)
+        } else {
+            0
+        };
+        self.held = q;
+        let times = 1_u64.checked_shl(self.idle).unwrap_or(u64::MAX);
+        let wait = every.0.saturating_mul(times).min(LONGEST_WAIT.0);
+        self.next = SimTime(now.0.saturating_add(wait));
+    }
 }
 
 struct Touched {
@@ -164,6 +192,7 @@ impl RFullHooks {
             .map(|a| a.0)
             .filter(|a| self.is_holding(&ch, *a))
             .collect();
+        self.close(cx, &mut ch);
         ch.shared.publish(standing, holding);
         self.changes = Some(ch);
     }
@@ -239,8 +268,8 @@ impl RFullHooks {
         let then = match change.ask {
             Ask::CloseNow => {
                 t.at_once = true;
-                if let State::Closing { next, .. } = &mut t.state {
-                    *next = now;
+                if let State::Closing { series, .. } = &mut t.state {
+                    series.clear();
                 }
                 ch.touched.insert(id, t);
                 return;
@@ -353,13 +382,11 @@ impl RFullHooks {
                     t.state = State::Starting(spec);
                     return;
                 }
-                let held = self.held(id);
                 t.state = State::Closing {
-                    of: xyz(&held),
-                    parts: CLOSE_PARTS,
-                    next: now,
+                    of: xyz(&self.held(id)),
+                    series: BTreeMap::new(),
                 };
-                self.close(cx, id, t);
+                self.end_closed(id, t);
             }
             State::Starting(spec) => {
                 ch.started = ch.started.saturating_add(1);
@@ -372,67 +399,119 @@ impl RFullHooks {
                     State::Off
                 };
             }
-            State::Closing { .. } => self.close(cx, id, t),
+            State::Closing { .. } => self.end_closed(id, t),
         }
     }
 
-    /// One step of a position that is being closed.
-    fn close(&mut self, cx: &mut Cx<'_>, id: u32, t: &mut Touched) {
-        let now = cx.now();
-        let held = self.held(id);
-        if held.is_empty() {
+    /// Turns `id` off once nothing of its position is left.
+    fn end_closed(&mut self, id: u32, t: &mut Touched) {
+        if self.held(id).is_empty() {
             t.state = State::Off;
             if let Some(b) = &mut self.board {
                 b.forget_desk(AccountId(id));
             }
+        }
+    }
+
+    /// The orders of this second that close positions, within what the actors
+    /// that run leave of the limit of orders. Each actor has a turn before any
+    /// has a second one, and of its instruments the one that waited longest
+    /// goes first, so what has no room now goes before the rest later.
+    fn close(&mut self, cx: &mut Cx<'_>, ch: &mut Changes) {
+        let now = cx.now();
+        let is_closing = |t: &Touched| matches!(t.state, State::Closing { .. });
+        if !ch.touched.values().any(is_closing) {
             return;
         }
-        let State::Closing { parts, next, .. } = &mut t.state else {
-            return;
-        };
-        if now < *next {
-            return;
-        }
-        let every = if t.at_once { RETRY } else { CLOSE_EVERY };
-        *next = SimTime(now.0.saturating_add(every.0));
-        // What an order did not fill is shared by those to come. Past the
-        // last one the best quote is no limit any more, only the price is:
-        // thin books would take many minutes.
-        let (to_go, late) = ((*parts).max(1), *parts == 0);
-        *parts = parts.saturating_sub(1);
-        for (instrument, q, _) in held {
-            // One about to settle closes by itself.
-            let Some(most) = self.quoted(now).find(|s| s.spec().id == instrument) else {
+        // One about to settle closes by itself.
+        let quoted: BTreeMap<InstrumentId, (u64, bool)> = self
+            .quoted(now)
+            .map(|s| {
+                let s = s.spec();
+                let option = matches!(s.kind, InstrumentKind::Option { .. });
+                (s.id, (s.max_qty.0, option))
+            })
+            .collect();
+        let mut due = Vec::new();
+        for (id, t) in &mut ch.touched {
+            let State::Closing { series, .. } = &mut t.state else {
                 continue;
             };
-            let option = matches!(most.spec().kind, InstrumentKind::Option { .. });
-            let most = most.spec().max_qty.0;
+            let mut held = self.held(*id);
+            held.retain(|(i, _, _)| quoted.contains_key(i));
+            let mut own: Vec<_> = held
+                .into_iter()
+                .filter_map(|(i, q, _)| {
+                    let pace = series.entry(i).or_insert(Pace {
+                        next: now,
+                        parts: CLOSE_PARTS,
+                        held: 0,
+                        idle: 0,
+                    });
+                    (pace.next <= now).then_some((pace.next, i, q))
+                })
+                .collect();
+            own.sort_unstable();
+            let turns = own.into_iter().enumerate();
+            due.extend(turns.map(|(turn, (next, i, q))| (turn, next, *id, i, q)));
+        }
+        due.sort_unstable();
+        let mut room = ch.shared.room();
+        for (_, _, id, instrument, q) in due {
+            if room == 0 {
+                break;
+            }
+            let Some(t) = ch.touched.get_mut(&id) else {
+                continue;
+            };
+            let State::Closing { series, .. } = &mut t.state else {
+                continue;
+            };
+            let (Some(pace), Some((most, option))) =
+                (series.get_mut(&instrument), quoted.get(&instrument))
+            else {
+                continue;
+            };
+            pace.wait(now, if t.at_once { RETRY } else { CLOSE_EVERY }, q);
+            let top = self.feeds.first().map(|f| f.top(instrument));
+            let best = top.and_then(|top| if q > 0 { top.bid } else { top.ask });
+            // A book with nobody on the other side is asked nothing.
+            let Some((price, shown)) = best else {
+                continue;
+            };
             let side = if q > 0 { Side::Sell } else { Side::Buy };
-            let lots = q.unsigned_abs().min(most);
+            let lots = q.unsigned_abs().min(*most);
             let (qty, kind) = if t.at_once {
-                (lots, OrderKind::Market)
-            } else {
-                let top = self.feeds.first().map(|f| f.top(instrument));
-                let best = top.and_then(|top| if q > 0 { top.bid } else { top.ask });
-                let Some((price, shown)) = best else {
-                    continue;
+                // What took none of the whole may take what it shows.
+                let qty = if pace.idle > 0 {
+                    lots.min(shown.0)
+                } else {
+                    lots
                 };
+                (qty, OrderKind::Market)
+            } else {
+                // What an order did not fill is shared by those to come. Past
+                // the last one the best quote is no limit any more, only the
+                // price is: thin books would take many minutes.
+                let (to_go, late) = (pace.parts.max(1), pace.parts == 0);
+                pace.parts = pace.parts.saturating_sub(1);
                 let part = q.unsigned_abs().div_ceil(to_go);
                 // The quotes move while the order is on its way.
-                let slack = (price.0 / if option { 50 } else { 500 }).max(1);
+                let slack = (price.0 / if *option { 50 } else { 500 }).max(1);
                 let price = Ticks(if q > 0 {
                     price.0.saturating_sub(slack).max(1)
                 } else {
                     price.0.saturating_add(slack)
                 });
-                let tif = Tif::Ioc;
                 let shown = if late { lots } else { shown.0 };
+                let tif = Tif::Ioc;
                 (lots.min(part).min(shown), OrderKind::Limit { price, tif })
             };
             if qty == 0 {
                 continue;
             }
             if let Some(slot) = self.slot_of(id) {
+                room -= 1;
                 let _ = AgentApi::new(slot, cx).submit(AgentCommand::New {
                     instrument,
                     side,

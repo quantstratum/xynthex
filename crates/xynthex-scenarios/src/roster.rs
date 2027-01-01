@@ -1865,6 +1865,9 @@ impl Live {
     /// The rows of the board after a change: each actor that runs as it runs
     /// now, and those that stopped as they were.
     fn name_rows(&self, base: &RFullConfig) {
+        // What closes shares the limit with what runs.
+        let runs = orders_a_second(&self.running, base);
+        self.changes.set_room(MAX_ORDERS.saturating_sub(runs));
         let Ok(cfg) = apply(&self.running, base) else {
             return;
         };
@@ -2246,7 +2249,14 @@ impl RosterStore {
             let live = self.live();
             let running = live.as_ref().map_or(&[][..], |l| &l.running);
             let next = actors.as_deref().unwrap_or(&self.factory);
-            let gone = |id: &&String| entry(next, id).is_none() && entry(running, id).is_none();
+            let lists = [
+                next,
+                running,
+                kept.actors.as_deref().unwrap_or(&self.factory),
+            ];
+            // One that is only saved leaves the list; the run has nothing of
+            // it to change.
+            let gone = |id: &&String| lists.iter().all(|l| entry(l, id).is_none());
             if let Some(id) = now.iter().find(gone) {
                 return Err(RosterRefused::Invalid {
                     actor: Some(id.clone()),
@@ -2384,6 +2394,63 @@ mod tests {
         run.second(|_| false);
         run.changes.publish([(run.agent, off)], BTreeSet::new());
         assert_eq!(run.store.off(), [run.agent]);
+    }
+
+    /// Several removed now go together: those the run has, one that is only
+    /// saved and one that waits (P65). One that is nowhere refuses them all.
+    #[test]
+    fn several_are_removed_at_once() {
+        let run = Run::new("remove-several");
+        let put = |f: &dyn Fn(&mut Vec<Value>), now: &[&str]| {
+            let doc = run.store.show();
+            let revision = doc["revision"].as_str().and_then(|r| r.parse().ok());
+            let mut actors = doc["actors"].clone();
+            f(actors.as_array_mut().expect("a list"));
+            let now: Vec<String> = now.iter().map(|s| (*s).to_owned()).collect();
+            let revision = revision.expect("a number");
+            run.store.keep_and_take(revision, Some(actors), &now)
+        };
+        let add = |id: &'static str| {
+            move |all: &mut Vec<Value>| {
+                let mut e = all
+                    .iter()
+                    .find(|a| a["id"] == "retail-1")
+                    .expect("it")
+                    .clone();
+                (e["id"], e["name"]) = (json!(id), json!(id));
+                e["actor"]["buyPerMille"] = json!(480);
+                all.push(e);
+            }
+        };
+        put(&add("saved"), &[]).expect("kept");
+        // No account is left for this one.
+        run.store.live().expect("live").free = [const { Vec::new() }; 4];
+        let doc = put(&add("waits"), &["waits"]).expect("kept");
+        assert_eq!(doc["live"]["waiting"][0]["id"], "waits");
+
+        let gone = ["saved", "waits", "retail-1", "retail-2"];
+        let remove = |all: &mut Vec<Value>| {
+            all.retain(|a| !gone.iter().any(|id| a["id"] == *id));
+        };
+        let before = run.store.show();
+        let refused = put(&remove, &["saved", "retail-1", "nobody"]);
+        let nobody = RosterRefused::Invalid {
+            actor: Some("nobody".to_owned()),
+            reason: "no such actor".to_owned(),
+        };
+        assert_eq!(refused, Err(nobody));
+        assert_eq!(run.store.show(), before, "nothing was kept");
+
+        let doc = put(&remove, &gone).expect("all of them");
+        assert_eq!(doc["live"]["waiting"], json!([]));
+        let has = |list: &Value, id: &str| {
+            let all = list.as_array().expect("a list");
+            all.iter().any(|a| a["id"] == id)
+        };
+        for id in gone {
+            assert!(!has(&doc["actors"], id) && !has(&doc["running"]["actors"], id));
+            assert_eq!(has(&doc["live"]["actors"], id), id.starts_with("retail"));
+        }
     }
 
     /// One that begins a package between the ask and the run's next second

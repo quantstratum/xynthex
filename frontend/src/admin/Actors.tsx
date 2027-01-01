@@ -971,7 +971,8 @@ function Body({
           {takes && unlike(roster, roster.factory).length > 0 && (
             <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
               Returned now, this run changes too: the actors that go cancel their orders and close
-              their positions in the market, in about two minutes.
+              their positions in the market. How long it takes depends on their size and on the
+              orders in the books.
             </p>
           )}
           <Confirm
@@ -1005,8 +1006,8 @@ const isOn = (roster: Roster, id: string) =>
 /** What stopping `n` actors in this run does. */
 const stopText = (n: number) =>
   n === 1
-    ? 'its orders are cancelled and its position closes in the market, in about two minutes.'
-    : 'their orders are cancelled and their positions close in the market, in about two minutes.';
+    ? 'its orders are cancelled and its position closes in the market, in parts. How long it takes depends on its size and on the orders in the book.'
+    : 'their orders are cancelled and their positions close in the market, in parts. How long it takes depends on their size and on the orders in the books.';
 /** What is left of one that is closing. */
 const leftText = (of: Standing | null) =>
   of === null || of.state !== 'closing'
@@ -1318,7 +1319,7 @@ function LineDrawer({
           <p className={`${ui.label} ${ui.secondary} ${styles.flat}`}>
             {standing.atOnce
               ? `Closing with market orders. ${leftText(standing)}`
-              : `Closing. ${leftText(standing)} A tenth goes to the market every 12 s.`}
+              : `Closing. ${leftText(standing)} A part goes to the market every 12 s, less often while the book takes none.`}
           </p>
           {takes && !standing.atOnce && (
             <div className={ui.dialogActions}>

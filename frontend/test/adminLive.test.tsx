@@ -205,7 +205,7 @@ describe('the run under way', () => {
     asks.getByRole('button', { name: 'From next run' });
     asks.getByText('From next run: this run keeps it until it ends.');
     asks.getByText(
-      'Now: its orders are cancelled and its position closes in the market, in about two minutes.',
+      'Now: its orders are cancelled and its position closes in the market, in parts. How long it takes depends on its size and on the orders in the book.',
     );
     await inDialog('Remove now');
     await screen.findByText('Closing');

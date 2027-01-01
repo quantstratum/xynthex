@@ -34,6 +34,10 @@ pub const CHANGES_FILE: &str = "changes.json";
 pub const CLOSE_EVERY: SimDuration = SimDuration(12_000_000_000);
 /// The orders a position is closed in, when the books show enough.
 pub const CLOSE_PARTS: u64 = 10;
+/// The orders a second that close positions when the actors that run leave
+/// less of the limit: a close always goes on, and the limit, an estimate from
+/// above, is passed by this at most.
+pub const LEAST_CLOSING: u64 = 100;
 
 /// One agent with its parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +147,8 @@ struct Inner {
     /// The asks the run did not take, until the roster reads them.
     refused: BTreeSet<u64>,
     taken: Vec<Taken>,
+    /// The orders a second the actors that run leave free.
+    room: u64,
     over: bool,
 }
 
@@ -236,6 +242,17 @@ impl LiveActors {
                 inner.standing.insert(agent, s);
             }
         }
+    }
+
+    /// The actors that run leave `orders` a second of the limit free.
+    pub(crate) fn set_room(&self, orders: u64) {
+        self.lock().room = orders;
+    }
+
+    /// The most orders that close positions in a second.
+    #[must_use]
+    pub fn room(&self) -> u64 {
+        self.lock().room.max(LEAST_CLOSING)
     }
 
     /// The run is over: it takes no more changes.

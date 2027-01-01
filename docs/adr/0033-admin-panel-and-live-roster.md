@@ -135,15 +135,27 @@ As built:
   reserve left, the change waits for the next run and the panel says so.
 - **Remove:** its orders are cancelled. If it has no position it is gone. If it
   has one it is *closing*: every 12 simulated seconds the host sends an
-  immediate or cancel order for a tenth of the position it had, or less when
-  the best price shows less; what was not filled is shared by the orders left.
-  After ten of them the price is the only limit, so a close takes about two
-  minutes. A contract about to settle is left to its settlement. An
+  immediate or cancel order in each instrument for a tenth of the position it
+  had, or less when the best price shows less; what was not filled is shared by
+  the orders left. After ten of them the price is the only limit. There is no
+  fixed time for a close: a small position takes about two minutes, a large one
+  or one in thin books much longer. A contract about to settle is left to its settlement. An
   administrator can close the rest at once with a market order. A position
   still open at the end of the run ends with it, as every agent's does.
   The order has a price: the best one and 0.2 % more, 2 % for an option, since
   the market makers move their quotes at the same marks. At once, it is a market
   order every 2 seconds until nothing is left.
+  All these orders share one limit a second: what the actors that run leave of
+  the 7,300 the roster allows, by the same estimate, and 100 at least, so that a
+  close goes on beside a roster that takes all of it. Each actor has a turn
+  before any has a second one, and of its instruments the one that waited
+  longest goes first. An instrument whose position did not change since its last
+  turn, or whose book has nobody on the other side, waits twice as long each
+  time, up to a minute; a book with nobody gets no order. The cancels of an
+  actor that stops are not counted.
+- **Remove several:** they go together. One that is only saved for the next run,
+  or that waits for it, leaves the list; an id that is in neither the saved
+  roster nor the run refuses the whole change.
 - **Deactivate:** as remove, but the actor stays in the roster, off, and can be
   activated again.
 

@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 use xynthex_core::ledger::{Asset, LedgerAccount};
+use xynthex_core::orders::Owner;
 use xynthex_core::outputs::CoreOutput;
 use xynthex_core::venue::{AccountAdjust, VenueInput, VenueOutput, VenueStep};
 use xynthex_driver::scheduler::{
@@ -141,6 +142,9 @@ struct Admin<'a> {
     last: SimTime,
     /// Orders accepted of each account, by second.
     orders: BTreeMap<u32, BTreeSet<u64>>,
+    /// The new orders of each second, by account, refused ones too, and the
+    /// requotes of all.
+    sent: BTreeMap<u64, (BTreeMap<u32, u64>, u64)>,
     /// Cash and base quanta that came into the venue.
     came: (i128, i128),
 }
@@ -154,9 +158,24 @@ impl HubSink<Out> for Admin<'_> {
         self.last = t;
         let second = (t.0 - self.from.0) / 1_000_000_000;
         for o in outputs {
+            if let VenueOutput::Core(c) = &o.0 {
+                let of = self.sent.entry(second).or_default();
+                match c {
+                    CoreOutput::Accepted {
+                        owner: Owner::Agent(a),
+                        ..
+                    }
+                    | CoreOutput::Rejected {
+                        owner: Owner::Agent(a),
+                        ..
+                    } => *of.0.entry(a.0).or_default() += 1,
+                    CoreOutput::Replaced { .. } => of.1 += 1,
+                    _ => {}
+                }
+            }
             match &o.0 {
                 VenueOutput::Core(CoreOutput::Accepted {
-                    owner: xynthex_core::orders::Owner::Agent(a),
+                    owner: Owner::Agent(a),
                     ..
                 }) => {
                     self.orders.entry(a.0).or_default().insert(second);
@@ -185,6 +204,7 @@ struct Ran {
     /// The ids of the accounts an operator is shown.
     shown: BTreeSet<u32>,
     orders: BTreeMap<u32, BTreeSet<u64>>,
+    sent: BTreeMap<u64, (BTreeMap<u32, u64>, u64)>,
     dir: support::RunDir,
     runs: PathBuf,
     store: RosterStore,
@@ -218,11 +238,23 @@ impl Ran {
 /// administrator who does `script`. Checks what every such run must keep:
 /// no money but what the adjustments brought, and a replay that verifies.
 fn changed(name: &str, seconds: u64, script: Script<'_>) -> (Ran, Arc<VenueState>) {
+    changed_with(name, seconds, Some(2), script)
+}
+
+/// As [`changed`], with `strikes` a chain or those of the hosted market.
+fn changed_with(
+    name: &str,
+    seconds: u64,
+    strikes: Option<u32>,
+    script: Script<'_>,
+) -> (Ran, Arc<VenueState>) {
     let runs = std::env::temp_dir().join(format!("xynthex-live-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&runs);
     std::fs::create_dir_all(&runs).expect("runs");
     let mut cfg = RFullConfig::hosted_market(7, seconds);
-    cfg.strikes.count = 2;
+    if let Some(n) = strikes {
+        cfg.strikes.count = n;
+    }
     assert_eq!(restore_roster(&mut cfg, &runs), None);
     let mut store = RosterStore::open(&cfg, &runs).expect("the live market");
     let mut rows = actors(&cfg);
@@ -246,6 +278,7 @@ fn changed(name: &str, seconds: u64, script: Script<'_>) -> (Ran, Arc<VenueState
         board: Board::new(Arc::default()),
         last: cfg.start,
         orders: BTreeMap::new(),
+        sent: BTreeMap::new(),
         came: (0, 0),
     };
     let watch = Watch {
@@ -280,6 +313,7 @@ fn changed(name: &str, seconds: u64, script: Script<'_>) -> (Ran, Arc<VenueState
         .map(|a| (a.id, (u128::from(a.open_orders.0), a.positions)))
         .collect();
     let orders = std::mem::take(&mut hub.orders);
+    let sent = std::mem::take(&mut hub.sent);
     drop(hub);
 
     let dir = support::RunDir::new(&format!("live-{name}"));
@@ -298,6 +332,7 @@ fn changed(name: &str, seconds: u64, script: Script<'_>) -> (Ran, Arc<VenueState
         end,
         shown,
         orders,
+        sent,
         dir,
         runs,
         store,
@@ -580,6 +615,93 @@ fn an_arbitrageur_keeps_its_packages() {
     for a in agents {
         assert_eq!(ran.end.get(&a), Some(&(0, 0)), "it left something");
     }
+}
+
+/// Forty traders with positions in hundreds of series, and the market maker
+/// that quotes them, close at once (P66): the orders of each second stay
+/// within the limit, with those of the actors that go on, and every one of
+/// them gets on with it.
+#[test]
+fn closing_stays_within_the_limit_of_orders() {
+    let traders: Vec<String> = (1..=40).map(|n| format!("retail-{n}")).collect();
+    let mut all: Vec<&str> = traders.iter().map(String::as_str).collect();
+    let room = RefCell::new(0);
+    let began = RefCell::new(BTreeMap::new());
+    let left = |s: &RosterStore| -> BTreeMap<String, Decimal> {
+        let doc = s.show();
+        let rows = doc["live"]["actors"].as_array().expect("a list");
+        let of = |a: &Value| {
+            let left = a["left"].as_str().expect("XYZ").parse().expect("decimal");
+            (a["id"].as_str().expect("its id").to_owned(), left)
+        };
+        rows.iter().map(of).collect()
+    };
+    let only = all.clone();
+    all.push("mm-options-2");
+    let script: Script<'_> = vec![
+        (
+            2,
+            Box::new(|s| {
+                let doc = now(s, &only, |a| {
+                    for id in &only {
+                        let t = &mut at(a, id)["actor"];
+                        t["meanGapNs"] = json!(100_000_000);
+                        (t["minLots"], t["maxLots"]) = (json!(1), json!(1));
+                        (t["spot"], t["option"]) = (json!(1), json!(10));
+                        (t["future"], t["perpetual"]) = (json!(0), json!(0));
+                    }
+                });
+                assert_eq!(doc["live"]["waiting"], json!([]), "{}", doc["live"]);
+            }),
+        ),
+        (
+            60,
+            Box::new(|s| {
+                let doc = now(s, &all, |a| {
+                    for id in &all {
+                        at(a, id)["enabled"] = json!(false);
+                    }
+                });
+                let runs = doc["live"]["ordersPerSecond"].as_u64().expect("a number");
+                *room.borrow_mut() = 7_300 - runs;
+            }),
+        ),
+        (
+            66,
+            Box::new(|s| {
+                *began.borrow_mut() = left(s);
+                let revision = s.show()["revision"].as_str().expect("one").parse();
+                let revision = revision.expect("a number");
+                for id in &all {
+                    s.close(revision, id).expect("it closes");
+                }
+            }),
+        ),
+    ];
+    let (ran, venue) = changed_with("limit", 105, None, script);
+    let (room, began) = (room.into_inner(), began.into_inner());
+    let closing: BTreeSet<u32> = all.iter().flat_map(|id| ran.agents(&venue, id)).collect();
+    assert_eq!(closing.len(), all.len());
+    let mut most = (0, 0);
+    for (_, (orders, requotes)) in ran.sent.range(64..) {
+        let of = orders.iter().filter(|(a, _)| closing.contains(a));
+        let closes: u64 = of.map(|(_, n)| n).sum();
+        let every: u64 = orders.values().sum::<u64>() + requotes;
+        most = (most.0.max(closes), most.1.max(every));
+    }
+    println!("most in a second: {most:?}, of {room} to close with");
+    assert!(most.0 <= room, "{most:?}, {room}");
+    assert!(most.1 <= 7_300, "{most:?}");
+    let held: u64 = ran.sent[&67].0.values().sum();
+    assert!(held > 500, "there is much to close: {held}");
+    let end = left(&ran.store);
+    for id in &all {
+        let (from, to) = (began[*id], end[*id]);
+        assert!(to < from, "{id} got on with it: {from} to {to}");
+    }
+    let (from, to): (Decimal, Decimal) = (began.values().sum(), end.values().sum());
+    println!("XYZ left: {from} to {to}");
+    assert!(to * Decimal::TWO < from, "{from} to {to}");
 }
 
 /// A change that the venue has no room for now waits, whatever the roster

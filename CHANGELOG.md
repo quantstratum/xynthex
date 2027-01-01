@@ -12,8 +12,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 - Admin panel: a change of the actors can be applied to the run under way, beside saving it for the next one (ADR 0033,
   sections 4 and 5): configure, add, activate, deactivate and remove. An actor that stops cancels its orders and closes
-  its position in the market in about two minutes; the panel shows what is left, and "Close now" closes it with market
-  orders. What this run cannot take waits for the next one, and the panel says why.
+  its position in the market in parts: how long it takes depends on its size and on the orders in the books. The panel
+  shows what is left, and "Close now" closes it with market orders. The orders that close positions stay within what
+  the running actors leave of the 7,300 orders a second, and never have less than 100. What this run cannot take waits
+  for the next one, and the panel says why.
 - `PUT /api/v1/admin/roster` takes `now`, the ids to change in the run under way, and `POST
   /api/v1/admin/roster/close` closes the rest of an actor. `/auth/admin/roster` and `/auth/admin/roster/close` are
   theirs in the panel's service, and the audit log has both, with the values and what waits.
