@@ -651,6 +651,20 @@ impl OrderTable {
             .filter_map(|(_, _, _, id)| self.live.get(id))
     }
 
+    /// The live orders of `account`, in `OrderId` order, without a walk
+    /// over the orders of the others.
+    #[must_use]
+    pub fn of_account(&self, account: AccountId) -> Vec<OrderEntry> {
+        let first = (account, InstrumentId(0), 0, OrderId(0));
+        let last = (account, InstrumentId(u32::MAX), u8::MAX, OrderId(u64::MAX));
+        let own = self.by_side.range(first..=last);
+        let mut own: Vec<OrderEntry> = own
+            .filter_map(|(_, _, _, id)| self.live.get(id).copied())
+            .collect();
+        own.sort_unstable_by_key(|e| e.id);
+        own
+    }
+
     /// The live reduce-only orders, in `OrderId` order (issue #21).
     #[must_use]
     pub const fn reduce_only(&self) -> &BTreeSet<OrderId> {
@@ -771,13 +785,16 @@ mod journal_tests {
         assert_eq!(t.take_dirty(), BTreeSet::from([OrderId(2)]));
     }
 
-    /// `of_side` answers what a scan of the whole table does, in the same
+    /// `of_side` and `of_account` answer what a scan of the whole table does, in the same
     /// order, after inserts, a replace of a live id, fills, removals and a
     /// restore (QA N116).
     #[test]
     fn the_side_index_equals_a_scan() {
         fn check(t: &OrderTable) {
             for account in 6..9 {
+                let scan = t.iter().filter(|e| e.account == AccountId(account));
+                let scan: Vec<_> = scan.copied().collect();
+                assert_eq!(t.of_account(AccountId(account)), scan);
                 for instrument in 3..5 {
                     for side in [Side::Buy, Side::Sell] {
                         let (a, i) = (AccountId(account), InstrumentId(instrument));

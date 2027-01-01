@@ -421,6 +421,32 @@ impl<C, A, D> RouteCx<'_, C, A, D> {
         not_before(t, self.now, Slot::Delivery)?;
         self.queue.push_delivery(t, delivery)
     }
+
+    /// Reserves the `ins` of a delivery that may be scheduled later, or
+    /// never.
+    ///
+    /// # Errors
+    ///
+    /// [`ScheduleError::InsExhausted`].
+    pub fn reserve_ins(&mut self) -> Result<u64, ScheduleError> {
+        self.queue.reserve_ins(1)
+    }
+
+    /// Schedules a delivery at `t >= now` in the place of `ins`, reserved
+    /// with [`RouteCx::reserve_ins`] and given once.
+    ///
+    /// # Errors
+    ///
+    /// [`ScheduleError::TooSoon`] before `now`, or a queue rejection.
+    pub fn push_delivery_reserved(
+        &mut self,
+        t: SimTime,
+        delivery: D,
+        ins: u64,
+    ) -> Result<OrderKey, ScheduleError> {
+        not_before(t, self.now, Slot::Delivery)?;
+        self.queue.push_delivery_reserved(t, delivery, ins)
+    }
 }
 
 /// What a calendar may do: reserve class 1 and 2 slots and schedule class 0
@@ -515,6 +541,22 @@ impl<C, A, D> AgentCx<'_, C, A, D> {
     pub fn push_timer(&mut self, t: SimTime, timer: D) -> Result<OrderKey, ScheduleError> {
         not_before(t, self.now, Slot::Delivery)?;
         self.queue.push_delivery(t, timer)
+    }
+
+    /// Schedules a delivery at `t >= now` in the place of `ins`, reserved
+    /// with [`RouteCx::reserve_ins`] and given once.
+    ///
+    /// # Errors
+    ///
+    /// [`ScheduleError::TooSoon`] before `now`, or a queue rejection.
+    pub fn push_delivery_reserved(
+        &mut self,
+        t: SimTime,
+        delivery: D,
+        ins: u64,
+    ) -> Result<OrderKey, ScheduleError> {
+        not_before(t, self.now, Slot::Delivery)?;
+        self.queue.push_delivery_reserved(t, delivery, ins)
     }
 }
 

@@ -2936,9 +2936,10 @@ pub enum Delivery {
     /// A noise trader's wakeup at its `next_arrival()`, or a limit
     /// taker's at its `next_wake()` (feat/takers).
     Wake(AgentId),
-    /// A delivery of a taker profile arbitrageur's own feed, by agent
-    /// (feat/takers).
-    TakerFeed(AgentId, FeedMessage),
+    /// A delivery of a taker profile arbitrageur's own feed at which it may
+    /// look at its books, by agent (feat/takers). The message waits in its
+    /// replica, and the books take it when it looks.
+    TakerFeed(AgentId),
     /// An options maker's requote timer, by index (XM3-16b).
     Requote(usize),
     /// A linear maker's refill timer, by index: its refill delay after the
@@ -3036,8 +3037,11 @@ pub struct RFullHooks {
     listed: bool,
     /// A due list at the last 2.8: 2.9 is scheduled at the same instant.
     liquidation_due: bool,
-    /// The arbitrageur's instruments, for its feed tops.
-    arb_ids: Vec<InstrumentId>,
+    /// The tops of the arbitrageur's instruments on feed 0, as it delivers.
+    arb_tops: crate::tops::Tops,
+    /// The last discount it was given, with its instant and expiry: every
+    /// delivery of an instant has the same.
+    arb_discount: Option<(SimTime, SimTime, Decimal)>,
     /// Fills of the options makers at their floor price (host rule 4).
     floor_fills: u64,
     /// Fills reported to the options makers.
@@ -3350,7 +3354,8 @@ impl RFullHooks {
             grid: None,
             listed: false,
             liquidation_due: false,
-            arb_ids: Vec::new(),
+            arb_tops: crate::tops::Tops::default(),
+            arb_discount: None,
             floor_fills: 0,
             omm_fills: 0,
             external: cfg
@@ -3634,7 +3639,11 @@ impl RFullHooks {
             Decimal::from(params.arb_future_bps),
             params.arb_option_cap,
         );
-        self.arb_ids = ids;
+        self.arb_tops = self
+            .feeds
+            .first()
+            .map(|feed| crate::tops::Tops::of(feed, &ids))
+            .unwrap_or_default();
         let p = agent_params(self.cfg.requote_interval);
         let a = Arbitrageur::new(ArbParams {
             tau: p.arb_tau,
@@ -4132,9 +4141,7 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
             }
         }
         if let Some(takers) = &mut self.takers {
-            for (at, d) in takers.on_outputs(t, &orders, &listed, &expired)? {
-                cx.push_delivery(at, d)?;
-            }
+            takers.on_outputs(cx, &orders, &listed, &expired)?;
         }
         for (agent, at, report) in self
             .reports
@@ -4286,9 +4293,12 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
     fn on_delivery(
         &mut self,
         cx: &mut AgentCx<'_, Control, Arrival, Delivery>,
-        _key: OrderKey,
+        key: OrderKey,
         delivery: Delivery,
     ) -> Result<(), ScheduleError> {
+        if let Some(t) = &mut self.takers {
+            t.at(key);
+        }
         match delivery {
             Delivery::FeedRelease { feed, at } => {
                 if let Some(f) = self.external.iter_mut().find(|f| f.id() == feed) {
@@ -4420,7 +4430,7 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                         }
                     }
                     if let Some(t) = &mut self.takers {
-                        t.expired(cx, &ids);
+                        t.expired(cx, &ids)?;
                     }
                     for id in ids {
                         for (m, slot) in &mut self.linear {
@@ -4448,7 +4458,7 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     }
                 }
                 if let Some(t) = &mut self.takers {
-                    t.expired(cx, &ids);
+                    t.expired(cx, &ids)?;
                 }
                 for id in ids {
                     for (m, slot) in &mut self.linear {
@@ -4528,6 +4538,7 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                 };
                 feed.deliver(&msg);
                 if id == 0 {
+                    self.arb_tops.delivered(feed, &msg);
                     self.refilled(cx, &msg);
                 }
                 if id == 0
@@ -4577,32 +4588,13 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     && let Some((arb, slot, expiry)) = &mut self.arb
                 {
                     let now = cx.now();
-                    let feed = &self.feeds[0];
-                    let tops: BTreeMap<InstrumentId, BookTop> = self
-                        .arb_ids
-                        .iter()
-                        .copied()
-                        .map(|i| {
-                            let top = feed.top(i);
-                            (
-                                i,
-                                BookTop {
-                                    bid: top.bid,
-                                    ask: top.ask,
-                                },
-                            )
-                        })
-                        .collect();
-                    let d = discount(now, *expiry);
-                    arb.on_event(
-                        &mut AgentApi::new(slot, cx),
-                        &ArbEvent::Market {
-                            t: now,
-                            tops,
-                            discount: d,
-                            index,
-                        },
-                    );
+                    let d = match self.arb_discount {
+                        Some((t, e, d)) if (t, e) == (now, *expiry) => d,
+                        _ => discount(now, *expiry),
+                    };
+                    self.arb_discount = Some((now, *expiry, d));
+                    let mut api = AgentApi::new(slot, cx);
+                    self.arb_tops.offer(arb, &mut api, d, index);
                 }
             }
             Delivery::Report(agent, _) if self.muted(agent) => {}
@@ -4668,9 +4660,9 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     }
                 }
             },
-            Delivery::TakerFeed(agent, msg) => {
+            Delivery::TakerFeed(agent) => {
                 if let Some(t) = &mut self.takers {
-                    t.feed(cx, agent, &msg, self.index);
+                    t.feed(cx, agent, self.index)?;
                 }
             }
             // Lockstep deliveries: the lockstep hooks take them; a
@@ -4685,7 +4677,7 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     );
                 }
                 if let Some(t) = &mut self.takers {
-                    t.funding(cx, rate, mark);
+                    t.funding(cx, rate, mark)?;
                 }
             }
             Delivery::Requote(n) => {

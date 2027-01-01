@@ -148,6 +148,45 @@ pub struct Arbitrageur {
     look: bool,
     /// What the best package left at the last look.
     seen: Option<Decimal>,
+    /// What each strike read when it last gave no package.
+    quiet: Vec<Option<Quiet>>,
+    /// The last look.
+    looked: Option<Looked>,
+    /// The instant, the discount and the index of the last market data, if
+    /// no strike paid then.
+    nothing: Option<(SimTime, Decimal, Decimal)>,
+}
+
+/// What a strike read when it gave no package. The answer is a pure function
+/// of it, so the strike is not evaluated again until one of these changes:
+/// most market data is of another book.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Quiet {
+    /// The tops of the call, the put and the future.
+    tops: [BookTop; 3],
+    discount: Decimal,
+    /// The index and the instant, if the exact evaluation read them.
+    exact: Option<(Decimal, Timestamp)>,
+}
+
+/// The best edge a look found, with what it read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Looked {
+    t: SimTime,
+    tops: BTreeMap<InstrumentId, BookTop>,
+    discount: Decimal,
+    index: Decimal,
+    best: Option<Decimal>,
+}
+
+/// What an arbitrageur worked out of its strikes, for one alike
+/// ([`Arbitrageur::is_like`]): each answer is a pure function of what it
+/// read, which goes with it.
+#[derive(Debug, Clone)]
+pub struct Known {
+    nothing: Option<(SimTime, Decimal, Decimal)>,
+    quiet: Vec<Option<Quiet>>,
+    looked: Option<Looked>,
 }
 
 fn ms(t: SimTime) -> Timestamp {
@@ -184,6 +223,9 @@ impl Arbitrageur {
             max_packages: None,
             look: false,
             seen: None,
+            quiet: Vec::new(),
+            looked: None,
+            nothing: None,
         }
     }
 
@@ -206,6 +248,74 @@ impl Arbitrageur {
         (self.seen, self.params.tau)
     }
 
+    /// What it worked out of its strikes, for one alike.
+    #[must_use]
+    pub fn known(&self) -> Known {
+        Known {
+            nothing: self.nothing,
+            quiet: self.quiet.clone(),
+            looked: self.looked.clone(),
+        }
+    }
+
+    /// Whether `other` has its strikes, package and threshold: with the same
+    /// market data they work out the same.
+    #[must_use]
+    pub fn is_like(&self, other: &Self) -> bool {
+        let (a, b) = (&self.params, &other.params);
+        a.tau == b.tau && a.package == b.package && a.strikes == b.strikes
+    }
+
+    /// Whether a strike pays with `tops`, worked out from nothing kept.
+    #[must_use]
+    pub fn pays(
+        &self,
+        t: SimTime,
+        tops: &BTreeMap<InstrumentId, BookTop>,
+        discount: Decimal,
+        index: Decimal,
+    ) -> bool {
+        let ArbParams { tau, package, .. } = self.params;
+        let edge = |s| executable_edge(s, tops, discount, index, package, t);
+        self.params.strikes.iter().filter_map(edge).any(|e| e > tau)
+    }
+
+    /// Whether market data at `t` changes nothing in it, given that the tops
+    /// are those of its last: no strike paid, and nothing else moved.
+    #[must_use]
+    pub fn has_nothing(&self, t: SimTime, discount: Decimal, index: Decimal) -> bool {
+        self.working.is_none() && !self.look && self.nothing == Some((t, discount, index))
+    }
+
+    /// [`Self::has_nothing`], given that the tops are those of the last of
+    /// the one alike `known` is of.
+    #[must_use]
+    pub fn has_nothing_as(
+        &self,
+        known: &Known,
+        t: SimTime,
+        discount: Decimal,
+        index: Decimal,
+    ) -> bool {
+        self.working.is_none() && !self.look && known.nothing == Some((t, discount, index))
+    }
+
+    /// Puts what it worked out since in `known`, of one alike.
+    pub fn teach(&self, known: &mut Known) {
+        known.nothing = self.nothing;
+        known.quiet.clone_from(&self.quiet);
+        if self.looked != known.looked {
+            known.looked.clone_from(&self.looked);
+        }
+    }
+
+    /// Takes what one alike worked out: it decides the same as alone, without
+    /// working it out again.
+    pub fn learn(&mut self, known: &Known) {
+        self.quiet.clone_from(&known.quiet);
+        self.looked.clone_from(&known.looked);
+    }
+
     /// Starts no more packages: it only works the one under way to its end
     /// (ADR 0033, an actor about to be changed or removed).
     pub const fn wind_down(&mut self) {
@@ -220,6 +330,9 @@ impl Arbitrageur {
     pub fn roll(&mut self, strikes: Vec<StrikeTerms>) {
         self.params.strikes = strikes;
         self.working = None;
+        self.quiet.clear();
+        self.looked = None;
+        self.nothing = None;
     }
 
     /// The strikes of its chain.
@@ -392,6 +505,7 @@ impl Arbitrageur {
         discount: Decimal,
         index: Decimal,
     ) {
+        self.nothing = None;
         if self.working.is_some() {
             self.feed(api, &PackageEvent::Tick { at: ms(t) });
             self.retry_unwinds(api);
@@ -402,19 +516,57 @@ impl Arbitrageur {
         }
         if std::mem::take(&mut self.look) {
             let q = self.params.package;
-            let strikes = self.params.strikes.iter();
-            self.seen = strikes
-                .filter_map(|s| executable_edge(s, tops, discount, index, q, t))
-                .max();
+            self.seen = match &self.looked {
+                Some(l)
+                    if l.t == t
+                        && l.discount == discount
+                        && l.index == index
+                        && l.tops == *tops =>
+                {
+                    l.best
+                }
+                _ => {
+                    let strikes = self.params.strikes.iter();
+                    strikes
+                        .filter_map(|s| executable_edge(s, tops, discount, index, q, t))
+                        .max()
+                }
+            };
+            self.looked = Some(Looked {
+                t,
+                tops: tops.clone(),
+                discount,
+                index,
+                best: self.seen,
+            });
         }
         let at = ms(t);
         let deadline = t.checked_add(self.params.deadline).ok().map(ms);
-        for terms in &self.params.strikes {
+        self.quiet.resize(self.params.strikes.len(), None);
+        for (terms, quiet) in self.params.strikes.iter().zip(&mut self.quiet) {
+            let read = [&terms.call, &terms.put, &terms.future]
+                .map(|l| tops.get(&l.instrument).copied().unwrap_or_default());
+            if quiet.is_some_and(|q| {
+                q.tops == read && q.discount == discount && q.exact.is_none_or(|e| e == (index, at))
+            }) {
+                continue;
+            }
+            *quiet = None;
             // Most strikes have no edge before fees: they skip the exact
             // evaluation, which held the commands behind it (QA N116).
             if !may_pay(terms, tops, discount, self.params.package, self.params.tau) {
+                *quiet = Some(Quiet {
+                    tops: read,
+                    discount,
+                    exact: None,
+                });
                 continue;
             }
+            let none = Some(Quiet {
+                tops: read,
+                discount,
+                exact: Some((index, at)),
+            });
             let Some(input) = Self::input(terms, tops, discount, index, self.params.package, at)
             else {
                 continue;
@@ -423,9 +575,11 @@ impl Arbitrageur {
                 continue;
             };
             let Some(edge) = evaluation.executable() else {
+                *quiet = none;
                 continue;
             };
             if edge.expected_net.amount() <= self.params.tau {
+                *quiet = none;
                 continue;
             }
             let Ok(venue) = VenueId::new("xynthex") else {
@@ -468,6 +622,7 @@ impl Arbitrageur {
             self.working = Some(working);
             return;
         }
+        self.nothing = Some((t, discount, index));
     }
 
     /// Applies a plan event and carries out its actions.

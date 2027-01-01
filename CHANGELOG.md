@@ -8,8 +8,6 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [1.2.116] - 2027-01-01
-
 ### Added
 
 - The order book scrolls through every level of the feed, not 20 a side: the spread row stays in place, and "Best ask"
@@ -20,6 +18,20 @@ the project uses [Semantic Versioning](https://semver.org/).
 - A market maker takes up to 250 levels a side: one of one book had 128 and one of several books 20. The total of 7,300
   orders a second, the 5 % price band and the inventory limit stay, and a ladder that breaks one of them is refused with
   the cause and what to lower (ADR 0034, section 9).
+- The simulated clock falls behind less after each mark with many makers: an order is admitted from what its account's
+  other orders add up to, updated at each change, where they were all read again. The marks of a call and a put share
+  their calculation. No result of a run changes.
+- Each arbitrageur brings its books up to date when it looks at them, where every message of its feed was an event, and
+  those with the same strikes and terms work them out once. A run with many of them falls behind less, and gives the
+  same result. Those with the same fixed latency share one copy of the books.
+
+## [1.2.117] - 2027-01-01
+
+### Changed
+
+- The simulated clock falls behind less after each mark: the arbitrageur keeps the best prices of its books and looks
+  again only at the strikes whose prices changed, where it read every book again at each message. No result of a run
+  changes.
 
 ## [1.2.116] - 2027-01-01
 

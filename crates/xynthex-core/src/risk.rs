@@ -1714,13 +1714,7 @@ impl LedgeredExchange<Gate> {
     ) -> Result<(), AdmissionReject> {
         // Only the account's own orders reach the check, which filters by
         // account anyway (XM3-18b: no copy of the whole table per input).
-        let resting: Vec<OrderEntry> = self
-            .exchange()
-            .table()
-            .iter()
-            .filter(|e| e.account == order.account)
-            .copied()
-            .collect();
+        let resting = self.exchange().table().of_account(order.account);
         let (exchange, ledger) = self.parts();
         exchange.admission_mut().check(
             ledger, &resting, order, limit, bounded, replacing, prices, view,

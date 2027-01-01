@@ -19,7 +19,7 @@ use xynthex_scenarios::run_files::{
     rfull_manifest, write_rfull_run,
 };
 use xynthex_scenarios::takers::{
-    LIMIT_FIRST, PARITY_FIRST, RELATION_FIRST, SIGNAL_FIRST, TakerProfile,
+    LIMIT_FIRST, PARITY_FIRST, ParitySpec, RELATION_FIRST, SIGNAL_FIRST, TakerProfile,
 };
 use xynthex_types::{Decimal, SimDuration};
 
@@ -255,4 +255,52 @@ fn a_live_run_with_the_takers_trades_replays_and_resimulates() {
     let results = m.results.unwrap();
     assert_eq!(r.input_hash, results.input_hash);
     assert_eq!(r.output_hash, results.output_hash);
+}
+
+/// Arbitrageurs alike with one fixed latency, which share their books and
+/// what they work out, beside one with another threshold, one of another
+/// chain and two with another latency: the hashes and the counts are those
+/// of each on its own books (1.2.116).
+#[test]
+fn arbitrageurs_alike_do_what_each_did_alone() {
+    let mut cfg = RFullConfig::hosted_market(7, 60);
+    cfg.strikes.count = 2;
+    let t = cfg.takers.as_mut().unwrap();
+    let mut one = t.parity[0];
+    one.tau = Decimal::new(5, 4);
+    one.max_packages = 1_000;
+    // The one that asks for more looks first.
+    let mut all = vec![t.parity[0]];
+    all.extend([one; 4]);
+    all.push(ParitySpec { rank: 1, ..one });
+    // Two that look at every message, one with the books of a millisecond
+    // before the other's, often at the same instant.
+    for ms in [1, 2] {
+        let mut each = one;
+        each.latency.market_data = LatencyModel::Fixed(SimDuration(ms * MS));
+        each.scan = SimDuration(0);
+        all.push(each);
+    }
+    t.parity = all;
+    // Takers who only buy, most of them futures, take them off the parity.
+    for n in t.noise.iter_mut().take(2) {
+        (n.mean_gap, n.buy_per_mille) = (SimDuration(100 * MS), 1_000);
+        (n.min_lots, n.max_lots) = (400, 500);
+        n.weights.spot = 0;
+        n.weights.option = 0;
+        n.weights.perpetual = 1;
+        n.weights.future = 20;
+    }
+    let run = run_with_mode(&cfg, &mut Afap, true);
+    let c = run.takers.unwrap();
+    let hash = run.tape.output_hash.map(|b| format!("{b:02x}")).concat();
+    assert!(c.parity_started > 10, "{c:?}");
+    assert_eq!(
+        (c.parity_scans, c.relation_scans, hash.as_str()),
+        (
+            191_635,
+            3_701,
+            "cbcabf4bc673cf5f921bbf7b664719cb941c6cedcf52c13eb836fe37b9be4cc1"
+        )
+    );
 }

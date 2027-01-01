@@ -242,6 +242,62 @@ fn a_look_shows_the_best_edge_and_changes_nothing() {
     assert_eq!(looked.arb.started(), 1);
 }
 
+/// What one worked out serves one alike: it decides and shows the same as
+/// alone, with the same books and with others at the same instant. One with
+/// another threshold or package takes nothing.
+#[test]
+fn one_alike_decides_the_same_with_what_another_worked_out() {
+    let event = |put: BookTop| ArbEvent::Market {
+        t: SimTime::from_millis(5_000).unwrap(),
+        tops: BTreeMap::from([
+            (CALL, top(590, 610)),
+            (PUT, put),
+            (FUT, top(10_150, 10_160)),
+        ]),
+        discount: d("1"),
+        index: d("101"),
+    };
+    let puts = [top(490, 510), top(430, 450), top(500, 520)];
+    let mut sent = 0;
+    for tau in ["0.01", "0.2", "5"] {
+        for first in puts {
+            for second in puts {
+                let (mut one, mut alone, mut told) = (run("5"), run(tau), run(tau));
+                // One that never sends, so what it knows is of its strikes.
+                one.arb.look();
+                one.send(event(first));
+                assert_eq!(told.arb.is_like(&one.arb), tau == "5");
+
+                let mut same = run(tau);
+                same.arb.look();
+                same.send(event(first));
+                let known = same.arb.known();
+                assert!(told.arb.is_like(&same.arb));
+                // With the same books, one that learns of no edge has none.
+                let (t, one, index) = (SimTime::from_millis(5_000).unwrap(), d("1"), d("101"));
+                let nothing = told.arb.has_nothing_as(&known, t, one, index);
+                assert_eq!(nothing, !same.arb.is_working());
+                assert_eq!(same.arb.has_nothing(t, one, index), nothing);
+                assert!(!told.arb.has_nothing_as(&known, t, one, d("102")));
+                assert!(!told.arb.has_nothing_as(&known, t, d("0.9"), index));
+                assert!(
+                    !told
+                        .arb
+                        .has_nothing_as(&known, SimTime(t.0 + 1), one, index)
+                );
+                told.arb.learn(&known);
+                alone.arb.look();
+                told.arb.look();
+                let orders = alone.send(event(second));
+                assert_eq!(told.send(event(second)), orders);
+                assert_eq!(told.arb.look(), alone.arb.look());
+                sent += orders.len();
+            }
+        }
+    }
+    assert!(sent > 0);
+}
+
 #[test]
 fn a_rejected_leg_unwinds_the_others_at_market() {
     let mut r = run("0.1");
@@ -386,4 +442,64 @@ fn a_skipped_strike_never_pays() {
         }
     }
     assert!(skipped > 500 && paid > 100, "{skipped} {paid}");
+}
+
+/// An arbitrageur keeps what each strike read when it gave no package. Over
+/// a long run of market data it sends what one that has just started sends
+/// at each: nothing it keeps hides an edge, whatever changed since.
+#[test]
+fn what_a_strike_read_never_hides_an_edge() {
+    let mut x = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = |n: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x % n
+    };
+    let (mut call, mut put, mut future) = (top(600, 610), top(490, 500), top(10_120, 10_130));
+    let (mut discount, mut index, mut now) = (d("0.99"), d("101.4037"), 5_000_u64);
+    let mut kept = run("0.1");
+    let (mut sent, mut quiet) = (0, 0);
+    for _ in 0..20_000 {
+        match next(8) {
+            0 => call = top(590 + u128::from(next(20)), 610 + u128::from(next(20))),
+            1 => put = top(480 + u128::from(next(20)), 500 + u128::from(next(20))),
+            2 => future = top(10_100 + 5 * u128::from(next(12)), 10_170),
+            3 => discount = d("0.98") + Decimal::new(i64::try_from(next(20)).unwrap(), 3),
+            // Fees are of the index: far enough to close an edge or open it.
+            4 => index = d("20") + Decimal::from(next(200)),
+            5 => now += 1,
+            // The size of a leg alone: too small, or enough.
+            6 => {
+                call.ask = call
+                    .ask
+                    .map(|(p, _)| (p, Lots(if next(2) == 0 { 1 } else { 1_000 })))
+            }
+            // The same again.
+            _ => {}
+        }
+        let mut fresh = run("0.1");
+        let at = SimTime::from_millis(now).unwrap();
+        let [one, other] = [&mut kept, &mut fresh].map(|r| {
+            r.sink.now = at;
+            r.send(ArbEvent::Market {
+                t: at,
+                tops: BTreeMap::from([(CALL, call), (PUT, put), (FUT, future)]),
+                discount,
+                index,
+            })
+            .iter()
+            .map(shape)
+            .collect::<Vec<_>>()
+        });
+        assert_eq!(one, other);
+        if one.is_empty() {
+            quiet += 1;
+        } else {
+            // It works its package now: another starts in its place.
+            sent += 1;
+            kept.arb = run("0.1").arb;
+        }
+    }
+    assert!(sent > 200 && quiet > 2_000, "{sent} {quiet}");
 }
