@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A WebSocket connection subscribed to the account with no order session gets `adlClose` and `liquidationStatus`, as
+  the gateway design says: it saw its position change with no reason. One with both hears each once.
+
 ## [1.2.121] - 2027-01-01
 
 ### Changed
