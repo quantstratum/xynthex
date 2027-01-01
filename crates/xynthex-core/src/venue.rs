@@ -2750,8 +2750,9 @@ impl Venue {
 
     /// Sends `qty` as privileged IOC orders of [`Owner::Liquidation`]: no
     /// rate limit, no pre-trade check, no latency (ADR 0014 section 3). One
-    /// order, or as many as it takes when `qty` is over the instrument's
-    /// `max_qty`, which binds these orders as any other (QA P72).
+    /// order, or several when `qty` is over the instrument's `max_qty`,
+    /// which binds these orders as any other (QA P72, P73): at most
+    /// [`MAX_CLOSE_ORDERS`], and the next pass goes on with the rest.
     #[expect(
         clippy::too_many_arguments,
         reason = "one order's fields and the step's state"
@@ -2776,8 +2777,11 @@ impl Venue {
             .spec()
             .max_qty;
         let mut left = qty.0;
-        while left > 0 {
-            let part = left.min(most.0.max(1));
+        for _ in 0..MAX_CLOSE_ORDERS {
+            let part = left.min(most.0);
+            if part == 0 {
+                break;
+            }
             left = left.checked_sub(part).ok_or("liquidation size underflow")?;
             self.submit_one(
                 seq,
@@ -2844,6 +2848,10 @@ impl Venue {
         Ok(())
     }
 }
+
+/// The most orders one pass sends to close one position, or to sell the XYZ of
+/// an account (QA P73): ten times an instrument's `max_qty`.
+const MAX_CLOSE_ORDERS: u32 = 10;
 
 /// The cushion over maintenance of `target`, a share of it.
 const fn buffer_of(target: Target) -> Decimal {

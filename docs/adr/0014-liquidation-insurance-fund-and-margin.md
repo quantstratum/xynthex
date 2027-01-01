@@ -302,18 +302,22 @@ or when `L` is `Recovered`; any part the draw does not need returns to
 the free balance. Taped: `InsuranceEarmark` (account, amount, set or
 released).
 
-**The order size (QA P72).** The orders of a pass are bound by the
+**The order size (QA P72, P73).** The orders of a pass are bound by the
 instrument's `max_qty`, as any other order, and until 1.2.121 a pass
 ignored it. When the visible bids did not reach the need, the spot sale
 asked for the whole holding: with more than `max_qty` lots of XYZ (1,000
 XYZ in the live market) the order was refused at every pass, no XYZ was
 ever sold, and the plan closed the account's positions in its place. A plan
 order of more than `max_qty` lots, which needs that much visible within the
-cap, was refused in the same way. Since then:
+cap, was refused in the same way: a second account with one large order near
+the mark kept the first from being closed. Since then:
 
 - a spot sale or a plan order over `max_qty` goes in several IOC orders, one
   after the other in the same pass, so the residual of the pass sees what the
-  book could take, and a position is not deleveraged for a refused order;
+  book could take, and a position is not deleveraged for a refused order. A
+  pass sends at most ten for each position and ten for the XYZ, so its work
+  is bounded; the next pass goes on with the rest. The plan record keeps the
+  size planned;
 - a spot sale whose bids do not reach the need asks for the holding, but no
   more than those bids show or than `max_qty`, whichever is more. It is not
   held to what the bids show: an iceberg hides a part, and levels past

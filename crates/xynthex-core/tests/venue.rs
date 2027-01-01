@@ -1834,38 +1834,101 @@ fn a_sale_over_the_order_size_goes_in_several_orders() {
     assert_eq!(sold, 2_400_000);
 }
 
-/// QA P72: the plan's order on a position over `max_qty` closes what the
-/// book offers, and auto-deleveraging, which sends no order, has no such
-/// bound.
-#[test]
-fn a_position_over_the_order_size_is_closed_by_the_plan_or_by_adl() {
-    for offered in [true, false] {
-        let fund = if offered { 5_000_000 * USDC } else { 0 };
-        let mut r = adl_run_on(
-            &[(L, RICH, 0), (C1, 10 * RICH, 0), (C2, 100 * RICH, 0)],
-            fund,
-            dec!(0.5),
-            &[(L, C1, FUT, 600_000), (L, C1, FUT, 600_000)],
-        );
-        assert_eq!(r.q(L, FUT), -1_200_000);
-        if offered {
-            let ask = (r.mark(FUT) / dec!(0.01))
-                .ceil()
-                .to_string()
-                .parse::<u128>()
-                .unwrap();
-            for cl in 9..11 {
-                r.step(
-                    sec(2),
-                    order(C2, cl, FUT, Side::Sell, ask, 600_000, Tif::Gtc),
-                );
-            }
+/// A run where `L` is short `lots` of the future, due at 2 s with a loss of
+/// two USDC a lot, and the fund ample or empty.
+fn short_future(lots: u64, fund: i128) -> Run {
+    let mut parts = Vec::new();
+    let mut left = lots;
+    while left > 0 {
+        let part = left.min(1_000_000);
+        parts.push((L, C1, FUT, part));
+        left -= part;
+    }
+    let grants = [
+        (L, 2 * i128::from(lots) * USDC / 3, 0),
+        (C1, 100 * RICH, 0),
+        (C2, 1_000 * RICH, 0),
+    ];
+    adl_run_on(&grants, fund, dec!(0.5), &parts)
+}
+
+impl Run {
+    /// `C2` offers `lots` of the future at its mark, in orders of at most
+    /// `max_qty`.
+    fn offer_future(&mut self, mut lots: u64) {
+        let ask = (self.mark(FUT) / dec!(0.01))
+            .ceil()
+            .to_string()
+            .parse::<u128>()
+            .unwrap();
+        let mut cl = 500;
+        while lots > 0 {
+            let part = lots.min(1_000_000);
+            self.step(sec(2), order(C2, cl, FUT, Side::Sell, ask, part, Tif::Gtc));
+            lots -= part;
+            cl += 1;
         }
+    }
+}
+
+/// The liquidation orders of `out` the exchange took, in lots.
+fn forced(out: &[VenueOutput]) -> Vec<u64> {
+    out.iter()
+        .filter_map(|o| match o {
+            VenueOutput::Core(CoreOutput::Accepted {
+                owner: Owner::Liquidation,
+                qty,
+                ..
+            }) => Some(qty.0),
+            _ => None,
+        })
+        .collect()
+}
+
+/// QA P73: a book that offers more than `max_qty` within the cap closes the
+/// position in several orders of one pass. One order for it all was refused,
+/// so a second account with a large offer kept the first from being closed.
+#[test]
+fn a_close_over_the_order_size_goes_in_several_orders() {
+    for (lots, orders) in [
+        (1_000_000, vec![1_000_000]),
+        (1_000_001, vec![1_000_000, 1]),
+        (2_500_000, vec![1_000_000, 1_000_000, 500_000]),
+    ] {
+        let mut r = short_future(lots, 100 * RICH);
+        r.offer_future(lots);
         let out = r.liquidate(2);
         assert_eq!(refused_orders(&out), 0, "{out:?}");
-        assert_eq!(r.q(L, FUT), 0, "offered {offered}");
-        assert_eq!(adl_of(&out).is_some(), !offered);
+        assert_eq!(forced(&out), orders);
+        assert_eq!(r.q(L, FUT), 0, "{lots}");
+        assert_eq!(outcome_of(&out, L), Some(Outcome::ClosedCovered), "{lots}");
     }
+}
+
+/// QA P73: a pass sends at most ten orders on one position, and the next
+/// pass closes the rest.
+#[test]
+fn a_close_sends_a_bounded_number_of_orders_a_pass() {
+    let mut r = short_future(10_500_000, 100 * RICH);
+    r.offer_future(10_500_000);
+    let out = r.liquidate(2);
+    assert_eq!(refused_orders(&out), 0);
+    assert_eq!(forced(&out), vec![1_000_000; 10]);
+    assert_eq!(r.q(L, FUT), -500_000);
+    assert_eq!(outcome_of(&out, L), Some(Outcome::Open));
+    let out = r.liquidate(3);
+    assert_eq!(forced(&out), vec![500_000]);
+    assert_eq!(r.q(L, FUT), 0);
+}
+
+/// Auto-deleveraging sends no order: `max_qty` does not bind it.
+#[test]
+fn adl_closes_a_position_over_the_order_size() {
+    let mut r = short_future(1_200_000, 0);
+    let out = r.liquidate(2);
+    assert!(adl_of(&out).is_some());
+    assert!(forced(&out).is_empty());
+    assert_eq!(r.q(L, FUT), 0);
 }
 
 /// XYZ at liquidation value above the derivative loss: no shortfall, no
