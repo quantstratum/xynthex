@@ -392,6 +392,12 @@ fn a_deep_ladder_is_kept_and_a_refusal_says_what_to_lower() {
             "the ladder: one whole side is 2,500 lots and the inventory limit 2,499 lots: lower the \
              levels or the size, or raise the limit",
         ),
+        // N265: what counts is the sum.
+        (
+            vec![("limit", json!(1)), ("pastLimit", json!(2_498))],
+            "the ladder: one whole side is 2,500 lots and the inventory limit with the lots past it \
+             2,499 lots: lower the levels or the size, or raise the limit",
+        ),
         (
             vec![("step", json!(20))],
             "the ladder: its farthest level, with the half spread and the skew, is 5.11% from the \
