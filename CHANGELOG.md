@@ -11,7 +11,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 ### Added
 
 - The admin panel warns, in Actors and in the form of a market maker, when the inventory limits of the active market
-  makers of a future add up to less than 250,000 lots, in this run or in the next one.
+  makers of a future add up to less than 250,000 lots, in this run or in the next one. The message of a save that
+  changes one of them says it too, and screen readers hear both.
 
 ### Fixed
 

@@ -8,6 +8,7 @@ import { Dialog } from './parts';
 import {
   actorsOf,
   bookOf,
+  changedInventory,
   closeNow,
   cutBy,
   differences,
@@ -166,6 +167,13 @@ const without = (drafts: Drafts, gone: readonly (readonly [string, unknown])[]):
 };
 const namesOf = (gone: ReturnType<typeof goneOf>) =>
   [...new Set(gone.map(([, d]) => d.like?.from ?? d.name))].join(', ');
+
+/** The notice of what the makers of the futures may hold, in this run too when `running`. */
+const lowOf = (of: Roster, running: boolean) =>
+  lowInventory(
+    running ? inventoryOf(of.running.actors) : null,
+    inventoryOf(of.problem === null ? of.actors : of.factory),
+  );
 
 function Body({
   live,
@@ -374,12 +382,18 @@ function Body({
       setPicked(new Set());
       setOpen(null);
       const fixed = roster.problem !== null && actors !== null;
+      // The page's own notice is out of view, and not read out.
+      const low = changedInventory(roster, after) ? lowOf(after, !over) : null;
       setNotice({
-        text: `${now.length === 0 ? said : takenText(after, now, roster)}${fixed ? ' The next run starts with the saved actors.' : ''}`,
+        text: [
+          now.length === 0 ? said : takenText(after, now, roster),
+          ...(fixed ? ['The next run starts with the saved actors.'] : []),
+          ...(low === null ? [] : [low]),
+        ].join(' '),
         error: false,
       });
     },
-    [roster, runId, editing, onDrafts, rebase],
+    [roster, runId, over, editing, onDrafts, rebase],
   );
   /** What was typed of an actor: over the roster it was typed over only. */
   const saveDraft = useCallback(
@@ -540,13 +554,7 @@ function Body({
   const closing = open?.kind === 'close' && takes ? standingOf(roster, open.id) : null;
   const rest = closing?.state === 'closing' ? closing : null;
   /** What the market makers may hold: of this run, its changes included, and of the next one. */
-  const low =
-    roster === null
-      ? null
-      : lowInventory(
-          stale || over ? null : inventoryOf(roster.running.actors),
-          inventoryOf(roster.problem === null ? roster.actors : roster.factory),
-        );
+  const low = roster === null ? null : lowOf(roster, !stale && !over);
   const pickable = [...new Set(shown.flatMap((a) => (a.entry === null ? [] : [a.entry.id])))];
   const allPicked = pickable.length > 0 && pickable.every((id) => picked.has(id));
 
