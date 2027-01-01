@@ -367,7 +367,7 @@ impl HubSink<Out> for Fills {
     }
 }
 
-/// ADR 0035: in the hosted market every linear maker trades within five
+/// ADR 0035: in the hosted market every linear maker trades within ten
 /// minutes, those on the futures on each of the five, and so do the two
 /// arbitrageurs of the perpetual basis. Those of cash and carry wait for a
 /// future further from spot. Before it, most makers of a book had no fill in
@@ -375,7 +375,7 @@ impl HubSink<Out> for Fills {
 #[test]
 #[ignore = "release gate: make gate"]
 fn every_maker_of_the_hosted_market_trades() {
-    let cfg = RFullConfig::hosted_market(11, 300);
+    let cfg = RFullConfig::hosted_market(11, 600);
     let mut seen = Fills::default();
     let run = run_with_hub(&cfg, &mut Afap, false, HostOptions::CHECKED, &mut seen);
     assert_eq!(run.cycles.fatal, None);

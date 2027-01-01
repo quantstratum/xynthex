@@ -284,13 +284,14 @@ verifier, on the shared Linux host of ADR 0034, whose row of the factory roster 
 | seed | | run, wall | run, peak | replay, peak | replay, wall | folder |
 |---|---|---:|---:|---:|---:|---:|
 | 42 | before | 295 s | 486 MB | 443 MB | 132 s | 671 MB |
-| 42 | now | 248 s | 609 MB | 653 MB | 110 s | 690 MB |
+| 42 | now | 206 s | 609 MB | 654 MB | 94 s | 690 MB |
 | 11 | before | 250 s | 537 MB | 493 MB | 131 s | 774 MB |
-| 11 | now | 262 s | 684 MB | 745 MB | 112 s | 797 MB |
+| 11 | now | 173 s | 702 MB | 766 MB | 63 s | 820 MB |
 
 The estimate of orders falls and the cost rises: the estimate counts levels, and
 there are fewer, but the makers now trade, and a fill is an order more. A run is
-4.6 times faster than the clock. The times vary with what else the host does.
+5.8 times faster than the clock. The times vary with what else the host does, and those of "now" have the
+faster core of 1.2.118, which those of "before" do not: with 1.2.117 they were 248 and 262 s.
 
 **The limit of orders does not bound the folder.** ADR 0034 measured at most
 1.5 GB at 7,300 orders a second. With 43 more retail traders of an order every 50

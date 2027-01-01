@@ -988,11 +988,13 @@ fn the_limit_of_orders_is_of_what_runs_now() {
 
 /// Arbitrageurs added, given another latency, stopped and started again
 /// while the run goes on, with messages on their way to them, do what they
-/// did when each message of their feeds was an event: the hash is of that
-/// version (1.2.116).
+/// did when each message of their feeds was an event: the hash is of the
+/// market of ADR 0035 with that version (1.2.117).
 #[test]
 fn arbitrageurs_change_with_messages_on_their_way() {
-    let (parity, relation) = ("arb-parity-1", "arb-relation-1");
+    // The third of cash and carry has no package under way when it changes:
+    // it asks for more than there is until the second change.
+    let (parity, relation) = ("arb-parity-1", "arb-relation-3");
     let latency = |fixed: u64, mean: u64| json!({ "floorNs": fixed, "meanNs": mean });
     let set = |s: &RosterStore, id: &str, data: Value, tau: &str| {
         let doc = now(s, &[id], |a| {
@@ -1036,7 +1038,7 @@ fn arbitrageurs_change_with_messages_on_their_way() {
         ),
         (
             26,
-            Box::new(|s| set(s, relation, latency(700_000_000, 0), "0.001")),
+            Box::new(|s| set(s, relation, latency(700_000_000, 0), "5")),
         ),
         (
             40,
@@ -1082,10 +1084,10 @@ fn arbitrageurs_change_with_messages_on_their_way() {
             .sum::<usize>()
     });
     assert!(traded.iter().sum::<usize>() > 0, "one trades: {traded:?}");
-    assert_eq!(ran.looks, (6_583, 8_224));
+    assert_eq!(ran.looks, (36_698, 20_056));
     assert_eq!(
         ran.hash,
-        "97909449920abaf6938a655a2c54589ce79d37e8f1dad9f0af9d25281f31602b"
+        "28c299c10ab72603a4d1fa3db4097fc4a4cc03f2bf7c6005b94639479b56ac1e"
     );
 }
 
