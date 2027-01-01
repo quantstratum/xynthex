@@ -226,6 +226,23 @@ describe('the overview after a change of the run', () => {
   });
 });
 
+describe('a detail opened over another (N264)', () => {
+  it.each([
+    ['#actors', 'mm-spot-1', 'mm-perp-1'],
+    ['#accounts', '100001', '100000'],
+  ])('%s: closed, it leaves the focus on its own row', async (hash, first, second) => {
+    service(hash);
+    const u = userEvent.setup();
+    render(<Admin />);
+    await u.click(await screen.findByRole('button', { name: first }));
+    await u.click(screen.getByRole('button', { name: second }));
+    screen.getByRole('heading', { name: second });
+    await u.keyboard('{Escape}');
+    expect(screen.queryByRole('complementary')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: second }));
+  });
+});
+
 describe('the actors', () => {
   it('are listed by family and book, and open with their parameters', async () => {
     service('#actors');

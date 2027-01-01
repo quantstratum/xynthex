@@ -264,7 +264,8 @@ account's `adlClose` reports in their place in the store (`type`
 with the fills; any value but `true` or `false` is 400 `Unsupported`.
 A liquidation order's fill already shows as a fill with `session` 0;
 the route's description says so. The account view does not list them:
-it is a state, and the closes are events with their own paging.
+it is a state, and the closes are events with their own paging. The
+WebSocket view sends each one as it happens (gateway.md 13.8.4).
 
 ### 7. Per instrument Greeks in market data, when asked
 
