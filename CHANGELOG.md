@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.120] - 2027-01-01
+
 ### Fixed
 
 - A click on a level of the order book takes the price there was as it was pressed, where a row that changed before the
