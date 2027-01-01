@@ -143,7 +143,7 @@ fn a_kept_roster_starts_the_next_run_and_the_factory_one_comes_back() {
     );
     let (m, t) = (next.market.unwrap(), next.takers.clone().unwrap());
     assert_eq!(m.linear_makers.spot.as_slice().len(), 2);
-    assert_eq!((t.noise.len(), next.noise_traders), (45, 45));
+    assert_eq!((t.noise.len(), next.noise_traders), (51, 51));
     assert_eq!(t.parity[0].tau, Decimal::new(2, 2));
     next.validate_serve().unwrap();
 
@@ -590,7 +590,7 @@ fn actors_that_send_too_many_orders_together_are_refused() {
         panic!("{refused:?}");
     };
     assert!(
-        reason.starts_with("all active actors together would send about 23,")
+        reason.starts_with("all active actors together would send about 22,")
             && reason.ends_with(" orders a second: the most is 7,300"),
         "{reason}"
     );

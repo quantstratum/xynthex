@@ -4028,7 +4028,7 @@ mod tests {
             .expect("manifest")
             .fundamental
             .version,
-            crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE,
+            crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_FAIR,
             "recorded, so a replay rebuilds the grid, the makers, the takers, their activity, the desks' terms and the transient impact"
         );
         // The first run, at the preset's 09:00 UTC: the next grid instant

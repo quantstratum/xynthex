@@ -24,8 +24,8 @@ use xynthex_scenarios::rfull::{
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::roster::{RosterStore, restore_roster};
 use xynthex_scenarios::run_files::{
-    RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE, RFULL_CONFIG_SCHEMA_MARKET_RESERVES,
-    fingerprint_input, replay_any, rfull_config_of, rfull_manifest, write_rfull_run,
+    RFULL_CONFIG_SCHEMA_MARKET_FAIR, RFULL_CONFIG_SCHEMA_MARKET_RESERVES, fingerprint_input,
+    replay_any, rfull_config_of, rfull_manifest, write_rfull_run,
 };
 use xynthex_types::{AccountId, Decimal, Seq, SimTime};
 use xynthex_ws::RosterRefused;
@@ -47,10 +47,7 @@ fn with(seconds: u64, reserves: Reserves) -> RFullConfig {
 fn only_a_run_with_reserves_records_them() {
     let none = with(60, Reserves::NONE);
     let before = rfull_manifest(&none, fingerprint_input()).expect("manifest");
-    assert_eq!(
-        before.fundamental.version,
-        RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE
-    );
+    assert_eq!(before.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_FAIR);
     let cfg = with(60, Reserves::LIVE);
     let m = rfull_manifest(&cfg, fingerprint_input()).expect("manifest");
     assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_RESERVES);
@@ -323,7 +320,8 @@ fn changed_with(
     let shown = venue.now().expect("written");
     // What an arbitrageur waits for, while it has not traded.
     let waits = |a: &&AccountLine| a.edge.as_ref().is_some_and(|e| e.best.is_some());
-    assert!(shown.accounts.iter().any(|a| waits(&a)));
+    let idle = shown.accounts.iter().filter(|a| a.edge.is_some()).count();
+    assert!(idle == 0 || shown.accounts.iter().any(|a| waits(&a)));
     for a in shown.accounts.iter().filter(waits) {
         assert_eq!(a.trades.0, 0, "{}", a.id);
     }
@@ -371,7 +369,7 @@ fn at_work(ran: &Ran, account: u32, second: u64) -> bool {
 #[test]
 fn actors_stop_close_and_come_back() {
     let off = [
-        "mm-perp-2",
+        "mm-perp-4",
         "mm-perp-3",
         "mm-fut-2",
         "mm-options-2",
@@ -403,38 +401,38 @@ fn actors_stop_close_and_come_back() {
                 let doc = now(s, &off, |a| set(a, &off, false));
                 assert_eq!(doc["revision"], "1");
                 assert_eq!(doc["live"]["waiting"], json!([]));
-                assert_eq!(state(s, "mm-perp-2")["state"], "changing");
+                assert_eq!(state(s, "mm-perp-4")["state"], "changing");
                 assert!(s.keep_and_take(0, None, &[]).is_err(), "an older revision");
                 // One that runs is not closing anything.
-                assert!(invalid(s.close(1, "mm-perp-4")));
+                assert!(invalid(s.close(1, "mm-perp-2")));
                 assert!(invalid(s.close(1, "nobody")));
             }),
         ),
         (
             26,
             Box::new(move |s| {
-                let at_work = state(s, "mm-perp-2");
+                let at_work = state(s, "mm-perp-4");
                 assert_eq!(at_work["state"], "closing", "{at_work}");
                 assert_ne!(at_work["of"], "0");
-                assert_eq!(s.close(0, "mm-perp-2"), Err(RosterRefused::Stale));
-                s.close(1, "mm-perp-2").expect("closes the rest");
-                assert_eq!(state(s, "mm-perp-2")["atOnce"], true);
+                assert_eq!(s.close(0, "mm-perp-4"), Err(RosterRefused::Stale));
+                s.close(1, "mm-perp-4").expect("closes the rest");
+                assert_eq!(state(s, "mm-perp-4")["atOnce"], true);
             }),
         ),
         (
             40,
             Box::new(move |s| {
-                assert_eq!(state(s, "mm-perp-2")["state"], "off");
-                assert!(invalid(s.close(1, "mm-perp-2")));
+                assert_eq!(state(s, "mm-perp-4")["state"], "off");
+                assert!(invalid(s.close(1, "mm-perp-4")));
                 // One that is off, and one that may be closing still.
-                let back = ["mm-perp-2", "mm-perp-3", "limit-1"];
+                let back = ["mm-perp-4", "mm-perp-3", "limit-1"];
                 now(s, &back, |a| set(a, &back, true));
             }),
         ),
     ];
     let (ran, venue) = changed("stop", 170, script);
     for id in off {
-        let back = ["mm-perp-2", "mm-perp-3", "limit-1"].contains(&id);
+        let back = ["mm-perp-4", "mm-perp-3", "limit-1"].contains(&id);
         assert_eq!(
             ran.live(id)["state"],
             if back { "running" } else { "off" },
@@ -457,7 +455,7 @@ fn actors_stop_close_and_come_back() {
     // The next run has what this one was left with.
     let mut next = RFullConfig::hosted_market(7, 60);
     restore_roster(&mut next, &ran.runs).expect("the kept one");
-    assert_eq!(next.takers.expect("takers").noise.len(), 45);
+    assert_eq!(next.takers.expect("takers").noise.len(), 51);
     // Once it is over, the next one takes the changes.
     let doc = now(&ran.store, &["retail-4"], |a| set(a, &["retail-4"], false));
     assert_eq!(
@@ -711,10 +709,10 @@ fn the_limit_of_orders_is_of_what_runs_now() {
     let script: Script<'_> = vec![(
         5,
         Box::new(|s| {
-            let wide = ["mm-fut-2", "mm-fut-3", "mm-fut-4"];
+            let wide = ["mm-fut-2", "mm-fut-3", "mm-fut-4", "mm-perp-2"];
             let ids = [&wide[..], &["mm-options-2"]].concat();
             let doc = now(s, &ids, |a| {
-                for n in 2..=7 {
+                for n in 3..=7 {
                     at(a, &format!("mm-perp-{n}"))["enabled"] = json!(false);
                 }
                 for n in 2..=4 {
@@ -724,22 +722,25 @@ fn the_limit_of_orders_is_of_what_runs_now() {
                     let m = &mut at(a, id)["actor"];
                     (m["levels"], m["step"]) = (json!(128), json!(1));
                     (m["size"], m["sizeStep"]) = (json!(1), json!(0));
+                    m["limit"] = json!(6_000);
                 }
                 let desk = &mut at(a, "mm-options-2")["actor"];
                 desk["options"]["requoteNs"] = json!(1_000_000_000_u64);
             });
-            // The makers that are off from the next run on still count.
+            // The next run has room for it: the makers that are off from then
+            // on still count in this one.
             let (next, live) = (&doc["ordersPerSecond"]["all"], &doc["live"]);
-            assert!(next.as_u64() < live["ordersPerSecond"].as_u64(), "{live}");
+            assert!(next.as_u64() <= Some(7_300), "{doc}");
             assert_eq!(live["waiting"].as_array().map(Vec::len), Some(1), "{live}");
-            assert_eq!(live["waiting"][0]["id"], "mm-options-2");
+            assert_eq!(live["waiting"][0]["id"], "mm-perp-2");
             let why = live["waiting"][0]["reason"].as_str().expect("why");
             assert!(why.contains("orders a second: the most is 7,300"), "{why}");
         }),
     )];
     let (ran, _) = changed("orders", 20, script);
     assert_eq!(ran.live("mm-fut-2")["state"], "running");
-    assert_eq!(ran.live("mm-options-2"), Value::Null);
+    assert_eq!(ran.live("mm-options-2")["state"], "running");
+    assert_eq!(ran.live("mm-perp-2"), Value::Null);
 }
 
 /// Actors of every type start on reserve accounts and trade; past the

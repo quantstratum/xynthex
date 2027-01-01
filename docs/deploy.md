@@ -284,9 +284,10 @@ goes back to the actors of the build; to go back to `XYNTHEX_SPEED`, remove
 The actors together have a limit: about 7,300 orders a second, by the estimate
 of ADR 0034. It protects this deployment: `serve` and its verifier share 4 GB,
 and the volume keeps 20 runs. A run of 20 minutes with the actors of the build
-(4,187 by that estimate) measured 671 and 774 MB of folder and a verifier of 443
-and 493 MB, with two seeds; at the limit, at most 1.5 GB and 1.0 GB. So 20 kept
-runs take about 15 GB, and up to 30 GB at the limit. A stored roster over the limit is not used: the run has the
+(2,922 by that estimate) measured 779 and 897 MB of folder and a verifier of 720
+and 818 MB, with two seeds. So 20 kept runs take about 17 GB. The limit is not a
+bound on the folder: with many retail traders of an order every 50 ms, a run
+under it wrote 5.6 and 7.6 GB (ADR 0035), so watch the volume after adding them. A stored roster over the limit is not used: the run has the
 actors of the build and the panel says why. The runs after it have them too, until
 an administrator deactivates enough actors in one change or goes back to
 "Factory settings".

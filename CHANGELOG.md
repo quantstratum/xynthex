@@ -39,7 +39,7 @@ the project uses [Semantic Versioning](https://semver.org/).
   points, close what those orders open. In 1,200 s with seeds 11, 23, 5 and 42 every linear maker has at least 81 fills,
   where 60 of 124 had fewer than 20, and the arbitrageurs together end positive in the four. The median spread of a
   future goes from 2.1 to between 1.2 and 1.5 basis points. In exchange, a large order takes a book further from its
-  mark. The two calendar arbitrageurs are gone: they lost in every form tried. The estimate of orders a second is 2,922.
+  mark, and a run writes about 16 % more. The two calendar arbitrageurs are gone: they lost in every form tried. The estimate of orders a second is 2,922.
 - A deployment with saved actors keeps them and every value of them until "Factory settings". The fee of its
   arbitrageurs, the size from which an order on spot excites the volume (5,000 lots, from 450) and the end of the parity
   arbitrageur that no roster shows, which never traded, apply to it too.

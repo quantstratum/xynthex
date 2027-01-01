@@ -188,7 +188,8 @@ impl HubSink<Out> for Seen {
         if self.start == 0 {
             self.start = t.0;
             self.next = t.0 + 5 * SEC + SEC / 2;
-            self.next_options = self.next;
+            // Never on the step of the marks, whose requotes are on their way.
+            self.next_options = self.next + SEC / 20;
         }
         // Before the outputs of this instant: the book as it stood.
         while t.0 > self.next {

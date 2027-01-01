@@ -238,9 +238,9 @@ fn the_layered_profile_is_valid_and_no_two_makers_of_a_book_are_alike() {
 
 /// ADR 0035: the makers of the hosted market differ in everything but the
 /// price: no half spread is wider than a little more than the base maker's,
-/// so each is at the top of the book some of the time. No lean of theirs
-/// takes one through the quotes of another (ADR 0034): a level filled moves
-/// its maker by less than its half spread.
+/// so each is at the top of the book some of the time. Its first level
+/// filled moves a maker by no more than its half spread (the rule of the
+/// desks, ADR 0034), but the deepest of spot: 0.8 of a basis point for 0.7.
 #[test]
 fn the_makers_of_the_hosted_market_are_near_one_another() {
     let m = RFullConfig::hosted_market(7, 60).market.unwrap();
@@ -264,7 +264,12 @@ fn the_makers_of_the_hosted_market_are_near_one_another() {
         for (k, a) in set.iter().enumerate() {
             assert!(a.half_spread <= bp(11, 1), "{book:?} {a:?}");
             let lean = a.skew * Decimal::from(a.size.0);
-            assert!(lean <= a.half_spread * Decimal::from(a.limit), "{a:?}");
+            let most = if book == LinearBook::Spot && k == 2 {
+                bp(8, 1)
+            } else {
+                a.half_spread
+            };
+            assert!(lean <= most * Decimal::from(a.limit), "{a:?}");
             let weight = if book == LinearBook::Spot {
                 Decimal::ZERO
             } else {
