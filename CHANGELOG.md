@@ -19,14 +19,23 @@ the project uses [Semantic Versioning](https://semver.org/).
 - The actors of the build are others, so that all of them trade (ADR 0035): the makers of a book quote within 0.6 basis
   points of each other and differ in size, depth, limit and lean; six traders send large orders to one book at a time;
   three arbitrageurs of parity and four of the perpetual basis and of cash and carry, with a taker fee of 0.25 basis
-  points, close what those orders open. In 1,200 s with seeds 11, 23, 5 and 42 every linear maker has at least 81 fills,
+  points, close what those orders open. In 1,200 s with seeds 11, 23, 5 and 42 every linear maker has at least 68 fills,
   where 60 of 124 had fewer than 20, and the arbitrageurs together end positive in the four. The median spread of a
   future goes from 2.1 to between 1.2 and 1.5 basis points. In exchange, a large order takes a book further from its
-  mark, and a run writes about 16 % more. The two calendar arbitrageurs are gone: they lost in every form tried. The
-  estimate of orders a second is 2,922.
+  mark, and a run writes 5 to 11 % more. The two calendar arbitrageurs are gone: they lost in every form tried. The
+  estimate of orders a second is 2,718. The venue has 2 to 12 % more inputs a second than before on average, and a
+  quarter less in the worst bursts after a mark: the far makers rest their size in half the levels.
 - A deployment with saved actors keeps them and every value of them until "Factory settings". The fee of its
   arbitrageurs, the size from which an order on spot excites the volume (5,000 lots, from 450) and the end of the parity
   arbitrageur that no roster shows, which never traded, apply to it too.
+
+### Fixed
+
+- A market maker of several books that holds lots of an option left its mark outside its quotes for seconds, when the
+  mark had moved by less than half of its half spread (N251). It now requotes the series when its mark is outside its
+  resting quotes, unless the requote would leave it outside too. At the limit of a series it no longer moves its other
+  side at every mark. It applies to saved actors too. A run with one writes version 24 of the manifest; one of
+  version 21 or 22 replays as it ran.
 
 ## [1.2.116] - 2027-01-01
 

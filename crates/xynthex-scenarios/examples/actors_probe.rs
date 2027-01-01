@@ -2,8 +2,10 @@
 //! roster read from a file, as fast as possible, and prints one JSON line.
 //!
 //! `cargo run --release -p xynthex-scenarios --example actors_probe --
-//! [--seed S] [--seconds L] [--before] [--roster FILE]`; `--before` is the
-//! market of the build before ADR 0035.
+//! [--seed S] [--seconds L] [--before] [--roster FILE] [--marks-outside]`;
+//! `--before` is the market of the build before ADR 0035, and
+//! `--marks-outside` lets the makers of several books leave the mark of a
+//! series outside their quotes, as before QA N251.
 //!
 //! For each account with a fill: its orders, its fills as maker and as taker,
 //! its lots and its result at the last mark, fees included. For each linear
@@ -87,6 +89,9 @@ struct Seen {
     /// The first fill of a trade: its account and side.
     open: HashMap<u64, u32>,
     orders: BTreeMap<u64, u64>,
+    /// The inputs of each second, and of each 20 ms.
+    inputs: BTreeMap<u64, u64>,
+    bursts: BTreeMap<u64, u64>,
 }
 
 fn is_maker(id: u32) -> bool {
@@ -191,6 +196,9 @@ impl HubSink<Out> for Seen {
             // Never on the step of the marks, whose requotes are on their way.
             self.next_options = self.next + SEC / 20;
         }
+        let at = t.0 - self.start;
+        *self.inputs.entry(at / SEC).or_default() += 1;
+        *self.bursts.entry(at / (SEC / 50)).or_default() += 1;
         // Before the outputs of this instant: the book as it stood.
         while t.0 > self.next {
             self.sample(self.next, false);
@@ -304,7 +312,12 @@ fn main() {
             .expect("a roster"),
         None => of(&base),
     };
-    let cfg = apply(&actors, &base).expect("the roster is valid");
+    let mut cfg = apply(&actors, &base).expect("the roster is valid");
+    if args.iter().any(|a| a == "--marks-outside") {
+        for o in cfg.desks.iter_mut().flat_map(|d| &mut d.options) {
+            o.mark_inside = false;
+        }
+    }
     let wall = std::time::Instant::now();
     let mut seen = Seen::default();
     let run = run_with_hub(&cfg, &mut Afap, false, HostOptions::CHECKED, &mut seen);
@@ -356,6 +369,14 @@ fn main() {
         })
         .collect();
     let per_second: Vec<f64> = seen.orders.values().map(|n| *n as f64).collect();
+    let inputs: Vec<f64> = seen.inputs.values().map(|n| *n as f64).collect();
+    // The busiest 20 ms of each second: the marks' and what they set off.
+    let mut burst: BTreeMap<u64, f64> = BTreeMap::new();
+    for (k, n) in &seen.bursts {
+        let most = burst.entry(k / 50).or_default();
+        *most = most.max(*n as f64);
+    }
+    let mut burst: Vec<f64> = burst.into_values().collect();
     let high = seen.index.iter().copied().fold(0.0, f64::max);
     let low = seen.index.iter().copied().fold(f64::INFINITY, f64::min);
     println!(
@@ -366,6 +387,8 @@ fn main() {
             "vol60": volatility(&seen.index, 60), "range": (high / low - 1.0) * 1e4,
             "index": seen.index.len(),
             "orders": spread(&per_second).0, "ordersPeak": per_second.iter().copied().fold(0.0, f64::max),
+            "inputs": spread(&inputs).0, "inputsPeak": inputs.iter().copied().fold(0.0, f64::max),
+            "burst50": at(&mut burst, 500), "burst99": at(&mut burst, 990), "burstMost": at(&mut burst, 1_000),
             "estimate": orders_a_second(&actors, &base), "wall": wall,
             "inputBytes": run.tape.input_bytes, "outputBytes": run.tape.output_bytes,
             "takers": format!("{:?}", run.takers), "desks": format!("{:?}", run.desks)})

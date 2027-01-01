@@ -240,7 +240,7 @@ fn the_layered_profile_is_valid_and_no_two_makers_of_a_book_are_alike() {
 /// price: no half spread is wider than a little more than the base maker's,
 /// so each is at the top of the book some of the time. Its first level
 /// filled moves a maker by no more than its half spread (the rule of the
-/// desks, ADR 0034), but the deepest of spot: 0.8 of a basis point for 0.7.
+/// desks, ADR 0034).
 #[test]
 fn the_makers_of_the_hosted_market_are_near_one_another() {
     let m = RFullConfig::hosted_market(7, 60).market.unwrap();
@@ -264,12 +264,7 @@ fn the_makers_of_the_hosted_market_are_near_one_another() {
         for (k, a) in set.iter().enumerate() {
             assert!(a.half_spread <= bp(11, 1), "{book:?} {a:?}");
             let lean = a.skew * Decimal::from(a.size.0);
-            let most = if book == LinearBook::Spot && k == 2 {
-                bp(8, 1)
-            } else {
-                a.half_spread
-            };
-            assert!(lean <= most * Decimal::from(a.limit), "{a:?}");
+            assert!(lean <= a.half_spread * Decimal::from(a.limit), "{a:?}");
             let weight = if book == LinearBook::Spot {
                 Decimal::ZERO
             } else {
@@ -279,7 +274,8 @@ fn the_makers_of_the_hosted_market_are_near_one_another() {
             for b in &set[k + 1..] {
                 assert_ne!(a.half_spread, b.half_spread);
                 assert!(a.size < b.size && a.limit < b.limit, "{a:?} {b:?}");
-                assert!(a.levels < b.levels && a.refill < b.refill, "{a:?} {b:?}");
+                let deep = |l: &MakerLayout| u64::from(l.levels) * l.step;
+                assert!(deep(a) < deep(b) && a.refill < b.refill, "{a:?} {b:?}");
             }
         }
     }

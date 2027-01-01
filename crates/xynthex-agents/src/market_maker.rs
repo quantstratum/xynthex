@@ -213,6 +213,10 @@ impl View {
     }
 }
 
+/// The bids and the asks a maker wants, nearest first, each `None` when not
+/// quoted.
+type LadderTargets = (Vec<Option<Ticks>>, Vec<Option<Ticks>>);
+
 /// The market maker.
 #[derive(Debug, Clone)]
 pub struct MarketMaker {
@@ -467,7 +471,7 @@ impl MarketMaker {
         position: i64,
         mark: Decimal,
         desk: Option<View>,
-    ) -> (Vec<Option<Ticks>>, Vec<Option<Ticks>>) {
+    ) -> LadderTargets {
         let (bid, ask) = Self::targets(p, position, mark, desk);
         let limit = i64::try_from(p.limit).unwrap_or(i64::MAX);
         let mut bids = Vec::new();
@@ -557,6 +561,80 @@ impl MarketMaker {
         self.requote(api, instrument, mark, false, Some(pass));
     }
 
+    /// The bids and asks it wants in the book of `p` at `mark`, one a level;
+    /// `None` without that book.
+    fn desired(&self, p: &QuoteParams, mark: Decimal) -> Option<LadderTargets> {
+        let instrument = p.instrument;
+        let book = self.books.get(&instrument)?;
+        if self.withdrawn {
+            let n = book.bid.len();
+            return Some((vec![None; n], vec![None; n]));
+        }
+        let shared = self.shared.as_ref();
+        let desk = shared.and_then(|s| {
+            s.exposures.get(&instrument).map(|e| View {
+                net: s.net,
+                limit: s.limit,
+                lean: s.lean,
+                of: *e,
+            })
+        });
+        let (ladder, size_step) = (self.ladder, self.size_step);
+        let at = |mark| Self::ladder_targets(p, ladder, size_step, book.position, mark, desk);
+        let away = shared.map(|s| s.away).unwrap_or_default();
+        let (mut bids, mut asks) = if away == (Decimal::ZERO, Decimal::ZERO) {
+            at(mark)
+        } else {
+            let (bids, _) = at(mark * (Decimal::ONE - away.0));
+            let (_, asks) = at(mark * (Decimal::ONE + away.1));
+            (bids, asks)
+        };
+        match shared.and_then(|s| s.held) {
+            Some((i, Side::Buy)) if i == instrument => bids.fill(None),
+            Some((i, Side::Sell)) if i == instrument => asks.fill(None),
+            _ => {}
+        }
+        Some((bids, asks))
+    }
+
+    /// Whether a requote of `instrument` at `mark` mends its nearest quotes:
+    /// it rests a side that has none, or it puts the mark back between quotes
+    /// that the mark has left. Not when what it holds keeps a side away or
+    /// the mark outside on purpose: a requote would then move the quotes at
+    /// every mark and gain nothing.
+    pub(crate) fn mends(&self, instrument: InstrumentId, mark: Decimal) -> bool {
+        let (Some(p), Some(book)) = (self.params.get(&instrument), self.books.get(&instrument))
+        else {
+            return false;
+        };
+        let (bid, ask) = (
+            book.bid.first().copied().flatten(),
+            book.ask.first().copied().flatten(),
+        );
+        let price = |q: Option<Quote>| match q {
+            Some(Quote::Live { price, .. }) => Some(price),
+            _ => None,
+        };
+        let holds = |bid: Option<Ticks>, ask: Option<Ticks>| {
+            bid.is_none_or(|b| floor_ticks(mark, p.tick).is_none_or(|m| b <= m))
+                && ask.is_none_or(|a| ceil_ticks(mark, p.tick).is_none_or(|m| a >= m))
+        };
+        let left = !holds(price(bid), price(ask));
+        if !left && bid.is_some() && ask.is_some() {
+            return false;
+        }
+        let Some((bids, asks)) = self.desired(p, mark) else {
+            return false;
+        };
+        let (to_bid, to_ask) = (
+            bids.first().copied().flatten(),
+            asks.first().copied().flatten(),
+        );
+        (bid.is_none() && to_bid.is_some())
+            || (ask.is_none() && to_ask.is_some())
+            || (left && holds(to_bid, to_ask))
+    }
+
     pub(crate) fn requote<S: ArrivalSink<AgentArrival>>(
         &mut self,
         api: &mut AgentApi<'_, S>,
@@ -568,39 +646,13 @@ impl MarketMaker {
         let Some(p) = self.params.get(&instrument).copied() else {
             return;
         };
-        let ladder = self.ladder;
         let size_step = self.size_step;
+        let Some((bids, asks)) = self.desired(&p, mark) else {
+            return;
+        };
         let Some(book) = self.books.get_mut(&instrument) else {
             return;
         };
-        let desk = self.shared.as_ref().and_then(|s| {
-            s.exposures.get(&instrument).map(|e| View {
-                net: s.net,
-                limit: s.limit,
-                lean: s.lean,
-                of: *e,
-            })
-        });
-        let held = self.shared.as_ref().and_then(|s| s.held);
-        let away = self.shared.as_ref().map(|s| s.away).unwrap_or_default();
-        let (mut bids, mut asks) = if self.withdrawn {
-            let n = book.bid.len();
-            (vec![None; n], vec![None; n])
-        } else {
-            let at = |mark| Self::ladder_targets(&p, ladder, size_step, book.position, mark, desk);
-            if away == (Decimal::ZERO, Decimal::ZERO) {
-                at(mark)
-            } else {
-                let (bids, _) = at(mark * (Decimal::ONE - away.0));
-                let (_, asks) = at(mark * (Decimal::ONE + away.1));
-                (bids, asks)
-            }
-        };
-        match held {
-            Some((i, Side::Buy)) if i == instrument => bids.fill(None),
-            Some((i, Side::Sell)) if i == instrument => asks.fill(None),
-            _ => {}
-        }
         // Move the side that leads first: up, the ask before the bid; down,
         // the bid before the ask; so a quote never crosses its other side.
         // With no live bid (after a fill or a forget), the ask decides.

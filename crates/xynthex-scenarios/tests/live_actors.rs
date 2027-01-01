@@ -672,7 +672,8 @@ fn closing_stays_within_the_limit_of_orders() {
         (
             63,
             Box::new(|s| {
-                let doc = now(s, &busy, |a| {
+                let added: Vec<&str> = busy.iter().copied().chain(["far-1"]).collect();
+                let doc = now(s, &added, |a| {
                     let mut one = at(a, "retail-1").clone();
                     one["enabled"] = json!(true);
                     let t = &mut one["actor"];
@@ -683,6 +684,14 @@ fn closing_stays_within_the_limit_of_orders() {
                         (one["id"], one["name"]) = (json!(id), json!(id));
                         a.as_array_mut().expect("a list").push(one.clone());
                     }
+                    // And a maker far from the market, that moves all it has at every mark.
+                    let mut far = at(a, "mm-spot-4").clone();
+                    (far["id"], far["name"]) = (json!("far-1"), json!("far-1"));
+                    let t = &mut far["actor"];
+                    (t["levels"], t["step"], t["size"]) = (json!(100), json!(1), json!(1));
+                    (t["sizeStep"], t["requoteMove"]) = (json!(0), json!("0"));
+                    (t["halfSpread"], t["skew"]) = (json!("0.01"), json!("0"));
+                    a.as_array_mut().expect("a list").push(far);
                 });
                 assert_eq!(doc["live"]["waiting"], json!([]), "{}", doc["live"]);
                 let runs = doc["live"]["ordersPerSecond"].as_u64().expect("a number");

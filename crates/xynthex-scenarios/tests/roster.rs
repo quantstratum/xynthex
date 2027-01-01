@@ -81,13 +81,13 @@ fn the_factory_roster_is_the_live_market() {
 }
 
 /// ADR 0035: a roster stored before it has no weight of the fair price. It
-/// runs its own actors, as they were, and records no weight.
+/// runs its own actors, as they were; its maker of the options keeps the marks
+/// inside its quotes (QA N251), which is what version 24 records of it.
 #[test]
 fn a_roster_stored_before_the_fair_price_keeps_its_actors() {
     use xynthex_scenarios::desks::DeskLayout;
     use xynthex_scenarios::run_files::{
-        RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE, RFULL_CONFIG_SCHEMA_MARKET_FAIR,
-        fingerprint_input, rfull_config_of, rfull_manifest,
+        RFULL_CONFIG_SCHEMA_MARKET_FAIR, fingerprint_input, rfull_config_of, rfull_manifest,
     };
     let before = RFullConfig::live_market(7, 60).with_desks(vec![DeskLayout::LIVE_OPTIONS]);
     let mut stored = serde_json::to_value(roster::of(&before)).unwrap();
@@ -111,7 +111,7 @@ fn a_roster_stored_before_the_fair_price_keeps_its_actors() {
         assert_eq!(&rfull_config_of(&m).unwrap(), cfg);
         m.fundamental.version
     };
-    assert_eq!(version(&run), RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE);
+    assert_eq!(version(&run), RFULL_CONFIG_SCHEMA_MARKET_FAIR);
     assert_eq!(version(&live()), RFULL_CONFIG_SCHEMA_MARKET_FAIR);
 }
 
@@ -565,7 +565,7 @@ fn actors_that_send_too_many_orders_together_are_refused() {
     );
     assert_eq!(shown["limits"]["ordersPerSecond"], json!(MAX_ORDERS));
     // The factory roster has room for more than as much again.
-    assert_eq!(now, 2_922);
+    assert_eq!(now, 2_718);
     assert!(now * 24 / 10 <= MAX_ORDERS, "{now}");
     // 200 retail traders in the place of its own, with the same gap.
     let list = shown["actors"].as_array().unwrap();

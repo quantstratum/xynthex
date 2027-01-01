@@ -1184,16 +1184,16 @@ impl MarketProfile {
     /// | levels | step | size | grows | half spread | skew | limit | requote | refill |
     /// |-------:|-----:|-----:|------:|------------:|-----:|------:|--------:|-------:|
     /// | 3 | 6 | 40 | 0 | 0.5 bp | 6 bp | 600 | every mark | 5 ms |
-    /// | 10 | 8 | 200 | 50 | 0.6 bp | 20 bp | 15,000 | 0.25 bp | 25 ms |
-    /// | 24 | 40 | 800 | 100 | 0.7 bp | 60 bp | 60,000 | 0.3 bp | 100 ms |
+    /// | 7 | 12 | 300 | 75 | 0.6 bp | 20 bp | 15,000 | 0.25 bp | 25 ms |
+    /// | 12 | 80 | 700 | 580 | 0.7 bp | 60 bp | 60,000 | 0.3 bp | 100 ms |
     ///
     /// Each of the five futures:
     ///
     /// | levels | step | size | grows | half spread | skew | limit | requote | refill |
     /// |-------:|-----:|-----:|------:|------------:|-----:|------:|--------:|-------:|
     /// | 3 | 6 | 10 | 0 | 0.7 bp | 8 bp | 200 | 0.3 bp | 10 ms |
-    /// | 12 | 10 | 80 | 20 | 0.75 bp | 24 bp | 6,000 | 0.35 bp | 40 ms |
-    /// | 16 | 40 | 250 | 50 | 0.9 bp | 45 bp | 15,000 | 0.4 bp | 150 ms |
+    /// | 8 | 15 | 120 | 45 | 0.75 bp | 24 bp | 6,000 | 0.35 bp | 40 ms |
+    /// | 8 | 80 | 300 | 270 | 0.9 bp | 45 bp | 15,000 | 0.4 bp | 150 ms |
     ///
     /// The perpetual:
     ///
@@ -1202,9 +1202,9 @@ impl MarketProfile {
     /// | 3 | 6 | 1 | 0 | 0.5 bp | 6 bp | 60 | every mark | 5 ms |
     /// | 8 | 6 | 4 | 0 | 0.6 bp | 12 bp | 1,500 | every mark | 10 ms |
     /// | 10 | 10 | 6 | 1 | 0.7 bp | 30 bp | 6,000 | 0.3 bp | 20 ms |
-    /// | 14 | 15 | 10 | 1 | 0.8 bp | 50 bp | 10,000 | 0.35 bp | 50 ms |
-    /// | 20 | 25 | 15 | 2 | 0.9 bp | 100 bp | 25,000 | 0.4 bp | 100 ms |
-    /// | 24 | 80 | 30 | 6 | 1.1 bp | 200 bp | 100,000 | 0.5 bp | 250 ms |
+    /// | 9 | 23 | 16 | 2 | 0.8 bp | 50 bp | 10,000 | 0.35 bp | 50 ms |
+    /// | 10 | 50 | 32 | 8 | 0.9 bp | 100 bp | 25,000 | 0.4 bp | 100 ms |
+    /// | 12 | 160 | 66 | 24 | 1.1 bp | 200 bp | 100,000 | 0.5 bp | 250 ms |
     pub const ACTIVE: Self = Self {
         linear_makers: LinearMakers {
             spot: MakerSet::of(&[
@@ -1221,10 +1221,10 @@ impl MarketProfile {
                     fair_weight: Decimal::ZERO,
                 },
                 MakerLayout {
-                    levels: 10,
-                    step: 8,
-                    size: Lots(200),
-                    size_step: 50,
+                    levels: 7,
+                    step: 12,
+                    size: Lots(300),
+                    size_step: 75,
                     half_spread: bp(6, 1),
                     skew: bp(20, 0),
                     limit: 15_000,
@@ -1233,10 +1233,10 @@ impl MarketProfile {
                     fair_weight: Decimal::ZERO,
                 },
                 MakerLayout {
-                    levels: 24,
-                    step: 40,
-                    size: Lots(800),
-                    size_step: 100,
+                    levels: 12,
+                    step: 80,
+                    size: Lots(700),
+                    size_step: 580,
                     half_spread: bp(7, 1),
                     skew: bp(60, 0),
                     limit: 60_000,
@@ -1259,10 +1259,10 @@ impl MarketProfile {
                     fair_weight: Decimal::ONE,
                 },
                 MakerLayout {
-                    levels: 12,
-                    step: 10,
-                    size: Lots(80),
-                    size_step: 20,
+                    levels: 8,
+                    step: 15,
+                    size: Lots(120),
+                    size_step: 45,
                     half_spread: bp(75, 2),
                     skew: bp(24, 0),
                     limit: 6_000,
@@ -1271,10 +1271,10 @@ impl MarketProfile {
                     fair_weight: Decimal::ONE,
                 },
                 MakerLayout {
-                    levels: 16,
-                    step: 40,
-                    size: Lots(250),
-                    size_step: 50,
+                    levels: 8,
+                    step: 80,
+                    size: Lots(300),
+                    size_step: 270,
                     half_spread: bp(9, 1),
                     skew: bp(45, 0),
                     limit: 15_000,
@@ -1321,10 +1321,10 @@ impl MarketProfile {
                     fair_weight: Decimal::ONE,
                 },
                 MakerLayout {
-                    levels: 14,
-                    step: 15,
-                    size: Lots(10),
-                    size_step: 1,
+                    levels: 9,
+                    step: 23,
+                    size: Lots(16),
+                    size_step: 2,
                     half_spread: bp(8, 1),
                     skew: bp(50, 0),
                     limit: 10_000,
@@ -1333,10 +1333,10 @@ impl MarketProfile {
                     fair_weight: Decimal::ONE,
                 },
                 MakerLayout {
-                    levels: 20,
-                    step: 25,
-                    size: Lots(15),
-                    size_step: 2,
+                    levels: 10,
+                    step: 50,
+                    size: Lots(32),
+                    size_step: 8,
                     half_spread: bp(9, 1),
                     skew: bp(100, 0),
                     limit: 25_000,
@@ -1345,10 +1345,10 @@ impl MarketProfile {
                     fair_weight: Decimal::ONE,
                 },
                 MakerLayout {
-                    levels: 24,
-                    step: 80,
-                    size: Lots(30),
-                    size_step: 6,
+                    levels: 12,
+                    step: 160,
+                    size: Lots(66),
+                    size_step: 24,
                     half_spread: bp(11, 1),
                     skew: bp(200, 0),
                     limit: 100_000,

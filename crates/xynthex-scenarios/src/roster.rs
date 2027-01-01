@@ -491,6 +491,7 @@ fn desk_layout(
             requote_move: o.requote_move,
             requote_interval: SimDuration(o.requote_ns),
             own_move: Some(crate::desks::OWN_MOVE),
+            mark_inside: true,
         }),
         hedge: DeskHedge {
             book: match hedge.book {

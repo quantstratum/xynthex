@@ -2159,6 +2159,7 @@ impl DeskRecord {
                 requote_move: o.requote_move,
                 requote_interval: o.requote_interval,
                 own_move: None,
+                mark_inside: false,
             }),
             hedge: crate::desks::DeskHedge {
                 book,
@@ -2210,18 +2211,21 @@ record!(FundamentalConfigReserves {
 });
 
 /// The fundamental block of a run with a maker that quotes around the fair
-/// price, version [`RFULL_CONFIG_SCHEMA_MARKET_FAIR`]: the block it has with
-/// every weight at zero, then the weights of the extra makers of spot, the
-/// futures and the perpetual, in their order.
+/// price, or one of several books that keeps the marks of its series inside
+/// its quotes, version [`RFULL_CONFIG_SCHEMA_MARKET_FAIR`]: the block it has
+/// without them, then the weights of the extra makers of spot, the futures and
+/// the perpetual, and whether each maker of several books does, in their order.
 struct FundamentalConfigFair {
     version: u16,
     block: Vec<u8>,
     weights: FairWeights,
+    marks_inside: Vec<bool>,
 }
 record!(FundamentalConfigFair {
     version: u16,
     block: Vec<u8>,
     weights: FairWeights,
+    marks_inside: Vec<bool>,
 });
 
 /// The continuous market settings of a run (XM9-M4),
@@ -4474,11 +4478,14 @@ pub const RFULL_CONFIG_SCHEMA_MARKET_RESERVES: u16 = 23;
 
 /// The R-FULL fundamental block version of a run with a linear maker that
 /// quotes around the fair price (ADR 0035,
-/// [`crate::rfull::MakerLayout::fair_weight`]): the version and the bytes of
-/// the block the same run has with every weight at zero, then the weights, at
-/// least one above zero. The reserve accounts of version 23 go around it. A
-/// run without such a maker keeps that block byte for byte, so every run
-/// recorded before replays and re-simulates as it ran.
+/// [`crate::rfull::MakerLayout::fair_weight`]) or a maker of several books
+/// that keeps the marks of its series inside its quotes
+/// ([`crate::desks::DeskOptions::mark_inside`]): the version and the bytes of
+/// the block the same run has without them, then the weights and, for each
+/// maker of several books, whether it does; at least one weight above zero or
+/// one that does. The reserve accounts of version 23 go around it. A run
+/// without either keeps that block byte for byte, so every run recorded before
+/// replays and re-simulates as it ran.
 pub const RFULL_CONFIG_SCHEMA_MARKET_FAIR: u16 = 24;
 
 /// True for a fundamental block version only the fundamental block
@@ -5322,8 +5329,9 @@ fn wrapped(cfg: &RFullConfig, blocks: [Block; 3]) -> Result<[Block; 3], XencErro
     with_reserves(cfg, with_fair(cfg, blocks)?)
 }
 
-/// `blocks` of `cfg` with the weights of the fair price of its makers
-/// recorded around the fundamental one, if any is above zero.
+/// `blocks` of `cfg` with the weights of the fair price of its makers and the
+/// desks that keep their marks inside recorded around the fundamental one, if
+/// there is any.
 fn with_fair(cfg: &RFullConfig, blocks: [Block; 3]) -> Result<[Block; 3], XencError> {
     let Some(m) = &cfg.market else {
         return Ok(blocks);
@@ -5335,10 +5343,13 @@ fn with_fair(cfg: &RFullConfig, blocks: [Block; 3]) -> Result<[Block; 3], XencEr
     let r = &m.linear_makers;
     let weights = (weights(&r.spot), weights(&r.future), weights(&r.perpetual));
     let (spot, future, perpetual) = &weights;
+    let inside = |d: &crate::desks::DeskLayout| d.options.is_some_and(|o| o.mark_inside);
+    let marks_inside: Vec<bool> = cfg.desks.iter().map(inside).collect();
     if [spot, future, perpetual]
         .into_iter()
         .flatten()
         .all(Decimal::is_zero)
+        && !marks_inside.contains(&true)
     {
         return Ok(blocks);
     }
@@ -5350,6 +5361,7 @@ fn with_fair(cfg: &RFullConfig, blocks: [Block; 3]) -> Result<[Block; 3], XencEr
             version: inner.version,
             block: inner.bytes,
             weights,
+            marks_inside,
         },
     )?;
     Ok([initial, agents, fundamental])
@@ -5359,14 +5371,21 @@ fn with_fair(cfg: &RFullConfig, blocks: [Block; 3]) -> Result<[Block; 3], XencEr
 /// and the perpetual.
 type FairWeights = (Vec<Decimal>, Vec<Decimal>, Vec<Decimal>);
 
+/// What version 24 records around the fundamental block.
+type Fair = (FairWeights, Vec<bool>);
+
 /// The fundamental block of a run without the weights of the fair price of
-/// its makers, and they.
-fn without_fair(b: Block) -> Result<(Block, Option<FairWeights>), RunFileError> {
+/// its makers and the desks that keep their marks inside, and they: at least
+/// one weight above zero or one such desk.
+fn without_fair(b: Block) -> Result<(Block, Option<Fair>), RunFileError> {
     if b.schema != SCHEMA_RFULL_FUNDAMENTAL || b.version != RFULL_CONFIG_SCHEMA_MARKET_FAIR {
         return Ok((b, None));
     }
     let f: FundamentalConfigFair = decode_block(&b, "fundamental")?;
-    if !is_market_version(f.version) {
+    let (spot, future, perpetual) = &f.weights;
+    let all = [spot, future, perpetual];
+    let any = all.into_iter().flatten().any(|w| !w.is_zero());
+    if !is_market_version(f.version) || (!any && !f.marks_inside.contains(&true)) {
         return Err(RunFileError::InvalidConfig {
             field: "market.linear_makers",
         });
@@ -5376,11 +5395,11 @@ fn without_fair(b: Block) -> Result<(Block, Option<FairWeights>), RunFileError> 
         version: f.version,
         bytes: f.block,
     };
-    Ok((inner, Some(f.weights)))
+    Ok((inner, Some((f.weights, f.marks_inside))))
 }
 
-/// `market` with the weights of the fair price of its makers: one each, at
-/// least one above zero; anything else is not what a run writes.
+/// `market` with the weights of the fair price of its makers: one each;
+/// anything else is not what a run writes.
 fn with_weights(
     market: Option<MarketProfile>,
     weights: Option<FairWeights>,
@@ -5398,10 +5417,7 @@ fn with_weights(
         }
         crate::rfull::MakerSet::try_of(&makers)
     };
-    let all = [&spot, &future, &perpetual];
-    let any = all.into_iter().flatten().any(|w| !w.is_zero());
     market
-        .filter(|_| any)
         .and_then(|m| {
             let r = m.linear_makers;
             Some(MarketProfile {
@@ -6174,7 +6190,8 @@ fn carried_of(manifest: &Manifest) -> Result<CarryRows, RunFileError> {
 fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileError> {
     let version = manifest.initial_config.version;
     let (recorded, reserves) = without_reserves(&manifest.fundamental)?;
-    let (recorded, weights) = without_fair(recorded)?;
+    let (recorded, fair) = without_fair(recorded)?;
+    let (weights, marks_inside) = fair.unzip();
     // A feedback run's fundamental block is version 7 and names the base
     // version of the other blocks (ADR 0017 section 2).
     let (f, feedback, market, continuous, takers, impact) =
@@ -6372,7 +6389,7 @@ fn rfull_config_of_blocks(manifest: &Manifest) -> Result<RFullConfig, RunFileErr
                 | RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE
         ),
         takers,
-        desks: rfull_desks_of(&recorded)?,
+        desks: with_marks_inside(rfull_desks_of(&recorded)?, marks_inside)?,
         reserves,
     };
     cfg.validate()
@@ -6624,6 +6641,30 @@ fn rfull_desks_of(b: &Block) -> Result<Vec<crate::desks::DeskLayout>, RunFileErr
             Some(o) => o.own_move = own_move,
             None if own_move.is_some() => return Err(refused),
             None => {}
+        }
+    }
+    Ok(desks)
+}
+
+/// `desks` with those that keep the marks of their series inside their quotes
+/// as version 24 records them: one each, and only for one whose series follow
+/// their own marks; anything else is not what a run writes.
+fn with_marks_inside(
+    mut desks: Vec<crate::desks::DeskLayout>,
+    marks_inside: Option<Vec<bool>>,
+) -> Result<Vec<crate::desks::DeskLayout>, RunFileError> {
+    let Some(marks_inside) = marks_inside else {
+        return Ok(desks);
+    };
+    let refused = RunFileError::InvalidConfig { field: "desks" };
+    if marks_inside.len() != desks.len() {
+        return Err(refused);
+    }
+    for (desk, inside) in desks.iter_mut().zip(marks_inside) {
+        match &mut desk.options {
+            Some(o) if o.own_move.is_some() => o.mark_inside = inside,
+            _ if inside => return Err(refused),
+            _ => {}
         }
     }
     Ok(desks)
@@ -7718,6 +7759,7 @@ mod tests {
                 requote_move: Decimal::new(1, 3),
                 requote_interval: SimDuration(5_000_000_000),
                 own_move: None,
+                mark_inside: false,
             }),
             hedge: DeskHedge {
                 book: Some(xynthex_agents::desk_mm::HedgeBook::Perpetual),
@@ -7785,7 +7827,8 @@ mod tests {
     #[test]
     fn the_own_move_of_a_desk_is_recorded_at_version_22() {
         use crate::desks::{DeskLayout, OWN_MOVE};
-        let now = DeskLayout::LIVE_OPTIONS;
+        let mut now = DeskLayout::LIVE_OPTIONS;
+        now.options.as_mut().unwrap().mark_inside = false;
         let mut before = now;
         let options = before.options.as_mut().unwrap();
         (options.own_move, options.half_spread) = (None, Decimal::new(5, 3));
@@ -7856,6 +7899,9 @@ mod tests {
             };
             let r = &mut m.linear_makers;
             (r.spot, r.future, r.perpetual) = (set(&r.spot), set(&r.future), set(&r.perpetual));
+            for o in cfg.desks.iter_mut().flat_map(|d| &mut d.options) {
+                o.mark_inside = false;
+            }
             cfg
         };
         let plain = weightless(cfg.clone());
@@ -7906,6 +7952,7 @@ mod tests {
                 for w in [spot, future, perpetual].into_iter().flatten() {
                     *w = Decimal::ZERO;
                 }
+                f.marks_inside.fill(false);
             },
             &|f| f.weights.0.truncate(2),
             &|f| f.weights.2.push(Decimal::ONE),
@@ -7925,6 +7972,36 @@ mod tests {
                 "{n}: {got:?}"
             );
         }
+        // The makers of several books that keep their marks inside: one each,
+        // and only with an own move. Alone they are enough for the version.
+        for marks in [vec![], vec![true; 2]] {
+            let got = rewrite(&|f| f.marks_inside.clone_from(&marks));
+            assert!(
+                matches!(got, Err(RunFileError::InvalidConfig { field: "desks" })),
+                "{marks:?}: {got:?}"
+            );
+        }
+        let mut inside = plain.clone();
+        inside.desks.clone_from(&cfg.desks);
+        let i = rfull_manifest(&inside, fingerprint_input()).unwrap();
+        assert_eq!(i.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_FAIR);
+        assert_eq!(rfull_config_of(&i).unwrap(), inside);
+        let mut still = plain;
+        still.desks[0].options.as_mut().unwrap().own_move = None;
+        let s = rfull_manifest(&still, fingerprint_input()).unwrap();
+        let mut f: FundamentalConfigFair = decode_block(&i.fundamental, "fundamental").unwrap();
+        (f.version, f.block) = (s.fundamental.version, s.fundamental.bytes.clone());
+        let mut m2 = i.clone();
+        m2.fundamental = block(
+            SCHEMA_RFULL_FUNDAMENTAL,
+            RFULL_CONFIG_SCHEMA_MARKET_FAIR,
+            &f,
+        )
+        .unwrap();
+        assert!(matches!(
+            rfull_config_of(&m2),
+            Err(RunFileError::InvalidConfig { field: "desks" })
+        ));
         let mut m22 = m.clone();
         m22.fundamental.version = RFULL_CONFIG_SCHEMA_MARKET_DESKS_OWN_MOVE;
         assert!(rfull_config_of(&m22).is_err());
