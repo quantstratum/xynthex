@@ -640,10 +640,11 @@ fn connection_rules() {
         let freed = tokio::time::timeout(BOUND, async {
             loop {
                 if let Ok(stream) = tokio::net::TcpStream::connect(addr).await {
-                    let peer = stream.peer_addr().expect("peer");
+                    // The server may have closed it already, and then the
+                    // socket has no peer to ask for.
                     let mut c = TcpConnection::from_framed(
                         Framed::new(stream, SbeFrameCodec::new(1 << 20)),
-                        peer,
+                        addr,
                     );
                     if c.send(&logon(TOKEN)).await.is_ok()
                         && let Some(f) = next(&mut c, BOUND).await
