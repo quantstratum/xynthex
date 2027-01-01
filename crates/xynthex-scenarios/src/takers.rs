@@ -2021,6 +2021,14 @@ impl TakerHost {
                         && k.books == version
                         && a.has_nothing_as(&k.known, now, discount, index)
                     {
+                        debug_assert!(
+                            {
+                                let books = p.feed.books(&self.shared);
+                                let tops = ids.iter().map(|i| (*i, top(books, *i))).collect();
+                                !a.pays(now, &tops, discount, index)
+                            },
+                            "a look skipped had a package"
+                        );
                         return;
                     }
                     a.learn(&k.known);

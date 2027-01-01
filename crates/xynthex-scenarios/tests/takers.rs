@@ -273,10 +273,13 @@ fn arbitrageurs_alike_do_what_each_did_alone() {
     let mut all = vec![t.parity[0]];
     all.extend([one; 4]);
     all.push(ParitySpec { rank: 1, ..one });
-    for _ in 0..2 {
-        let mut slow = one;
-        slow.latency.market_data = LatencyModel::Fixed(SimDuration(3 * MS));
-        all.push(slow);
+    // Two that look at every message, one with the books of a millisecond
+    // before the other's, often at the same instant.
+    for ms in [1, 2] {
+        let mut each = one;
+        each.latency.market_data = LatencyModel::Fixed(SimDuration(ms * MS));
+        each.scan = SimDuration(0);
+        all.push(each);
     }
     t.parity = all;
     // Takers who only buy, most of them futures, take them off the parity.
@@ -292,9 +295,12 @@ fn arbitrageurs_alike_do_what_each_did_alone() {
     let c = run.takers.unwrap();
     let hash = run.tape.output_hash.map(|b| format!("{b:02x}")).concat();
     assert!(c.parity_started > 10, "{c:?}");
-    assert_eq!((c.parity_scans, c.relation_scans), (16_660, 1_520));
     assert_eq!(
-        hash,
-        "a94701f1125fb7d00828a71e08640295dbf7bab6c2e292f43b8fc2a2a8331fd4"
+        (c.parity_scans, c.relation_scans, hash.as_str()),
+        (
+            191_635,
+            3_701,
+            "cbcabf4bc673cf5f921bbf7b664719cb941c6cedcf52c13eb836fe37b9be4cc1"
+        )
     );
 }

@@ -266,6 +266,20 @@ impl Arbitrageur {
         a.tau == b.tau && a.package == b.package && a.strikes == b.strikes
     }
 
+    /// Whether a strike pays with `tops`, worked out from nothing kept.
+    #[must_use]
+    pub fn pays(
+        &self,
+        t: SimTime,
+        tops: &BTreeMap<InstrumentId, BookTop>,
+        discount: Decimal,
+        index: Decimal,
+    ) -> bool {
+        let ArbParams { tau, package, .. } = self.params;
+        let edge = |s| executable_edge(s, tops, discount, index, package, t);
+        self.params.strikes.iter().filter_map(edge).any(|e| e > tau)
+    }
+
     /// Whether market data at `t` changes nothing in it, given that the tops
     /// are those of its last: no strike paid, and nothing else moved.
     #[must_use]
