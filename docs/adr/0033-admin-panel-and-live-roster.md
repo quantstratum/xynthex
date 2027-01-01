@@ -143,16 +143,25 @@ As built:
   administrator can close the rest at once with a market order. A position
   still open at the end of the run ends with it, as every agent's does.
   The order has a price: the best one and 0.2 % more, 2 % for an option, since
-  the market makers move their quotes at the same marks. At once, it is a market
-  order every 2 seconds until nothing is left.
+  the market makers move their quotes at the same marks. At once, it closes
+  with market orders, in turns of 2 seconds, until nothing is left.
   All these orders share one limit a second: what the actors that run leave of
   the 7,300 the roster allows, by the same estimate, and 100 at least, so that a
   close goes on beside a roster that takes all of it. Each actor has a turn
-  before any has a second one, and of its instruments the one that waited
-  longest goes first. An instrument whose position did not change since its last
-  turn, or whose book has nobody on the other side, waits twice as long each
-  time, up to a minute; a book with nobody gets no order. The cancels of an
-  actor that stops are not counted.
+  before any has a second one. The cancels of an actor that stops are not
+  counted.
+  What a book shows is shared each second by the actors that close in it. Each
+  order takes its size off what is shown, the one that waited longest first. An
+  actor for which nothing is left sends no order, and keeps its place for the
+  next second. Takers can empty a book as fast as it fills, and a look once a
+  second may never find anybody in it. So within the second, a book found or
+  left empty is used again as soon as somebody quotes in it, by those that
+  still wait and by those that close at once and want more. What an actor sent
+  counts as closed until its next turn, so it never closes more than it has. An
+  order at once asks for what is left of the whole depth, not for the whole
+  position, so that it does not take the turn of the others. Only a turn whose
+  orders closed nothing makes the next one wait longer: twice as long, and four
+  times after the second in a row, which is 8 seconds at once and 48 in parts.
 - **Remove several:** they go together. One that is only saved for the next run,
   or that waits for it, leaves the list; an id that is in neither the saved
   roster nor the run refuses the whole change.

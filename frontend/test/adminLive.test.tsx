@@ -87,11 +87,19 @@ const live: Live = {
   retry: () => undefined,
 };
 
-function Kept({ at, runId }: { at: number; runId: string }) {
+function Kept({
+  at,
+  runId,
+  actors = [actor],
+}: {
+  at: number;
+  runId: string;
+  actors?: readonly Actor[];
+}) {
   const [drafts, setDrafts] = useState<Drafts>(new Map());
   const now = {
     run: { runId, phase: 'live' as const },
-    venue: { runId, actors: [actor] },
+    venue: { runId, actors },
     users: [],
   };
   const reading = live.reading === null ? null : { ...live.reading, now, at };
@@ -233,6 +241,48 @@ describe('the run under way', () => {
     ]);
   });
 
+  it('says of one that was stopped in this run that it was, alone and among others', async () => {
+    const entries = ['mm-spot-2', 'runs', 'off-1', 'off-2', 'new-1', 'new-2'].map((id) =>
+      entry(id, maker(), !id.startsWith('off')),
+    );
+    const stopped = (id: string): Standing => ({ ...closing, id, name: id, state: 'off' });
+    page(
+      roster({
+        actors: entries,
+        running: { revision: '3', source: 'stored', actors: entries.slice(0, 4) },
+        live: changes({ actors: [stopped('off-1'), stopped('off-2')] }),
+      }),
+    );
+    await screen.findByRole('button', { name: 'Add actor' });
+    const removing = async (...names: string[]) => {
+      const pick = async () => {
+        for (const n of names)
+          await userEvent.click(screen.getByRole('checkbox', { name: `Select ${n}` }));
+      };
+      await pick();
+      await click('Remove…');
+      const said = screen.getByRole('dialog').querySelector('p')?.textContent;
+      await inDialog('Cancel');
+      await pick();
+      return said;
+    };
+    expect(await removing('off-1')).toBe(
+      'It was stopped in this run, and no later run will have it.',
+    );
+    expect(await removing('off-1', 'off-2')).toBe(
+      'They were stopped in this run, and no later run will have them.',
+    );
+    expect(await removing('off-1', 'new-1')).toBe(
+      '1 of them was stopped in this run, and no later run will have it. The other one has not started: no run will have it.',
+    );
+    expect(await removing('mm-spot-2', 'off-1', 'off-2', 'new-1', 'new-2')).toBe(
+      'From next run: this run keeps 1 of them until it ends. 2 of them were stopped in this run, and no later run will have them. No run will have the other 2.',
+    );
+    expect(await removing('mm-spot-2', 'off-1')).toBe(
+      'From next run: this run keeps 1 of them until it ends. 1 of them was stopped in this run, and no later run will have it.',
+    );
+  });
+
   it('asks when to deactivate', async () => {
     const it = page(roster());
     await screen.findByRole('button', { name: 'Add actor' });
@@ -367,12 +417,170 @@ describe('the run under way', () => {
   });
 });
 
+/** Two administrators, each with the page open, over one service that keeps
+    the revision as the real one does. */
+describe('two administrators', () => {
+  const two = entry('mm-spot-3', maker(11));
+  const both: Actor[] = [actor, { ...actor, id: 10_002, name: two.id, entry: two.id }];
+  const off = (e: Entry): Standing => ({
+    id: e.id,
+    name: e.name,
+    state: 'off',
+    left: '0',
+    of: '0',
+    atOnce: false,
+  });
+
+  function office() {
+    const service = {
+      at: roster({
+        actors: [one, two],
+        running: { revision: '3', source: 'stored', actors: [one, two] },
+      }),
+      reads: 0,
+      sent: [] as { revision: string; actors: Entry[]; now?: string[] }[],
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string, init?: RequestInit) => {
+        if (typeof init?.body !== 'string') {
+          service.reads += 1;
+          return Promise.resolve(new Response(JSON.stringify(service.at)));
+        }
+        const body = JSON.parse(init.body) as (typeof service.sent)[number];
+        service.sent.push(body);
+        if (body.revision !== service.at.revision)
+          return Promise.resolve(
+            new Response(JSON.stringify({ error: 'the roster changed since it was read' }), {
+              status: 409,
+            }),
+          );
+        const { running, live: was } = service.at;
+        const now = body.now ?? [];
+        const gone = running.actors.filter(
+          (e) => now.includes(e.id) && !body.actors.some((a) => a.id === e.id),
+        );
+        service.at = roster({
+          revision: `${service.at.revision}1`,
+          actors: body.actors,
+          running: { ...running, actors: running.actors.filter((e) => !gone.includes(e)) },
+          live: changes({
+            changes: now.length,
+            actors: [...(was?.actors ?? []), ...gone.map(off)],
+          }),
+        });
+        return Promise.resolve(new Response(JSON.stringify(service.at)));
+      }),
+    );
+    const pages = (at: number) => (
+      <>
+        <section aria-label="A">
+          <Kept at={at} runId="r-1" actors={both} />
+        </section>
+        <section aria-label="B">
+          <Kept at={at} runId="r-1" actors={both} />
+        </section>
+      </>
+    );
+    const shown = render(pages(0));
+    return {
+      service,
+      /** The state is read every two seconds. */
+      until: (at: number) => {
+        for (let t = 2000; t <= at; t += 2000) shown.rerender(pages(t));
+      },
+    };
+  }
+  const of = (who: string) => within(screen.getByRole('region', { name: who }));
+  const removeNow = async (who: string, id: string) => {
+    await userEvent.click(of(who).getByRole('checkbox', { name: `Select ${id}` }));
+    await userEvent.click(of(who).getByRole('button', { name: 'Remove…' }));
+    await inDialog('Remove now');
+    await of(who).findByText(`${id}: changed in this run, and saved for the next ones.`);
+  };
+  const rowOf = (who: string, id: string) => {
+    const row = of(who).getByRole('button', { name: id }).closest('tr');
+    if (row === null) throw new Error(`no row of ${id}`);
+    return within(row);
+  };
+
+  it('one sees what the other changed in this run within seconds', async () => {
+    const it = office();
+    await of('A').findByRole('button', { name: 'Add actor' });
+    await of('B').findByRole('button', { name: 'Add actor' });
+    await removeNow('A', two.id);
+    expect(rowOf('B', two.id).queryByText('Removed')).toBeNull();
+    it.until(4000);
+    await rowOf('B', two.id).findByText('Removed');
+    rowOf('B', two.id).getByText('Off');
+    expect(of('B').queryByRole('checkbox', { name: `Select ${two.id}` })).toBeNull();
+    // Each page read it once more, not with every reading of the state.
+    expect(it.service.reads).toBe(4);
+  });
+
+  it('what is typed stays, and is not saved over what the other did', async () => {
+    const it = office();
+    await of('A').findByRole('button', { name: 'Add actor' });
+    await of('B').findByRole('button', { name: 'Add actor' });
+    await userEvent.click(of('B').getByRole('button', { name: one.id }));
+    const levels = () => of('B').getByLabelText<HTMLInputElement>(/Levels a side/);
+    await userEvent.clear(levels());
+    await userEvent.type(levels(), '12');
+    const field = levels();
+    await removeNow('A', two.id);
+    it.until(4000);
+    await rowOf('B', two.id).findByText('Removed');
+    // The same form, with what was typed in it.
+    expect(levels()).toBe(field);
+    expect(field.value).toBe('12');
+    const save = () => userEvent.click(of('B').getByRole('button', { name: 'Save for next run' }));
+    await save();
+    await of('B').findByText(
+      'Not saved. Another administrator changed the actors. They are up to date now: try again.',
+    );
+    expect(it.service.sent).toHaveLength(1);
+    expect(levels().value).toBe('12');
+    await save();
+    await of('B').findByText(`${one.id} saved.`);
+    expect(it.service.sent[1]).toEqual({
+      revision: '31',
+      actors: [entry(one.id, maker(12))],
+    });
+    // What was done stays said while the other one is read again.
+    it.until(12_000);
+    await vi.waitFor(() => {
+      expect(rowOf('A', one.id).queryByText('Changed next run')).not.toBeNull();
+    });
+    of('B').getByText(`${one.id} saved.`);
+  });
+});
+
 describe('what a change did', () => {
   it('names who has it, and who waits', () => {
     const waiting = [{ id: 'b', name: 'b', reason: 'another type' }];
     const of = roster({ actors: [entry('a'), entry('b')], live: changes({ waiting }) });
-    expect(takenText(of, ['a', 'b'])).toBe(
+    const was = roster({ running: { revision: '3', source: 'stored', actors: [entry('a')] } });
+    expect(takenText(of, ['a', 'b'], was)).toBe(
       'a: changed in this run, and saved for the next ones. b waits for the next run. Another type.',
+    );
+  });
+
+  it('says which was not running, by the name it had', () => {
+    const saved = { ...entry('value-9'), name: 'saved-only' };
+    const stopped = entry('c', maker(), false);
+    const running = (...actors: Entry[]) => ({
+      running: { revision: '3', source: 'stored' as const, actors },
+    });
+    const was = roster({ actors: [entry('a'), saved, stopped], ...running(entry('a'), stopped) });
+    const after = (...actors: Entry[]) => roster({ actors, ...running() });
+    expect(takenText(after(), ['value-9'], was)).toBe(
+      'saved-only: removed. It was not running in this run.',
+    );
+    expect(takenText(after(), ['a', 'value-9', 'c'], was)).toBe(
+      'a: changed in this run, and saved for the next ones. saved-only, c: removed. They were not running in this run.',
+    );
+    expect(takenText(after({ ...saved, enabled: false }), ['value-9'], was)).toBe(
+      'saved-only: saved for the next runs. It is not running in this one.',
     );
   });
 

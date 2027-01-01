@@ -16,8 +16,9 @@ the project uses [Semantic Versioning](https://semver.org/).
   sections 4 and 5): configure, add, activate, deactivate and remove. An actor that stops cancels its orders and closes
   its position in the market in parts: how long it takes depends on its size and on the orders in the books. The panel
   shows what is left, and "Close now" closes it with market orders. The orders that close positions stay within what
-  the running actors leave of the 7,300 orders a second, and never have less than 100. What this run cannot take waits
-  for the next one, and the panel says why.
+  the running actors leave of the 7,300 orders a second, and never have less than 100, and the actors that close in the
+  same book share what it shows, and use it again as soon as it fills. What this run cannot take
+  waits for the next one, and the panel says why.
 - `PUT /api/v1/admin/roster` takes `now`, the ids to change in the run under way, and `POST
   /api/v1/admin/roster/close` closes the rest of an actor. `/auth/admin/roster` and `/auth/admin/roster/close` are
   theirs in the panel's service, and the audit log has both, with the values and what waits.
@@ -42,6 +43,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 - Admin panel: with an actor's detail open at 1440 px, the table of Actors went under it when an actor was removed from
   the next run on: its Volume was hidden. The status has its label and "Keep it" on a second line (N242).
+- Admin panel: a change that another administrator makes shows in Actors within about five seconds, without losing what
+  is typed. What is typed over the actors of before is still not saved until they are seen (N247).
+- Admin panel: in the form of an arbitrageur, a long label went over the one beside it. It takes two lines (N249).
+- Admin panel: the Remove dialog said of an actor that was stopped in this run that it had not started (N250).
 
 ## [1.2.115] - 2027-01-01
 
