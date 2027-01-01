@@ -73,7 +73,7 @@ use xynthex_core::liquidation::{FundParams, LiquidationParams, LiquidationRecord
 use xynthex_core::listing::{GridListing, Template};
 use xynthex_core::outputs::CoreOutput as Order;
 use xynthex_core::posting::LedgeredExchange;
-use xynthex_core::reference::{MarkEvent, ReferenceEngine};
+use xynthex_core::reference::{FuturesBasis, MarkEvent, ReferenceEngine};
 use xynthex_core::risk::Gate;
 use xynthex_core::router::Router;
 use xynthex_core::scenario_margin::MarginRule;
@@ -339,15 +339,14 @@ pub struct RFullConfig {
     /// Recorded as fundamental block version
     /// [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_IMPACT_CAP`].
     pub impact_level_cap: Option<Decimal>,
-    /// The half life of the basis average in the mark of a future (ADR 0035):
-    /// how fast the mark follows the middle of its book. The perpetual keeps
-    /// that of every run. Only in a run that
-    /// [rolls in the run](RFullConfig::rolls_in_run) with a market profile, a
-    /// whole number of seconds up to [`MAX_FUTURES_HALF_LIFE`]; `None` is
-    /// that of every run, as every run recorded before. Recorded as
-    /// fundamental block version
-    /// [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_FAIR`].
-    pub futures_half_life: Option<SimDuration>,
+    /// How the mark of a future follows the middle of its book (ADR 0035): the
+    /// half life of its basis average, how far it goes from the forward and how
+    /// much it moves at one mark. The perpetual keeps the rule of every run.
+    /// Only in a run that [rolls in the run](RFullConfig::rolls_in_run) with a
+    /// market profile, within the bounds of [`futures_basis_is_valid`]; `None`
+    /// is the rule of every run recorded before. Recorded as fundamental block
+    /// version [`crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_FAIR`].
+    pub futures_basis: Option<FuturesBasis>,
     /// The controlled agents of a lockstep run (XM6-22; ADR 0016 sections
     /// 3 and 13; DES-MARL 3): agents [`CONTROLLED_FIRST`] onwards, each on
     /// its own account of the same number, endowed as every agent. `None`
@@ -563,14 +562,28 @@ pub const LIVE_IMPACT: xynthex_driver::fundamental::LinearImpactParams =
 /// 100 ms, one minute.
 pub const LIVE_IMPACT_HALF_LIFE: u32 = 600;
 
-/// The half life of the basis average in the mark of a future of the hosted
-/// market (ADR 0035). Its futures leave their fair price by several basis
-/// points after a large order and come back in seconds: with the minute of the
-/// other runs the mark is outside the best bid and ask most of the time.
-pub const LIVE_FUTURES_HALF_LIFE: SimDuration = SimDuration(5 * SEC.0);
+/// How the marks of the futures of the hosted market follow their books (ADR
+/// 0035). Those books leave their fair price by several basis points after a
+/// large order and come back in seconds: with the half life of a minute of the
+/// other runs the mark is outside the best bid and ask most of the time. The
+/// two limits are what one account can do with a book it has emptied.
+pub const LIVE_FUTURES_BASIS: FuturesBasis = FuturesBasis {
+    half_life: SimDuration(5 * SEC.0),
+    max: Decimal::from_parts(5, 0, 0, false, 3),
+    max_step: Decimal::from_parts(1, 0, 0, false, 4),
+};
 
-/// The longest [`RFullConfig::futures_half_life`].
-pub const MAX_FUTURES_HALF_LIFE: SimDuration = SimDuration(HOUR.0);
+/// True for a basis rule of the futures a run declares: a half life of whole
+/// seconds up to an hour, a distance above zero and up to the 5 % of every run,
+/// and a step above zero and up to the distance.
+#[must_use]
+pub fn futures_basis_is_valid(rule: &FuturesBasis) -> bool {
+    (SEC..=HOUR).contains(&rule.half_life)
+        && rule.half_life.0.is_multiple_of(SEC.0)
+        && rule.max <= constants().reference.fut_max_basis
+        && rule.max_step > Decimal::ZERO
+        && rule.max_step <= rule.max
+}
 
 /// The bound of the live impact's level (QA N37): 3 % either way, ten times
 /// the move of a 1,000 lot order, so chained orders cannot carry the index
@@ -1700,7 +1713,7 @@ impl RFullConfig {
             feedback: Feedback::Exogenous,
             impact_half_life: None,
             impact_level_cap: None,
-            futures_half_life: None,
+            futures_basis: None,
             controlled: None,
             baselines: None,
             market: None,
@@ -1985,13 +1998,13 @@ impl RFullConfig {
     /// ([`crate::desks::DeskLayout::LIVE_OPTIONS`], ADR 0034). It has no
     /// fixed parity arbitrageur: its package is ten times what the options
     /// show, so it never trades. The marks of its futures follow their books
-    /// with a half life of [`LIVE_FUTURES_HALF_LIFE`]. The execution environment keeps the market it
+    /// by [`LIVE_FUTURES_BASIS`]. The execution environment keeps the market it
     /// was trained on.
     #[must_use]
     pub fn hosted_market(seed: u64, seconds: u64) -> Self {
         Self {
             arbitrageur: false,
-            futures_half_life: Some(LIVE_FUTURES_HALF_LIFE),
+            futures_basis: Some(LIVE_FUTURES_BASIS),
             ..Self::live_market(seed, seconds)
                 .with_market(MarketProfile::ACTIVE)
                 .with_takers(crate::takers::TakerProfile::active())
@@ -2290,14 +2303,10 @@ impl RFullConfig {
         {
             return Err("feedback.level_cap");
         }
-        if let Some(h) = self.futures_half_life
-            && (h.0 == 0
-                || h > MAX_FUTURES_HALF_LIFE
-                || !h.0.is_multiple_of(SEC.0)
-                || self.market.is_none()
-                || !self.rolls_in_run())
+        if let Some(rule) = &self.futures_basis
+            && (!futures_basis_is_valid(rule) || self.market.is_none() || !self.rolls_in_run())
         {
-            return Err("futures_half_life");
+            return Err("futures_basis");
         }
         // Value agents are recorded after the bound (version 20).
         if self.impact_level_cap.is_none()
@@ -3019,8 +3028,8 @@ fn venue(cfg: &RFullConfig) -> (Venue, BookClockSetter) {
         reference.vol = m.vol;
     }
     let refs = ReferenceEngine::new(reference)
-        .and_then(|r| match cfg.futures_half_life {
-            Some(h) => r.with_futures_half_life(h),
+        .and_then(|r| match cfg.futures_basis {
+            Some(rule) => r.with_futures_basis(rule),
             None => Ok(r),
         })
         .and_then(|r| r.with_carried_fixings(&cfg.carried_fixings))

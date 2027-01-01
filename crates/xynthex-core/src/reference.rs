@@ -556,6 +556,19 @@ impl Fixings {
     }
 }
 
+/// How the mark of a future follows its book, when it is not as the perpetual
+/// does (ADR 0035).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FuturesBasis {
+    /// The half life of the average.
+    pub half_life: SimDuration,
+    /// The furthest the average goes from the model forward, as a fraction of
+    /// the index.
+    pub max: Decimal,
+    /// The most it moves at one mark, as a fraction of the index.
+    pub max_step: Decimal,
+}
+
 /// A smoothed basis: an EMA over valid samples (ECON 5).
 #[derive(Debug, Clone, Copy, Default)]
 struct Basis {
@@ -564,24 +577,27 @@ struct Basis {
 }
 
 impl Basis {
-    /// One step, then the clamp to `max_basis * index`. An invalid sample
+    /// One step, of at most `max_step * index` if there is one, then the clamp
+    /// to `max_basis * index`. An invalid sample
     /// (`None`) leaves it unchanged.
     fn update(
         &mut self,
         x: Option<Decimal>,
         alpha: Decimal,
         max_basis: Decimal,
+        max_step: Option<Decimal>,
         index: Decimal,
     ) -> Result<()> {
         let Some(x) = x else {
             return Ok(());
         };
-        let step = checked(x.checked_sub(self.value), "basis")?;
-        let next = checked(
-            self.value
-                .checked_add(checked(alpha.checked_mul(step), "basis")?),
-            "basis",
-        )?;
+        let away = checked(x.checked_sub(self.value), "basis")?;
+        let mut step = checked(alpha.checked_mul(away), "basis")?;
+        if let Some(most) = max_step {
+            let most = checked(most.checked_mul(index), "basis step")?;
+            step = step.max(-most).min(most);
+        }
+        let next = checked(self.value.checked_add(step), "basis")?;
         let bound = checked(max_basis.checked_mul(index), "basis clamp")?;
         self.value = next.max(-bound).min(bound);
         self.sampled = true;
@@ -639,8 +655,11 @@ struct FutureState {
 pub struct ReferenceEngine {
     params: ReferenceParams,
     alpha: Decimal,
-    /// The weight of a sample in the basis average of a future.
+    /// The weight of a sample in the basis average of a future, its clamp and
+    /// its largest step.
     alpha_futures: Decimal,
+    futures_max: Decimal,
+    futures_step: Option<Decimal>,
     index: Decimal,
     stale_count: u64,
     fixings: BTreeMap<SimTime, Fixings>,
@@ -727,7 +746,8 @@ impl ReferenceEngine {
     /// Appends the class A state (`docs/design/checkpoint.md`): the index and its stale count, the fixings, the listed
     /// instruments with their basis state, the future marks, the strike
     /// volatilities, and the records of the last mark event. The
-    /// parameters, `alpha`, `alpha_futures` and `alpha_v` are configuration.
+    /// parameters, `alpha`, the basis rule of the futures and `alpha_v` are
+    /// configuration.
     pub(crate) fn put_state(&self, out: &mut Vec<u8>) -> crate::checkpoint::codec::R<()> {
         use crate::checkpoint::codec::Ck;
         // Every field, named: a new one breaks the build here until it is
@@ -736,6 +756,8 @@ impl ReferenceEngine {
             params: _,
             alpha: _,
             alpha_futures: _,
+            futures_max: _,
+            futures_step: _,
             index,
             stale_count,
             fixings,
@@ -852,6 +874,8 @@ impl ReferenceEngine {
             vol_events: Vec::new(),
             alpha,
             alpha_futures: alpha,
+            futures_max: params.fut_max_basis,
+            futures_step: None,
             index: round(params.initial_index, params.decimals.index),
             stale_count: 0,
             forwards: Vec::new(),
@@ -865,18 +889,21 @@ impl ReferenceEngine {
         })
     }
 
-    /// The same engine with a basis average of the futures of half life `h`;
-    /// the perpetual keeps [`ReferenceParams::half_life`], which is also that
-    /// of the futures without this. Configuration, set before any input.
+    /// The same engine with its own basis rule for the futures; the perpetual
+    /// keeps that of the parameters, which is also that of the futures without
+    /// this. Configuration, set before any input.
     ///
     /// # Errors
     ///
-    /// [`ReferenceError::InvalidParam`] for a half life of zero.
-    pub fn with_futures_half_life(mut self, h: SimDuration) -> Result<Self> {
-        if h.0 == 0 {
-            return Err(ReferenceError::InvalidParam("futures half life"));
+    /// [`ReferenceError::InvalidParam`] for a half life of zero, or a limit
+    /// that is not above zero.
+    pub fn with_futures_basis(mut self, rule: FuturesBasis) -> Result<Self> {
+        if rule.half_life.0 == 0 || rule.max <= Decimal::ZERO || rule.max_step <= Decimal::ZERO {
+            return Err(ReferenceError::InvalidParam("futures basis"));
         }
-        self.alpha_futures = ema_alpha(self.params.mark_interval, h)?;
+        self.alpha_futures = ema_alpha(self.params.mark_interval, rule.half_life)?;
+        self.futures_max = rule.max;
+        self.futures_step = Some(rule.max_step);
         Ok(self)
     }
 
@@ -1587,9 +1614,12 @@ impl ReferenceEngine {
                 )
             })
             .transpose()?;
-        let (alpha, max_basis) = (self.alpha_futures, self.params.fut_max_basis);
+        let (alpha, max_basis, max_step) =
+            (self.alpha_futures, self.futures_max, self.futures_step);
         let state = self.futures.get_mut(&id).ok_or(ReferenceError::Book(id))?;
-        state.basis.update(sample, alpha, max_basis, index)?;
+        state
+            .basis
+            .update(sample, alpha, max_basis, max_step, index)?;
         let scaled = checked(
             checked(m.checked_mul(state.basis.value), "future mark")?.checked_div(n),
             "future mark",
@@ -1625,7 +1655,7 @@ impl ReferenceEngine {
             self.params.decimals.mark,
         );
         let basis = self.perps.get_mut(&id).ok_or(ReferenceError::Book(id))?;
-        basis.update(sample, alpha, max_basis, index)?;
+        basis.update(sample, alpha, max_basis, None, index)?;
         Ok(MarkEvent {
             instrument: id,
             t,

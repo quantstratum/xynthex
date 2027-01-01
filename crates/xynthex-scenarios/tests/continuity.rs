@@ -124,10 +124,10 @@ fn a_run_after_an_expiry_skip_quotes_options() {
     cfg.scenario.allow_roll = false;
     // As the presets that do not roll: no taker profile nor market maker of
     // several books, and so no transient impact (recorded beside the population's desks).
-    // A maker with a weight of the fair price and the average of the futures
+    // A maker with a weight of the fair price and the basis rule of the futures
     // need the roll too (ADR 0035).
     cfg.scenario.market = Some(xynthex_scenarios::rfull::MarketProfile::LAYERED);
-    cfg.scenario.futures_half_life = None;
+    cfg.scenario.futures_basis = None;
     cfg.scenario.takers = None;
     cfg.scenario.desks = Vec::new();
     cfg.scenario.feedback = xynthex_driver::fundamental::Feedback::Exogenous;
@@ -159,10 +159,10 @@ fn an_unlisted_expiry_does_not_move_the_start() {
     cfg.scenario.allow_roll = false;
     // As the presets that do not roll: no taker profile nor market maker of
     // several books, and so no transient impact (recorded beside the population's desks).
-    // A maker with a weight of the fair price and the average of the futures
+    // A maker with a weight of the fair price and the basis rule of the futures
     // need the roll too (ADR 0035).
     cfg.scenario.market = Some(xynthex_scenarios::rfull::MarketProfile::LAYERED);
-    cfg.scenario.futures_half_life = None;
+    cfg.scenario.futures_basis = None;
     cfg.scenario.takers = None;
     cfg.scenario.desks = Vec::new();
     cfg.scenario.feedback = xynthex_driver::fundamental::Feedback::Exogenous;

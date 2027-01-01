@@ -770,7 +770,7 @@ impl Population {
         // them, and the book drifts (ADR 0035 section 6).
         let future = &market.linear_makers.future;
         if future.as_slice().iter().all(|m| m.fair_weight.is_zero()) {
-            new.futures_half_life = None;
+            new.futures_basis = None;
         }
         new.validate_serve()
             .map_err(|field| match field {

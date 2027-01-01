@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 use xynthex_core::orders::{Owner, Side};
 use xynthex_core::outputs::{CoreOutput, Fill, Liquidity};
+use xynthex_core::reference::FuturesBasis;
 use xynthex_core::venue::VenueOutput;
 use xynthex_driver::scheduler::{Afap, HubGone, HubSink, RunResults, Trace};
 use xynthex_scenarios::desks::DeskLayout;
@@ -405,7 +406,10 @@ fn main() {
         }
     }
     if let Some(h) = arg("--futures-average").and_then(|v| v.parse::<u64>().ok()) {
-        cfg.futures_half_life = Some(SimDuration(h * SEC));
+        cfg.futures_basis = cfg.futures_basis.map(|b| FuturesBasis {
+            half_life: SimDuration(h * SEC),
+            ..b
+        });
     }
     let wall = std::time::Instant::now();
     let mut seen = Seen::default();
