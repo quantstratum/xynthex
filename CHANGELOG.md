@@ -12,7 +12,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 - Market makers of several books: one actor quotes any of spot, the futures, the perpetual and the options from one
   inventory, leans every book by its net delta and hedges it in the book chosen. In the admin panel, "Options" and
-  "Several books" in the list of books of a new market maker. The actors of the build have none (ADR 0034).
+  "Several books" in the list of books of a new market maker (ADR 0034).
+- The actors of the build have a second market maker on the options, `mm-options-2`, hedged in the nearest future: the
+  spread of an option goes from 4.0 % of its mark to 0.8 % (median of a run). With it three of the four arbitrageurs of
+  put call parity trade, at thresholds of 0.005, 0.02 and 0.1 USDC a package. A deployment with saved actors keeps them
+  until "Factory settings", and that dialog lists what would change.
 - Admin panel: "Needs attention" says when the history stops being recorded,
   when it lost market data or account records, and when the runs do not follow
   one another; Run control shows its state (N232).

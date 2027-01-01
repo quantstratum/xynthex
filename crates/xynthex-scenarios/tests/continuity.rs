@@ -14,7 +14,7 @@ use xynthex_scenarios::rfull::{
 };
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::run_files::{
-    RFULL_CONFIG_SCHEMA_MARKET_VALUE, fingerprint_input, replay_any, resim, write_rfull_run,
+    RFULL_CONFIG_SCHEMA_MARKET_DESKS, fingerprint_input, replay_any, resim, write_rfull_run,
 };
 use xynthex_scenarios::serve::{
     AFTER_EXPIRY, CARRY_FILE, Carry, Continued, ServeConfig, continue_from_carry, parse_config,
@@ -122,9 +122,10 @@ fn a_run_after_an_expiry_skip_quotes_options() {
     let carry = write_carry(&runs, &probe, carried, Decimal::new(10_123, 1));
     let mut cfg = config(&runs, 7200);
     cfg.scenario.allow_roll = false;
-    // As the presets that do not roll: no taker profile, and so no
-    // transient impact (recorded beside the population's desks).
+    // As the presets that do not roll: no taker profile nor market maker of
+    // several books, and so no transient impact (recorded beside the population's desks).
     cfg.scenario.takers = None;
+    cfg.scenario.desks = Vec::new();
     cfg.scenario.feedback = xynthex_driver::fundamental::Feedback::Exogenous;
     cfg.scenario.impact_half_life = None;
     cfg.scenario.impact_level_cap = None;
@@ -152,9 +153,10 @@ fn an_unlisted_expiry_does_not_move_the_start() {
     let carry = write_carry(&runs, &probe, carried, Decimal::ONE_THOUSAND);
     let mut cfg = config(&runs, 1200);
     cfg.scenario.allow_roll = false;
-    // As the presets that do not roll: no taker profile, and so no
-    // transient impact (recorded beside the population's desks).
+    // As the presets that do not roll: no taker profile nor market maker of
+    // several books, and so no transient impact (recorded beside the population's desks).
     cfg.scenario.takers = None;
+    cfg.scenario.desks = Vec::new();
     cfg.scenario.feedback = xynthex_driver::fundamental::Feedback::Exogenous;
     cfg.scenario.impact_half_life = None;
     cfg.scenario.impact_level_cap = None;
@@ -269,14 +271,15 @@ fn run_funded(cfg: &RFullConfig) -> (RFullRun, Vec<SimTime>) {
     (live, hub.0)
 }
 
-/// The run's record replays and re-simulates to its hashes, at version 20
-/// (the preset has a roster of makers and a taker population with its
-/// market activity, its arbitrage desks' terms and its value agents, and
-/// the bounded transient order flow impact).
+/// The run's record replays and re-simulates to its hashes, at version 21
+/// (the preset has a roster of makers, one of them on the options with its
+/// hedge, and a taker population with its market activity, its arbitrage
+/// desks' terms and its value agents, and the bounded transient order flow
+/// impact).
 fn replays(runs: &Path, name: &str, cfg: &RFullConfig, live: &RFullRun) {
     let dir = runs.join(name);
     let m = write_rfull_run(&dir, cfg, live, fingerprint_input()).unwrap();
-    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_VALUE);
+    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_DESKS);
     assert!(
         replay_any(&dir, &fingerprint_input(), false).is_ok(),
         "{name}"

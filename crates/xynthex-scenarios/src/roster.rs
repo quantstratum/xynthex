@@ -1217,7 +1217,7 @@ pub fn apply(actors: &[Entry], base: &RFullConfig) -> Result<RFullConfig, Roster
 /// The roster of the build: the population of the live market.
 #[must_use]
 pub fn factory() -> Vec<Entry> {
-    of(&RFullConfig::live_market(0, 60))
+    of(&RFullConfig::hosted_market(0, 60))
 }
 
 /// The population of `cfg` as a roster, named as the board names it.
@@ -1514,8 +1514,8 @@ fn problem_of(r: &RosterRefused, actors: &[Entry], running: &[Entry]) -> Value {
 /// True when the scenario has the population of the live market, the only
 /// one a roster replaces.
 fn is_live(cfg: &RFullConfig) -> bool {
-    let live = RFullConfig::live_market(0, 60);
-    cfg.market == live.market && cfg.takers == live.takers && cfg.desks.is_empty()
+    let live = RFullConfig::hosted_market(0, 60);
+    cfg.market == live.market && cfg.takers == live.takers && cfg.desks == live.desks
 }
 
 /// Starts the run of `cfg` with the stored roster of `runs`, when its
@@ -1611,9 +1611,10 @@ impl RosterStore {
     #[must_use]
     pub fn open(cfg: &RFullConfig, runs: &Path) -> Option<Self> {
         let path = runs.join(ROSTER_FILE);
-        let live = RFullConfig::live_market(0, 60);
+        let live = RFullConfig::hosted_market(0, 60);
         let mut base = cfg.clone();
         base.market = live.market;
+        base.desks = live.desks;
         base = base.with_takers(live.takers?);
         // The population is checked, not the accounts from outside: what they
         // bring from the run before goes with them, or a carried position

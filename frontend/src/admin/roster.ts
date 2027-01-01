@@ -765,6 +765,40 @@ export function bookOf(c: Config): string {
 const same = (a: Entry, b: Entry) =>
   a.name === b.name && JSON.stringify(a.actor) === JSON.stringify(b.actor);
 
+const NAMED = 3;
+/** The actors that come, go or change from `from` to `to`, a few by name. */
+export function differences(
+  from: readonly Entry[],
+  to: readonly Entry[],
+): readonly (readonly [string, string])[] {
+  const row = (label: string, of: readonly Entry[]) => {
+    const names = of.slice(0, NAMED).map((e) => e.name);
+    const more = of.length - names.length;
+    if (more > 0) names.push(`${grouped(String(more))} more`);
+    return of.length === 0 ? [] : [[label, names.join(', ')] as const];
+  };
+  const was = new Map(from.map((e) => [e.id, e]));
+  const is = new Set(to.map((e) => e.id));
+  const kept = (e: Entry) => was.get(e.id);
+  return [
+    ...row(
+      'Added',
+      to.filter((e) => kept(e) === undefined),
+    ),
+    ...row(
+      'Removed',
+      from.filter((e) => !is.has(e.id)),
+    ),
+    ...row(
+      'Changed',
+      to.filter((e) => {
+        const old = kept(e);
+        return old !== undefined && (old.enabled !== e.enabled || !same(old, e));
+      }),
+    ),
+  ];
+}
+
 /** The type by the name the form gives it, also for what the run started with. */
 const kindOf = (kind: string, c: Config | undefined) =>
   (c === undefined ? undefined : typeOf(c)?.label) ??

@@ -9,6 +9,7 @@ import {
   actorsOf,
   bookOf,
   cutBy,
+  differences,
   freeNames,
   linesOf,
   newDesk,
@@ -755,6 +756,9 @@ function Body({
               return [f.label, `${String(of(roster.actors))} → ${String(of(roster.factory))}`];
             })}
           />
+          {differences(roster.actors, roster.factory).length > 0 && (
+            <Facts rows={differences(roster.actors, roster.factory)} />
+          )}
           <Confirm
             label="Return to factory settings"
             busy={busy}

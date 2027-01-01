@@ -187,6 +187,33 @@ pub struct DeskLayout {
 }
 
 impl DeskLayout {
+    /// The one of the hosted venue: on the options alone, five times tighter
+    /// than the maker every run has, hedged in the nearest future (measured
+    /// in ADR 0034).
+    pub const LIVE_OPTIONS: Self = Self {
+        books: DeskBooks {
+            spot: false,
+            perpetual: false,
+            future: false,
+            option: true,
+        },
+        linear: None,
+        options: Some(DeskOptions {
+            size: Lots(5),
+            half_spread: Decimal::from_parts(4, 0, 0, false, 3),
+            skew: Decimal::from_parts(2, 0, 0, false, 2),
+            limit: 25,
+            requote_move: Decimal::from_parts(5, 0, 0, false, 4),
+            requote_interval: SimDuration(5_000_000_000),
+        }),
+        hedge: DeskHedge {
+            book: Some(HedgeBook::Future),
+            band: Decimal::ONE,
+            limit: Decimal::from_parts(50, 0, 0, false, 0),
+            gap: SimDuration(1_000_000_000),
+        },
+    };
+
     /// Checks its own rules.
     ///
     /// # Errors

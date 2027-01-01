@@ -285,8 +285,8 @@ goes back to the actors of the build; to go back to `XYNTHEX_SPEED`, remove
 The actors together have a limit: about 7,300 orders a second, by the estimate
 of ADR 0034. It protects this deployment: `serve` and its verifier share 4 GB,
 and the volume keeps 20 runs. A run of 20 minutes with the actors of the build
-(3,606 by that estimate) measured 545 MB of folder and a verifier of 355 MB; at
-the limit, at most 1.5 GB and 1.0 GB. So 20 kept runs take about 11 GB, and up to
+(3,862 by that estimate) measured 625 MB of folder and a verifier of 417 MB; at
+the limit, at most 1.5 GB and 1.0 GB. So 20 kept runs take about 12.5 GB, and up to
 30 GB at the limit. A stored roster over the limit is not used: the run has the
 actors of the build and the panel says why. The runs after it have them too, until
 an administrator deactivates enough actors in one change or goes back to

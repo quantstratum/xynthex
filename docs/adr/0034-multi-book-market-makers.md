@@ -113,7 +113,7 @@ The type is `desk`: the books, one quoting for the linear books in XYZ (their
 lots differ), one for the options in lots, and the hedge. The panel lists it as
 "Market maker" with its books, as any other: `desk` is an internal name (QA
 N235). A new market maker finds "Options" and "Several books" in its list of
-books, and a desk of options only is valid. The factory roster has none.
+books, and a desk of options only is valid.
 
 The panel shows the net delta of every account, not the sum of its lots, which
 took a call and a put as the same risk (QA N234). An option counts by its delta
@@ -122,7 +122,50 @@ agent's own, with the spot it traded in the run, beside its limit, its band and
 the hedges it sent. The host works out a delta once a simulated second, and
 only of the series somebody holds. The run reads none of it.
 
-### 7. A limit on the orders of all the actors
+### 7. The factory roster has one
+
+The options had one maker, with a spread of 4 % of the mark, and no
+arbitrageur of put call parity ever traded. The roster of the build now has
+`mm-options-2`: options only, 5 lots, half spread 40 bps, skew 200 bps, limit 25
+lots a series, requote move 5 bps, requote every 5 s at least, hedged in the
+nearest future past 1 XYZ with a delta limit of 50 XYZ. The first three parity
+arbitrageurs, on the first, third and fourth expiry, ask for 0.005, 0.02 and 0.1
+USDC a package. The fourth, on the fifth expiry, keeps 1 and does not trade:
+with less it traded with refused legs and lost in one of three seeds.
+
+Runs of 1,200 simulated seconds: the result at the mark in USDC, and the orders
+(three a package) of each arbitrageur:
+
+| seed | desk | parity 1 | parity 2 | parity 3 |
+|---|---:|---:|---:|---:|
+| 11 | +392 | +0.49, 150 | +1.52, 90 | +2.68, 60 |
+| 23 | +247 | +0.49, 150 | +1.42, 89 | +2.04, 61 |
+| 5 | +75 | -0.01, 20 | -0.05, 70 | +0.11, 3 |
+| 42 | +195 | +0.58, 150 | +0.99, 90 | +1.30, 61 |
+
+The median spread of an option above 5 USDC was 0.81 % of its mark in all four,
+and 4.01 % without the desk. The options maker every run has earns less, as the
+desk takes its flow: with seed 42, 18 USDC against 787. The same happens among
+desks: nearly all the flow goes to the one with the least half spread (the
+tester saw 3,167 fills in one of eight, and 18 to 108 in the others).
+
+In three of the four seeds the arbitrageurs used all the packages of a run, 50,
+30 and 20, in the first 500 to 1,100 s, and in the quiet one they did not. The
+first one spreads its trades over the whole run if it looks every 10 s and not
+every 20 ms, but earns less: +0.26 with seed 42 and -0.04 with seed 5. At 0.05
+USDC it made +1.64 with 42 and did not trade with 5. It keeps its looks, being
+the fastest of the market, and its threshold.
+
+Only the hosted presets `seconds` and `short` have it
+(`RFullConfig::hosted_market`), and not with `scenario.bots.takers`, which puts
+plain noise traders in place of the whole population. The execution environment (ADR 0030) keeps the
+market its agents were trained on. A deployment with a stored roster keeps its
+own until "Factory settings", whose dialog names the actors that come, go or
+change. A run of the factory roster now writes version 21 of the manifest, and
+a run from before replays from its own. The identity of the scenario is the
+same, so the first run continues the clock, the index and the accounts.
+
+### 8. A limit on the orders of all the actors
 
 A roster could be valid and too heavy: 200 retail traders at their least gap
 made a run of 5.4 GB whose verifier took 4.2 GB. The service now adds up the
@@ -148,15 +191,17 @@ Runs of 1,200 simulated seconds at the highest speed, on a shared Linux host of
 
 | roster | estimate | run, wall | against the clock | run, peak | verifier, peak | verifier, wall | folder |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| factory | 3,606 | 549 s | 2.2x | 393 MB | 355 MB | 168 s | 545 MB |
-| factory and 8 desks of 5 levels | 6,214 | 541 s | 2.2x | 883 MB | 807 MB | 268 s | 1,122 MB |
+| factory, seed 42 | 3,862 | 264 s | 4.5x | 460 MB | 417 MB | 158 s | 625 MB |
+| factory without its desk | 3,606 | 549 s | 2.2x | 393 MB | 355 MB | 168 s | 545 MB |
+| the same and 8 desks of 5 levels | 6,214 | 541 s | 2.2x | 883 MB | 807 MB | 268 s | 1,122 MB |
 | retail at 780 a second, at the limit | 7,263 | 496 s | 2.4x | 715 MB | 677 MB | 302 s | 1,296 MB |
-| factory and 8 desks of 14 levels, at the limit | 7,222 | 917 s | 1.3x | 1,056 MB | 1,018 MB | 718 s | 1,461 MB |
+| the same and 8 desks of 14 levels, at the limit | 7,222 | 917 s | 1.3x | 1,056 MB | 1,018 MB | 718 s | 1,461 MB |
 | retail at 1,000 a second | 8,363 | 725 s | 1.7x | 810 MB | 769 MB | 176 s | 1,504 MB |
 | retail at 2,000 a second | 13,363 | 460 s | 2.6x | 1,248 MB | 1,211 MB | 208 s | 2,496 MB |
 
 The folder is what binds: the target was 1.5 GB a run and 2 GB for the
-verifier. The factory roster has twice its rate below the limit. The memory of
+verifier. The factory roster is at 3,862, so the limit is 1.9 times its rate:
+twice would be 7,724, over what the folder allows. The memory of
 the verifier grows with the run because it decodes every input of the run into
 one list before it replays; the live run holds its tape until it closes.
 
@@ -173,6 +218,15 @@ The host was shared, so the wall times vary; sizes and memory do not.
 
 ## Not done
 
+- Of the arbitrageurs of relations only the first trades, 30 or 40 orders a run,
+  as before the desk: it lost 4.0, 4.6 and 6.0 USDC in three of the four seeds
+  and made 0.30 in the other. With a lower threshold more of them trade, and lose: perp basis and calendar at 0.12 USDC a package made +0.45,
+  -2.15 and -5.47 in three seeds, at 0.05 +2.23 and -4.79 in two, and the others
+  lost or did not trade. Every maker of a linear book quotes around its own
+  mark, so cash and carry was at most 0.39 USDC per XYZ apart before fees, and
+  about 1 bp a leg takes more than that. An edge needs a cause: makers that
+  lean by the position of their own book for longer, flow that hits one book
+  and not the others, or lower fees for them. None of the three is measured.
 - A desk does not hedge gamma or vega, only delta.
 - A desk quotes every series and every future, not some of them.
 - Changes during a run (ADR 0033 section 4) do not exist for any actor yet.

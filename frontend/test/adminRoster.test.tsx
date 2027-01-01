@@ -9,6 +9,7 @@ import { Actors } from '../src/admin/Actors';
 import {
   conflictsOf,
   FIELDS,
+  differences,
   freeNames,
   linesOf,
   newDesk,
@@ -291,6 +292,21 @@ describe('the fields', () => {
     expect(valueAt(next, 'options.halfSpread')).toBe('0.0151');
     expect(freeNames(two, desk, 1)).toEqual(['mm-desk-2']);
     expect(freeNames(roster(), desk, 1)).toEqual(['mm-desk-1']);
+  });
+
+  it('are compared with those of the build, by name', () => {
+    const options = entry('mm-options-2', newDesk(['option']));
+    const mine = ['a', 'b', 'c', 'd'].map((id) => entry(id, retail));
+    const rows = differences(
+      [entry('mm-spot-2', maker('spot', '0.0009')), entry('retail-1', retail, false), ...mine],
+      [...factory, options],
+    );
+    expect(rows).toEqual([
+      ['Added', 'mm-fut-2, mm-options-2'],
+      ['Removed', 'a, b, c, 1 more'],
+      ['Changed', 'mm-spot-2, retail-1'],
+    ]);
+    expect(differences(factory, factory)).toEqual([]);
   });
 
   it('count the orders of all the actors as the service does (P55)', () => {

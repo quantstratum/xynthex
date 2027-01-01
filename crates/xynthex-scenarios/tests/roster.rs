@@ -16,7 +16,7 @@ use xynthex_types::{AccountId, BaseQ, CashQ, Decimal, FeedId, SimDuration};
 use xynthex_ws::RosterRefused;
 
 fn live() -> RFullConfig {
-    RFullConfig::live_market(7, 60)
+    RFullConfig::hosted_market(7, 60)
 }
 
 fn dir(name: &str) -> std::path::PathBuf {
@@ -31,12 +31,38 @@ fn at<'a>(actors: &'a mut Value, id: &str) -> &'a mut Value {
     list.iter_mut().find(|a| a["id"] == id).unwrap()
 }
 
+/// ADR 0034: the options desk by its name and its settings, with the half
+/// spread no other maker of the options has, and what each parity
+/// arbitrageur asks for.
+#[test]
+fn the_factory_roster_has_a_market_maker_on_the_options() {
+    let mut actors = serde_json::to_value(factory()).unwrap();
+    let desk = at(&mut actors, "mm-options-2")["actor"].clone();
+    assert_eq!(
+        desk,
+        json!({
+            "type": "desk", "books": ["option"], "linear": null,
+            "options": {
+                "size": 5, "halfSpread": "0.004", "skew": "0.02", "limit": 25,
+                "requoteMove": "0.0005", "requoteNs": 5_000_000_000_u64,
+            },
+            "hedge": { "book": "future", "band": "1", "limit": "50", "gapNs": 1_000_000_000 },
+        })
+    );
+    let base = live().market.unwrap().options_half_spread;
+    assert!(base > "0.004".parse::<Decimal>().unwrap());
+    let taus: Vec<_> = (1..=4)
+        .map(|n| at(&mut actors, &format!("arb-parity-{n}"))["actor"]["tau"].clone())
+        .collect();
+    assert_eq!(taus, ["0.005", "0.02", "0.1", "1"]);
+}
+
 #[test]
 fn the_factory_roster_is_the_live_market() {
     let actors = factory();
     // The base makers, the options maker and the base arbitrageur are not
     // in it; a maker of the futures is five agents.
-    assert_eq!(actors.len(), 3 + 3 + 6 + 8 + 46 + 18);
+    assert_eq!(actors.len(), 3 + 3 + 6 + 1 + 8 + 46 + 18);
     assert_eq!(apply(&actors, &live()).unwrap(), live());
     // As text too: what the file keeps is what the run gets.
     let text = serde_json::to_string(&actors).unwrap();
@@ -215,8 +241,8 @@ fn a_maker_of_several_books_is_kept_and_listed() {
     let mut next = live();
     restore_roster(&mut next, &runs).unwrap();
     next.validate_serve().unwrap();
-    assert_eq!(next.desks.len(), 1, "the one that is on");
-    assert_eq!(next.clone().with_desks(Vec::new()), live());
+    assert_eq!(next.desks.len(), 2, "the one of the build and the one on");
+    assert_eq!(next.clone().with_desks(live().desks), live());
     let store = RosterStore::open(&next, &runs).unwrap();
     assert_eq!(store.show()["running"]["source"], "stored");
     let mut seen = board::actors(&next);
@@ -229,7 +255,7 @@ fn a_maker_of_several_books_is_kept_and_listed() {
         (line.name.as_str(), line.kind, line.book.as_str()),
         ("cross", "Desk", "Spot, Futures, Options")
     );
-    assert_eq!(line.id, 11_001);
+    assert_eq!(line.id, 11_002);
     std::fs::remove_dir_all(runs).unwrap();
 }
 
@@ -286,7 +312,7 @@ fn a_maker_of_several_books_that_cannot_run_is_refused() {
     let taken = spot.unwrap()["actor"]["halfSpread"].clone();
     let said = refused(vec![with("/linear/halfSpread", taken)]);
     assert!(said.1.contains("mm-spot-2 has the same one"), "{said:?}");
-    // How many: nine on, and seventeen at all.
+    // How many, with the one of the build: nine on, and seventeen at all.
     let many = |n: usize, on: bool| {
         (0..n)
             .map(|k| {
@@ -298,12 +324,12 @@ fn a_maker_of_several_books_that_cannot_run_is_refused() {
             })
             .collect::<Vec<_>>()
     };
-    let said = refused(many(9, true));
+    let said = refused(many(8, true));
     assert!(said.1.contains("more than 8 active"), "{said:?}");
-    let said = refused(many(17, false));
+    let said = refused(many(16, false));
     assert!(said.1.contains("16"), "{said:?}");
     let mut most = all.clone();
-    most.as_array_mut().unwrap().extend(many(16, false));
+    most.as_array_mut().unwrap().extend(many(15, false));
     store.keep(0, Some(most)).unwrap();
     std::fs::remove_dir_all(runs).unwrap();
 }
@@ -484,8 +510,9 @@ fn actors_that_send_too_many_orders_together_are_refused() {
         json!({ "all": now, "base": 1_420 })
     );
     assert_eq!(shown["limits"]["ordersPerSecond"], json!(MAX_ORDERS));
-    // The factory roster has room for as much again.
-    assert!(now * 2 <= MAX_ORDERS, "{now}");
+    // The factory roster has room for most of as much again.
+    assert_eq!(now, 3_862);
+    assert!(now * 9 / 5 <= MAX_ORDERS, "{now}");
     // 200 retail traders in the place of its own, with the same gap.
     let list = shown["actors"].as_array().unwrap();
     let with = |gap_ms: u64| -> Value {
