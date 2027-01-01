@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- After End, the order book stays at its end as the book gets shorter and longer, where it went back towards the best
+  price and the level with the focus left the view. The focus goes back to its level once it is there again.
+- The keyboard focus stays on "Best ask", "Best bid" and the Size and Total heads of the order book as its levels change.
+
 ## [1.2.120] - 2027-01-01
 
 ### Fixed
