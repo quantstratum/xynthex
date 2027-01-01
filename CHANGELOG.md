@@ -10,6 +10,19 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The order book scrolls through every level of the feed, not 20 a side: the spread row stays in place, and "Best ask"
+  and "Best bid" go back to the top of the book.
+
+### Changed
+
+- A market maker takes up to 250 levels a side: one of one book had 128 and one of several books 20. The total of 7,300
+  orders a second, the 5 % price band and the inventory limit stay, and a ladder that breaks one of them is refused with
+  the cause and what to lower (ADR 0034, section 9).
+
+## [1.2.116] - 2027-01-01
+
+### Added
+
 - Admin panel: a change of the actors can be applied to the run under way, beside saving it for the next one (ADR 0033,
   sections 4 and 5): configure, add, activate, deactivate and remove. An actor that stops cancels its orders and closes
   its position in the market in parts: how long it takes depends on its size and on the orders in the books. The panel
@@ -27,14 +40,9 @@ the project uses [Semantic Versioning](https://semver.org/).
   arbitrageur after fees and what it trades above, or what it waits for to send an order.
 - `GET /api/v1/admin/state` has the `requotes` and the `trades` of each account, `quote` and `edge` of one that has not
   traded, and `off`, the accounts of the actors stopped in the run.
-- The order book scrolls through every level of the feed, not 20 a side: the spread row stays in place, and "Best ask"
-  and "Best bid" go back to the top of the book.
 
 ### Changed
 
-- A market maker takes up to 250 levels a side: one of one book had 128 and one of several books 20. The total of 7,300
-  orders a second, the 5 % price band and the inventory limit stay, and a ladder that breaks one of them is refused with
-  the cause and what to lower (ADR 0034, section 9).
 - Admin panel: the columns of Actors go by family. Market makers have Live orders, Requotes and Trades: a market maker
   moves the orders it has, so its new orders alone said little. Retail, Arbitrageurs and Other takers have Orders and
   Trades, without Live orders, which was 0 for every one whose orders end at once. The details and Accounts say the same.

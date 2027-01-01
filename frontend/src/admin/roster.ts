@@ -273,7 +273,12 @@ const OPTIONS = [
   ),
   field('options.requoteNs', 'Requotes at least every', 's', '1', '60', 9),
 ];
-const DELTA = [field('hedge.limit', 'Delta limit', 'XYZ', '0.001', '1000', 0, true)];
+const DELTA = [
+  hinted(
+    field('hedge.limit', 'Delta limit', 'XYZ', '0.001', '1000', 0, true),
+    'Levels that would take the delta past it are not quoted',
+  ),
+];
 const HEDGE = [
   field('hedge.band', 'Hedges past a delta of', 'XYZ', '0.001', '1000', 0, true),
   field('hedge.gapNs', 'Least time between hedges', 's', '1', '3600', 9),
