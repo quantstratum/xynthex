@@ -2001,7 +2001,8 @@ the initial config's schema id.
   of a feedback run (XM6-13, ADR 0017 section 2) is version 7: mode 1 (`linear-impact`) and
   the feedback record (`base`, `lambda`, the instrument kinds as bits 0
   spot, 1 perpetual, 2 dated future, bit 3 that only what the makers
-  take counts and they quote by it, ADR 0017 section 2.2, and the cap), with the initial
+  take counts and they quote by it, ADR 0017 section 2.2, bit 4 that their options
+  count by the delta and trend followers do not count, section 2.3, and the cap), with the initial
   config and agents blocks (and the library extension) at version `base`
   (4, 5 or 6). Versions 1 to 6 read as `exogenous`. A run with a
   market profile (XM8-26) writes the fundamental block at version 12,

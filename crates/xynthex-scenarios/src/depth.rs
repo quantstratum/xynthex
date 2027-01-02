@@ -1,5 +1,5 @@
 //! How much an order may move the index, from the depth the makers of a run
-//! declare (ADR 0017 section 2.2).
+//! declare (ADR 0017 sections 2.2 and 2.3).
 //!
 //! Who buys `Q` XYZ in one sweep of every book pays `c(Q)` over the mark,
 //! moves the index by `lambda * Q` and can sell `Q` back at `c(Q)` under the
@@ -7,12 +7,16 @@
 //! every `Q`: the deeper the books, the less the index may move.
 
 use rust_decimal::RoundingStrategy;
+use xynthex_core::ledger::fees::FeeBasis;
 use xynthex_driver::fundamental::{Feedback, FeedbackKinds};
-use xynthex_types::Decimal;
+use xynthex_types::{Decimal, Lots};
 
+use crate::desks::option_delta;
 use crate::rfull::{
-    LIVE_IMPACT, MakerLayout, RFullConfig, extra_makers, linear_books, xyz_per_lot,
+    LIVE_IMPACT, MakerLayout, RFullConfig, agent_params_of, extra_makers, initial_options,
+    linear_books, xyz_per_lot,
 };
+use crate::rm2::constants;
 
 /// The share of the steepest impact the books allow that a new run takes.
 /// The rest is for what the sum does not see: the skew of makers that hold
@@ -64,6 +68,51 @@ fn levels(cfg: &RFullConfig) -> Vec<(Decimal, Decimal)> {
     all
 }
 
+/// The options whose delta is less say nothing of the index.
+const LEAST_DELTA: Decimal = Decimal::from_parts(1, 0, 0, false, 2);
+
+/// What every options maker rests a side of every series of the first
+/// listing, as [`levels`], by the delta: how far from the mark an XYZ of it
+/// costs, and the XYZ (ADR 0017 section 2.3). The cost has the fee, which is
+/// most of it: without it a few XYZ of cheap options would set the impact. A
+/// side taken is quoted again at the next mark, which has the impact of who
+/// took it, so once is all.
+fn options(cfg: &RFullConfig) -> Vec<(Decimal, Decimal)> {
+    let base = agent_params_of(cfg).options;
+    let size = Lots(base.size.0.saturating_mul(u64::from(cfg.ladder.levels)));
+    let base = (0..cfg.options_mms).map(|_| (base.half_spread, size));
+    let desks = cfg.desks.iter().filter_map(|d| d.options);
+    let makers: Vec<_> = base.chain(desks.map(|o| (o.half_spread, o.size))).collect();
+    if makers.is_empty() {
+        return Vec::new();
+    }
+    let s0 = cfg.fundamental.s0;
+    let fees = constants().option_fees;
+    let cap = match fees.basis {
+        FeeBasis::UnderlyingCapped { cap } => cap,
+        FeeBasis::Notional | FeeBasis::Premium => Decimal::ZERO,
+    };
+    let mut all = Vec::new();
+    for (spec, mark) in initial_options(cfg) {
+        let s = spec.spec();
+        let Some(delta) = option_delta(&spec, &mark)
+            .map(|d| d.abs())
+            .filter(|d| *d >= LEAST_DELTA)
+        else {
+            continue;
+        };
+        let mark = mark.value;
+        let fee = (fees.taker_bps / Decimal::from(10_000) * s0).min(cap * mark);
+        for (half_spread, size) in &makers {
+            // A quote is on the grid, so half a tick away at least.
+            let away = (half_spread * mark).max(s.tick / Decimal::TWO) + fee;
+            let xyz = Decimal::from(size.0) * s.lot * s.contract_size * delta;
+            all.push((away / delta / s0, xyz));
+        }
+    }
+    all
+}
+
 /// The steepest impact, in log return per XYZ, at which no sweep of the books
 /// of `cfg` and back wins: the least of `2 c(Q) / Q`. Within a level that
 /// ratio has no minimum, so the ends of the levels are enough. `None` without
@@ -71,6 +120,9 @@ fn levels(cfg: &RFullConfig) -> Vec<(Decimal, Decimal)> {
 #[must_use]
 pub fn steepest(cfg: &RFullConfig) -> Option<Decimal> {
     let mut levels = levels(cfg);
+    if !levels.is_empty() {
+        levels.extend(options(cfg));
+    }
     levels.sort_unstable();
     let (mut xyz, mut paid) = (Decimal::ZERO, Decimal::ZERO);
     let mut least: Option<Decimal> = None;
@@ -107,7 +159,10 @@ pub fn priced(mut cfg: RFullConfig) -> RFullConfig {
     // The manifest keeps nine decimals, and zero is no impact parameter.
     let fits = (steepest * SHARE).round_dp_with_strategy(9, RoundingStrategy::ToZero);
     p.lambda = fits.clamp(Decimal::from_parts(1, 0, 0, false, 9), LIVE_IMPACT.lambda);
-    p.instruments = p.instruments.with(FeedbackKinds::MAKERS);
+    p.instruments = p
+        .instruments
+        .with(FeedbackKinds::MAKERS)
+        .with(FeedbackKinds::OPTIONS);
     cfg.feedback = Feedback::LinearImpact(p);
     cfg
 }
@@ -116,7 +171,7 @@ pub fn priced(mut cfg: RFullConfig) -> RFullConfig {
 mod tests {
     use super::*;
     use crate::rfull::{MakerSet, initial_listing, linear_book};
-    use xynthex_types::{Lots, SimDuration};
+    use xynthex_types::SimDuration;
 
     fn with_perpetual(makers: &[MakerLayout]) -> RFullConfig {
         let mut cfg = RFullConfig::hosted_market(7, 60);
@@ -189,6 +244,8 @@ mod tests {
         let cfg = deep(2_400);
         assert!(of(&priced(cfg.clone())) <= steepest(&cfg).expect("books") * SHARE);
         let thin = RFullConfig {
+            options_mms: 0,
+            desks: Vec::new(),
             market: cfg.market.map(|m| crate::rfull::MarketProfile {
                 linear_half_spread: Decimal::new(9, 2),
                 linear_makers: crate::rfull::LinearMakers {
@@ -201,6 +258,31 @@ mod tests {
             ..cfg
         };
         assert_eq!(of(&priced(thin)), LIVE_IMPACT.lambda);
+    }
+
+    /// What the options makers sell is depth too: many of them, less impact
+    /// (QA P77). The few of the factory leave it nearly as it was.
+    #[test]
+    fn the_impact_counts_the_options() {
+        use crate::desks::{DeskLayout, DeskOptions};
+        let factory = RFullConfig::hosted_market(7, 60);
+        let mut none = factory.clone();
+        none.options_mms = 0;
+        none.desks.clear();
+        let mut many = factory.clone();
+        many.desks.push(DeskLayout {
+            options: DeskLayout::LIVE_OPTIONS.options.map(|o| DeskOptions {
+                size: Lots(200),
+                ..o
+            }),
+            ..DeskLayout::LIVE_OPTIONS
+        });
+        let [none, factory, many] = [none, factory, many].map(|c| of(&priced(c)));
+        assert!(many < factory / Decimal::TWO, "{many}");
+        assert!(
+            factory <= none && factory > none / Decimal::TWO,
+            "{factory}"
+        );
     }
 
     /// A run takes a little more depth than it started with, not any.

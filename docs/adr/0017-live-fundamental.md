@@ -385,6 +385,70 @@ refuses it, and so does a build before this one. A run recorded without it
 replays and simulates again as it ran. The execution environment (ADR 0030)
 keeps the market it was trained on, without it.
 
+### 2.3 The delta of the options, and who follows the index (amendment, QA P77)
+
+**(new, 2027-01-02)** Section 2.2 leaves two ways to win by moving the index,
+with rosters that are not the one of the build.
+
+**Options.** The options makers sell delta too, a push makes it worth more, and
+none of it was in `V_n` nor in `c(Q)`. With one desk more that quotes 200
+lots a series, up to 1,000, 0.41 % from the mark, somebody who buys calls
+and sells puts for 30 s, some 13,000 XYZ of delta, and then pushes the
+perpetual won up to 25,000 USDC; with two, 40,000 to 68,000. Now:
+
+- **They count.** An option trade between a maker of the run and somebody
+  else is in `V_n` as its delta in XYZ of spot, on the side of that somebody:
+  the lots by the size of a contract by the delta of the last mark, which is
+  that of the positions (`xynthex_scenarios::flow`). A call bought buys, a
+  put bought sells. Before its first mark an option counts nothing, and so
+  does less than half a lot of spot. The linear makers quote ahead by it.
+- **They are depth.** `c(Q)` takes, beside the levels of the seven books, one
+  quote of every options maker in every series of the first listing: an XYZ
+  of it costs the half spread, at least half a tick, and the taker fee, by the
+  delta. The fee is in here and not in the linear books, because it is most
+  of the cost of an option: without it a few XYZ of cheap options would set
+  the impact of every roster. Series whose delta is under 0.01 are left out.
+  Once is enough: a quote taken comes back at the next mark, which has the
+  impact of who took it.
+
+Without the first rule the second would have to count all that an options maker
+takes up to its limit, and not one quote. Without the second the first is not
+enough: with the options of the third row of the table, which have next to no
+spread, buying and selling back the options alone won 370,000 to 403,000 USDC.
+
+**Trend followers.** A momentum taker buys after a push, from the makers, and
+its volume moves the index again: who pushed sells at a price others paid for.
+With four more of 2,000 lots each a push of 3,000 XYZ of the perpetual won up to
+14,900 USDC. What a momentum taker of the run trades does not count now. It
+says nothing of the index that is not in the index already. Every other taker
+counts, those that revert to the mean too: they go against the push.
+
+The roster of the build keeps its `lambda`, 0.000000736: its options makers
+show too little to be the minimum. Measured with `round_trip` and its
+`--options`, USDC won after fees, every seed:
+
+| Roster | `lambda`, e-9 | Before | Now |
+|---|---|---|---|
+| One more options desk, 200 and 1,000 lots | 255 | +8,070 to +25,138 | -79,259 to -28,047 |
+| Two more | 156 | +40,267 to +67,552 | -91,174 to -35,210 |
+| Options of 1,000 lots at 0.03 %, factory books of 1.2.122 | 21 | +166,436 to +219,623 | -82,736 to -18,808 |
+| The same, books of 20,000 XYZ a side in 5 bp | 11 | -50,527 to -16,089 | -56,226 to -15,303 |
+| The same, makers of half and of a tenth the size | 15, 20 | not measured | -55,699 to -13,054 |
+| Four more momentum takers, 8 seeds | 786 | -19,743 to +14,928 | -8,343 to -538 |
+
+The first four are 30 or 90 s of options and then 9,000 to 20,000 XYZ of the
+perpetual in 40 orders and back; the last is 1,000 and 3,000 XYZ, back after 5
+and 10 s. The 22 attacks of section 2.2 still lose with the roster of the build.
+
+**What was tried for liquidations (QA P70) and left out.** Not counting the
+trades of a liquidation either changes nothing that can be measured: with 48 M
+USDC of others' positions at the edge of their margin, the attack of ADR 0014
+section 4.2 wins 40,000 to 48,000 USDC in most runs with and without it.
+
+**Record.** Bit 4 of `instruments` in the feedback record, only beside bit 3. A
+build before this one refuses it, and a run recorded without it replays and
+simulates again as it ran.
+
 ### 3. What each mode supports (ADR 0006 consequences)
 
 | Mode | Claims supported | Claims not supported |

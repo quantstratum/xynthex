@@ -8,6 +8,19 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- How much an order moves the index also follows the options the market makers of the run show. With the actors of the
+  build it is the same. An option traded with a market maker now moves the index by its delta, and what a momentum
+  trader of the run trades no longer moves it (ADR 0017, section 2.3).
+
+### Security
+
+- Nobody wins any more by gathering options and then moving the index, nor by moving it for the momentum traders to
+  follow. With a large options maker added to the actors of the build the first won up to 25,000 USDC, with two up to
+  68,000, and with four large momentum traders the second won up to 14,900. A build before this one refuses the runs of
+  this one; a run recorded before replays as it ran (QA P77).
+
 ## [1.2.126] - 2027-01-02
 
 ### Added
