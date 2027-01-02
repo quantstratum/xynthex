@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Order history and the ticket say in words why an order was cancelled or rejected ("cancelled · the book refused its
+  Modify"), where they showed the internal name ("cancelled · replaceRejected"). The name is in the title.
+
 ## [1.2.124] - 2027-01-02
 
 ### Added
