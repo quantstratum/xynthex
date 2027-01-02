@@ -616,6 +616,7 @@ fn a_run_with_a_desk_replays_and_resimulates() {
         // One slippage cap for all, as recorded before version 24, which
         // would go around both.
         cfg.liquidation.as_mut().unwrap().option_max_slippage = None;
+        cfg.liquidation.as_mut().unwrap().bankrupt_wait = None;
         cfg.validate_serve().unwrap();
         let run = run_with_mode(&cfg, &mut Afap, true);
         let dir = support::RunDir::new(&format!("desk-resim-{version}"));

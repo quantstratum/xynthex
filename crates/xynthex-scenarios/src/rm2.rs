@@ -2439,6 +2439,7 @@ mod tests {
                 max_levels: 10,
                 target: xynthex_core::liquidation::Target::Maintenance,
                 order: xynthex_core::liquidation::Order::LargestMm,
+                bankrupt_wait: None,
             }),
             ..Rm2Config::short(7)
         }
@@ -2479,6 +2480,7 @@ mod tests {
                 max_levels: 10,
                 target: Target::Maintenance,
                 order,
+                bankrupt_wait: None,
             }),
             ..Rm2Config::short(7)
         };
@@ -2499,6 +2501,7 @@ mod tests {
                 max_levels: 10,
                 target: xynthex_core::liquidation::Target::Maintenance,
                 order: xynthex_core::liquidation::Order::LargestMm,
+                bankrupt_wait: None,
             }),
         ] {
             let cfg = Rm2Config {

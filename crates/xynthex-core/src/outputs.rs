@@ -475,7 +475,8 @@ pub struct AdlFill {
     pub position: i64,
     /// The gross cash of the close to the account, in quanta.
     pub cash: i128,
-    /// True if closed at the mark (against a bankrupt counterparty).
+    /// True if closed at the mark: against a bankrupt counterparty, or when
+    /// the fund pays the whole shortfall (`liq.bankrupt_wait`).
     pub at_mark: bool,
 }
 

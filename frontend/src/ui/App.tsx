@@ -21,6 +21,7 @@ import { useWatchSet } from './Chain';
 import { chainExpiry, CompactChain, OptionsChain } from './OptionsChain';
 import { optionExpiries } from './chainRows';
 import { Portfolio } from './Portfolio';
+import { AdlNotice } from './AdlNotice';
 import { LostTriggers } from './OpenTriggers';
 import {
   useCompact,
@@ -436,6 +437,7 @@ export function App({
       <div>
         {phase !== 'sealing' && <ReconnectBanner market={market} orders={orders} />}
         {phase !== 'sealing' && <RunChangeNotice orders={orders} />}
+        <AdlNotice orders={orders} market={store} hidden={phase === 'sealing'} />
         <NoSessionNotice
           orders={orders}
           phase={phase}

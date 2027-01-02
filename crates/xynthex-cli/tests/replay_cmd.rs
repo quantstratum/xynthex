@@ -617,6 +617,7 @@ fn schema_5_carries_the_rule_liquidation_and_fund() {
         max_levels: 10,
         target: Target::Maintenance,
         order: xynthex_core::liquidation::Order::LargestMm,
+        bankrupt_wait: None,
     });
     cfg.fund = Some(FundParams {
         endowment: 1_000_000_000,

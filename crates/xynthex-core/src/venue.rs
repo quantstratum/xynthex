@@ -31,8 +31,8 @@ use crate::ledger::collateral::{AccountState, CollateralView, MarginParams, Pric
 use crate::ledger::fees::FeeSchedule;
 use crate::lifecycle::{ExpiryRecord, expire, release};
 use crate::liquidation::{
-    LiquidationParams, LiquidationRecord, MAINTENANCE_BUFFER, Outcome, PlanOrder, Target,
-    slippage_cap, spot_sale_size,
+    BankruptClock, LiquidationParams, LiquidationRecord, MAINTENANCE_BUFFER, Outcome, PlanOrder,
+    Target, slippage_cap, spot_sale_size,
 };
 use crate::listing::{Builder, Chain, GridListing, Listing, grid_specs};
 use crate::margin_view::{MarginView, PositionLine, Reservation};
@@ -311,6 +311,9 @@ pub struct Venue {
     liquidation_orders: u64,
     /// Earmarks of the insurance fund, by account (ADR 0014 section 4).
     earmarks: BTreeMap<AccountId, i128>,
+    /// How long each account with positions has had a shortfall, under
+    /// `liq.bankrupt_wait` (ADR 0014 section 5.1).
+    bankrupt: BTreeMap<AccountId, BankruptClock>,
     /// `adl.max_shift`.
     adl_max_shift: Decimal,
     /// External sessions (XM4-07a).
@@ -455,6 +458,7 @@ impl Venue {
             due: Vec::new(),
             liquidation_orders: 0,
             earmarks: BTreeMap::new(),
+            bankrupt: BTreeMap::new(),
             adl_max_shift: Decimal::new(10, 2),
             sessions: Sessions::default(),
             triggers: Triggers::default(),
@@ -1786,7 +1790,8 @@ impl Venue {
                     if tests_loss {
                         self.cancel_unpayable(seq, &views, out)?;
                     }
-                    self.schedule_liquidation(&stressed, out)?;
+                    self.time_bankrupt(t, &stressed)?;
+                    self.schedule_liquidation(t, &stressed, out)?;
                 }
                 VenueStep::Liquidation => self.liquidate(seq, t, out)?,
             },
@@ -2002,6 +2007,7 @@ impl Venue {
     /// `Ended` with outcome `Recovered` (QA N35), in id order, first.
     fn schedule_liquidation(
         &mut self,
+        t: SimTime,
         stressed: &[AccountId],
         out: &mut Vec<VenueOutput>,
     ) -> Result<(), String> {
@@ -2040,9 +2046,10 @@ impl Venue {
         // An account due for liquidation loses its triggers, as its resting
         // orders (XM8-15a), in account order; as those, a trigger that only
         // reduces a position stays while the pass can close nothing.
+        let scarce = self.fund_is_scarce(params)?;
         for account in due {
             let reason = TriggerCancelReason::Liquidation;
-            let cancelled = if self.keeps_reducing(account, params)? {
+            let cancelled = if self.keeps_reducing(t, account, scarce, params)? {
                 self.triggers
                     .cancel_account_but_reduce_only(account, reason)
             } else {
@@ -2061,7 +2068,9 @@ impl Venue {
     /// mark or balance changes between them.
     fn keeps_reducing(
         &self,
+        t: SimTime,
         account: AccountId,
+        scarce: bool,
         params: LiquidationParams,
     ) -> Result<bool, String> {
         let rule = self.exchange.exchange().admission().rule();
@@ -2083,9 +2092,11 @@ impl Venue {
         }
         // The residual acts: a draw on the fund, or auto-deleveraging.
         let sellable = self.sellable(account);
-        if positions && shortfall > self.fund_for(account)?
-            || !positions && shortfall > 0 && !sellable
-        {
+        let closes = match params.bankrupt_wait {
+            None => shortfall > self.fund_for(account)?,
+            Some(wait) => shortfall > 0 && (scarce || self.is_overdue(account, t, wait)),
+        };
+        if positions && closes || !positions && shortfall > 0 && !sellable {
             return Ok(false);
         }
         let Some(spot) = self.active_spot().filter(|_| sellable) else {
@@ -2357,8 +2368,9 @@ impl Venue {
             return Err("a liquidation step with no account due".to_owned());
         }
         let mut cleared = BTreeSet::new();
+        let scarce = self.fund_is_scarce(params)?;
         for account in &due {
-            if !self.keeps_reducing(*account, params)? {
+            if !self.keeps_reducing(t, *account, scarce, params)? {
                 cleared.insert(*account);
             }
         }
@@ -2382,25 +2394,74 @@ impl Venue {
             fatal_free(&cancels)?;
             out.extend(cancels.into_iter().map(VenueOutput::Core));
         }
+        // Under `liq.bankrupt_wait` the residuals come after every pass, so
+        // the fund is shared on what all of them left (section 5.1).
+        let mut left = Vec::new();
         for account in due {
-            let outcome = self.pass(seq, t, account, params, &mut core, out)?;
+            let passed = self.pass(seq, t, account, params, &mut core, out)?;
+            let outcome = match passed {
+                Pass::Ended(outcome) => Some(outcome),
+                Pass::Left { planned } if params.bankrupt_wait.is_some() => {
+                    left.push((account, planned));
+                    None
+                }
+                Pass::Left { planned: false } => Some(Outcome::PlanUnavailable),
+                Pass::Left { planned: true } => {
+                    Some(self.residual(seq, t, account, params.max_slippage, &mut core, out)?)
+                }
+            };
             core = count(core, self.trim_legs(seq, None, out)?)?;
-            if outcome == Outcome::Recovered {
-                // A recovered account releases its earmark (section 4).
-                self.earmark(account, 0, out);
+            if let Some(outcome) = outcome {
+                self.end_pass(account, outcome, out);
             }
-            if outcome.ends() {
-                self.in_liquidation.remove(&account);
+        }
+        if let Some(wait) = params.bankrupt_wait {
+            let shares = self.fund_shares(params.max_slippage)?;
+            for (account, planned) in left {
+                let may_close = cleared.contains(&account)
+                    && (shares.scarce || self.is_overdue(account, t, wait));
+                let outcome = self.shared_residual(
+                    seq,
+                    t,
+                    account,
+                    may_close,
+                    &shares,
+                    params.max_slippage,
+                    &mut core,
+                    out,
+                )?;
+                core = count(core, self.trim_legs(seq, None, out)?)?;
+                let outcome = if outcome == Outcome::Open && !planned {
+                    Outcome::PlanUnavailable
+                } else {
+                    outcome
+                };
+                self.end_pass(account, outcome, out);
             }
-            out.push(VenueOutput::Liquidation(LiquidationRecord::Ended {
-                account,
-                outcome,
-            }));
         }
         Ok(())
     }
 
-    /// One account's pass after phase 1.
+    /// Ends the pass of `account`, taped.
+    fn end_pass(&mut self, account: AccountId, outcome: Outcome, out: &mut Vec<VenueOutput>) {
+        if outcome == Outcome::Recovered {
+            // A recovered account releases its earmark (section 4).
+            self.earmark(account, 0, out);
+        }
+        if outcome.ends() {
+            self.in_liquidation.remove(&account);
+            if outcome != Outcome::Recovered {
+                // Nothing is left to close, so nothing to time.
+                self.bankrupt.remove(&account);
+            }
+        }
+        out.push(VenueOutput::Liquidation(LiquidationRecord::Ended {
+            account,
+            outcome,
+        }));
+    }
+
+    /// One account's pass after phase 1, up to its residual.
     fn pass(
         &mut self,
         seq: Seq,
@@ -2409,17 +2470,17 @@ impl Venue {
         params: LiquidationParams,
         core: &mut u32,
         out: &mut Vec<VenueOutput>,
-    ) -> Result<Outcome, String> {
+    ) -> Result<Pass, String> {
         let view = self.margin_view(account)?.view;
         out.push(VenueOutput::Liquidation(LiquidationRecord::Started(view)));
         if view.state == AccountState::Healthy {
-            return Ok(Outcome::Recovered);
+            return Ok(Pass::Ended(Outcome::Recovered));
         }
         self.spot_sale(seq, t, &view, params, core, out)?;
         let after = self.margin_view(account)?;
         let healthy = after.view.state == AccountState::Healthy;
         if healthy && after.view.collateral >= target_mm(&after.view, params)? {
-            return Ok(Outcome::Recovered);
+            return Ok(Pass::Ended(Outcome::Recovered));
         }
         let derivatives = |m: &MarginView| {
             m.positions
@@ -2427,10 +2488,9 @@ impl Venue {
                 .filter(|p| p.kind != InstrumentKind::Spot)
                 .count()
         };
-        if derivatives(&after) > 0 && !self.plan(seq, t, &after, params, core, out)? && !healthy {
-            return Ok(Outcome::PlanUnavailable);
-        }
-        self.residual(seq, t, account, params.max_slippage, core, out)
+        let planned =
+            derivatives(&after) == 0 || self.plan(seq, t, &after, params, core, out)? || healthy;
+        Ok(Pass::Left { planned })
     }
 
     /// The spot sale (ADR 0014 section 3): an IOC sell of base at a limit
@@ -2847,6 +2907,17 @@ impl Venue {
         out.extend(outputs.into_iter().map(VenueOutput::Core));
         Ok(())
     }
+}
+
+/// What a pass did before its residual.
+enum Pass {
+    /// It ended.
+    Ended(Outcome),
+    /// Its residual is to come.
+    Left {
+        /// False when margin-rs gave no plan (`PlanUnavailable`).
+        planned: bool,
+    },
 }
 
 /// The most orders one pass sends to close one position, or to sell the XYZ of

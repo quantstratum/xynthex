@@ -13,6 +13,9 @@ import {
 } from '../src/client/auth';
 import { ACCOUNT_ANSWER_MS, ACCOUNT_RETRY_MS, OrdersClient } from '../src/client/orders';
 import { logoutFailed, resumeLabel, Root } from '../src/main';
+import { openCloses, readAdlText, recordAdl } from '../src/store/adlBook';
+import type { Instrument } from '../src/store/market';
+import { publishedFromWire, type Lots, type Quanta } from '../src/units';
 import { PhoneTradeBar } from '../src/ui/PhoneTradeBar';
 import { guestLimitText } from '../src/ui/TokenGate';
 import ui from '../src/ui/ui.module.css';
@@ -133,6 +136,29 @@ const leave = async () => {
 
 /** The first render loads the screen's module: more than a second on a busy machine. */
 const SLOW = { timeout: 10_000 };
+
+describe('a log out and what the browser keeps of the account', () => {
+  it('removes the ADL closes not dismissed, as the log out starts', async () => {
+    const one = publishedFromWire('1');
+    const perp = { symbol: 'XYZ-PERP', tick: one, lot: one, contractSize: one } as Instrument;
+    const close = {
+      acctSeq: 1n,
+      t: 1n,
+      instrument: 42,
+      side: 'buy' as const,
+      lots: 3n as Lots,
+      position: 0n,
+      cash: 1n as Quanta,
+      atMark: true,
+      replayed: false,
+    };
+    const kept = () => openCloses(readAdlText(guest.accountId)).length;
+    recordAdl(guest.accountId, 'r1', 6, [close], () => perp);
+    expect(kept()).toBe(1);
+    await leave();
+    expect(kept()).toBe(0);
+  });
+});
 
 describe('a log out the service did not confirm (QA N61)', () => {
   it.each([

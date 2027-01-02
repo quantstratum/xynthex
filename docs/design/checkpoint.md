@@ -28,7 +28,7 @@ Class A, by component:
 
 | Component | Fields |
 |---|---|
-| Venue | `applied`, `fundamental`, `marks`, `in_liquidation`, `liquidation_orders`, `earmarks`; `due` must be empty |
+| Venue | `applied`, `fundamental`, `marks`, `in_liquidation`, `liquidation_orders`, `earmarks`, `bankrupt` (schema 4); `due` must be empty |
 | Grid | the `GridState`: grid, chains, refresh series, `t0` |
 | Sessions | external accounts (checked against the configuration), every session entry (the `SessionId` counter), open counts |
 | Triggers | the table's own encoding (`Triggers::to_bytes`) |
@@ -76,7 +76,7 @@ limit) is split into `CHUNK`-byte frames (`0x0C7E` for continuations, the
 last shorter and non-empty); any other split is refused so every state
 still has one file.
 
-**Schema.** `CHECKPOINT_SCHEMA` is 3 and append only. Schema 2
+**Schema.** `CHECKPOINT_SCHEMA` is 4 and append only. Schema 2
 (`SCHEMA_ORDER_FLAGS`, issue #20) appends to the order table section
 (`0x0C14`) the map from `OrderId` to `OrderFlags` of the live orders
 that carry a flag (post only, reduce only); the map is never empty and
@@ -86,7 +86,13 @@ every recorded run without flags keeps its hash. Schema 3
 (`SCHEMA_HEDGE`, ADR 0028) appends to the ledger's section the accounts
 in hedge mode and their legs; it is written only when there is such an
 account, and a reader refuses legs that do not add up to the net
-position. A reader takes the three schemas. It reads the
+position. Schema 4 (`SCHEMA_BANKRUPT`, ADR 0014 section 5.1) appends to the
+venue's section how long each account with positions has had a shortfall, and
+has the other sections as schema 3 does, with no hedged account if there is
+none; it is written only when an account is timed. A venue without
+`liq.bankrupt_wait` refuses it, and one with it reads an older schema as no
+account timed. A build before it refuses schema 4 by its number. A reader
+takes the four schemas. It reads the
 schema first, refuses one it does not know, and passes `(schema,
 header_bytes, sections)` to `checkpoint::migrate` so future schemas can
 migrate header fields as well as sections (identity for schema 1). The
