@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.128] - 2027-01-02
+
 ### Security
 
 - A momentum trader added, or made one, with "Apply now" no longer moves the index with what it trades, as those of the
