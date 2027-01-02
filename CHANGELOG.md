@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.127] - 2027-01-02
+
 ### Changed
 
 - How much an order moves the index also follows the options the market makers of the run show. With the actors of the
