@@ -146,7 +146,7 @@ of the close over its quantity). With more than five positions it
 lists the last five closed, and "Show all" opens the rest. It stays after a reload and into the
 next run until you choose Dismiss; logging out removes it too. Prices also move with the order flow: a
 large market order moves the index, and with it every quote, by about
-10 bp per 1,000 XYZ with the usual market makers, less when they offer
+8 bp per 1,000 XYZ with the usual market makers, less when they offer
 more, and the move fades over a few minutes; however
 many orders follow each other, they move the index by about 3 % at most.
 A run that ends in a failure, or a run that does not continue

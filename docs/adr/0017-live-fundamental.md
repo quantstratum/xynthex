@@ -321,8 +321,8 @@ rounded down to the nine decimals the manifest keeps, over the levels of
 every maker of spot, the perpetual and the five futures, the base makers and
 those of several books included (`xynthex_scenarios::depth`). The seven books
 are added because they can be swept together. Fees are left out: they are a
-margin of their own. So deep books move less, as they should: 0.000000986 with
-the factory roster of 1.2.122, 0.000000069 with seven makers of the perpetual
+margin of their own. So deep books move less, as they should: 0.000000736 with
+the factory roster (0.000000986 with that of 1.2.122), 0.000000069 with seven makers of the perpetual
 that rest 17,000 XYZ a side within half a percent. A maker near its limit
 rests less than it declares, which makes `c` larger and the round trip dearer.
 
@@ -367,11 +367,13 @@ quarter more depth goes in at once.
 | 9,000, then offers at the front of the book | +244,826 | -37,917 |
 | Ten rounds of 9,000 in 40 and back in 40 | +2,176,132 | -169,174 |
 
-With the two deep rosters every case loses too. Options are marked and quoted
+The table is of the roster of 1.2.122. With the one of ADR 0035, which takes far more before it stops, the same cases went
+from +170,827 to +179,199 to -13,485 to -9,166 (9,000 in 40 and back in 40) and from +1,885,906 to +1,988,870 to
+-149,915 to -124,760 (ten rounds), and every other one of the table loses. With the two deep rosters every case loses too. Options are marked and quoted
 once a second and do not follow the flow in between: 1,100 to 1,900 XYZ of
 them, all the factory makers sell, win 4,000 USDC of a push that costs 36,000.
-A 1,000 XYZ order moves the index by about 10 bp with the factory roster,
-where it moved 30.
+A 1,000 XYZ order moves the index by about 8 bp with the factory roster,
+10 with that of 1.2.122, where it moved 30.
 
 **Record.** Bit 3 of `instruments` in the feedback record says that only what
 the makers take counts and that they quote by it; the other values are as in

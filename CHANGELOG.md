@@ -24,20 +24,20 @@ the project uses [Semantic Versioning](https://semver.org/).
 - The actors of the build are others, so that all of them trade (ADR 0035): the makers of a book quote within 0.6 basis
   points of each other and differ in size, depth, limit and lean; six traders send large orders to one book at a time;
   seven arbitrageurs of the perpetual basis and of cash and carry, with a taker fee of 0.25 basis points, close what
-  those orders open. In 1,200 s with seeds 11, 23, 5 and 42 every linear maker has at least 82 fills, where 60 of 124
+  those orders open. In 1,200 s with seeds 11, 23, 5 and 42 every linear maker has at least 75 fills, where 60 of 124
   had fewer than 20, and the arbitrageurs together end positive in the four, and in 15 of 16 others. In the twenty runs
-  each of them trades, the last one 11 minutes after the start; in another, in real time, one took 17. The median spread of a future goes from 2.1 to about
+  each of them trades, the last one 20 minutes after the start. The median spread of a future goes from 2.1 to about
   1.4 basis points. In exchange, a large order takes a book further from its mark, and a run writes 5 to 10 %
   more. The arbitrageurs of parity and of calendars are gone: the first found nothing while a mark is inside its quotes,
-  and the second lost in every form tried. The estimate of orders a second is 2,752. The venue has 2 to 12 % more inputs
+  and the second lost in every form tried. The estimate of orders a second is 2,752. The venue has 1 to 5 % more inputs
   a second than before on average, and a quarter less in the worst bursts after a mark.
 - The makers of each future take 1,021,000 lots before they stop, where those of 1.2.120 took 552,000, so that an
   account that empties a book to liquidate others at a price of its own loses: with 2 and 8.1 M USDC of others'
-  positions at the edge of their margin, 117,000 to 183,000 USDC in twelve runs (ADR 0035).
+  positions at the edge of their margin, 42,000 to 87,000 USDC in twelve runs (ADR 0035).
 - The mark of a future follows the middle of its book with a half life of 5 s, and not of 60 s, in the `seconds` and
   `short` presets (ADR 0035 section 6). The makers of those books now move them by several basis points after a large
   order, and with the minute the mark was outside the best bid and ask for up to 84 % of a run; it is now there for 6 to
-  19 %, and for up to 26 % with other seeds. So that an account that empties a book does not take the mark with it, the
+  18 %, and for up to 21 % with other seeds. So that an account that empties a book does not take the mark with it, the
   mark goes no further than 0.5 % of the index from the index with its carry, where it was 5 %, and no faster than one
   basis point a second. The perpetual, its funding and every other preset keep 60 s, and so does a deployment whose
   saved actors have no market maker of the futures with a weight of the fair price. Recorded in version 25 of the
@@ -46,7 +46,7 @@ the project uses [Semantic Versioning](https://semver.org/).
   arbitrageurs, the size from which an order on spot excites the volume (5,000 lots, from 450) and the end of the parity
   arbitrageur that no roster shows, which never traded, apply to it too.
 - How much an order moves the index follows the depth of the market makers of the run, and is at most what it was. With
-  the factory roster 1,000 XYZ move it by about 10 bp, where they moved it by 30. Only trades with a market maker of the
+  the factory roster 1,000 XYZ move it by about 8 bp, where they moved it by 30. Only trades with a market maker of the
   run count (ADR 0017, section 2.2).
 - "Apply now" leaves for the next run a market maker that would make the books too deep for the price impact the run
   started with, and says so.
