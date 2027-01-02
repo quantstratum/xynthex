@@ -3985,8 +3985,6 @@ impl RFullHooks {
         }
     }
 
-    /// The parity arbitrageur on the chain of the second future, built at
-    /// the first listing: one strike entry per listed strike of that chain.
     /// The trades of an input between a maker of the run and somebody else,
     /// each on the side of the other, who moves the maker's position whoever
     /// rested (ADR 0017 section 2.2).
@@ -4092,6 +4090,8 @@ impl RFullHooks {
         Ok(())
     }
 
+    /// The parity arbitrageur on the chain of the second future, built at
+    /// the first listing: one strike entry per listed strike of that chain.
     fn build_arb(&mut self, specs: &[ValidatedSpec]) {
         if !self.cfg.arbitrageur || self.arb.is_some() {
             return;
