@@ -2138,28 +2138,28 @@
       "version": "0.9.5"
     },
     {
-      "bom-ref": "pkg:cargo/risk-core@0.8.0",
+      "bom-ref": "pkg:cargo/risk-core@0.8.1",
       "licenses": [
         {
           "expression": "MIT"
         }
       ],
       "name": "risk-core",
-      "purl": "pkg:cargo/risk-core@0.8.0",
+      "purl": "pkg:cargo/risk-core@0.8.1",
       "type": "library",
-      "version": "0.8.0"
+      "version": "0.8.1"
     },
     {
-      "bom-ref": "pkg:cargo/risk-rs@0.8.0",
+      "bom-ref": "pkg:cargo/risk-rs@0.8.1",
       "licenses": [
         {
           "expression": "MIT"
         }
       ],
       "name": "risk-rs",
-      "purl": "pkg:cargo/risk-rs@0.8.0",
+      "purl": "pkg:cargo/risk-rs@0.8.1",
       "type": "library",
-      "version": "0.8.0"
+      "version": "0.8.1"
     },
     {
       "bom-ref": "pkg:cargo/rsqlite-vfs@0.2.0",
@@ -4674,13 +4674,13 @@
       "dependsOn": [
         "pkg:cargo/thiserror@2.0.21"
       ],
-      "ref": "pkg:cargo/risk-core@0.8.0"
+      "ref": "pkg:cargo/risk-core@0.8.1"
     },
     {
       "dependsOn": [
-        "pkg:cargo/risk-core@0.8.0"
+        "pkg:cargo/risk-core@0.8.1"
       ],
-      "ref": "pkg:cargo/risk-rs@0.8.0"
+      "ref": "pkg:cargo/risk-rs@0.8.1"
     },
     {
       "dependsOn": [
@@ -5268,7 +5268,7 @@
         "pkg:cargo/option-chain-orderbook@0.15.0",
         "pkg:cargo/orderbook-rs@0.15.2",
         "pkg:cargo/pricelevel@0.10.2",
-        "pkg:cargo/risk-rs@0.8.0",
+        "pkg:cargo/risk-rs@0.8.1",
         "pkg:cargo/rust_decimal@1.43.0",
         "pkg:cargo/thiserror@2.0.21",
         "pkg:cargo/uuid@1.29.0",
@@ -5315,7 +5315,7 @@
         "pkg:cargo/ed25519-dalek@2.2.0",
         "pkg:cargo/orderbook-rs@0.15.2",
         "pkg:cargo/ordstate-core@1.4.0",
-        "pkg:cargo/risk-rs@0.8.0",
+        "pkg:cargo/risk-rs@0.8.1",
         "pkg:cargo/rust_decimal@1.43.0",
         "pkg:cargo/serde@1.0.229",
         "pkg:cargo/serde_json@1.0.154",

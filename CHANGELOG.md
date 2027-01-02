@@ -8,6 +8,10 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Upgraded `risk-rs` to 0.8.1, which changes only its own tests.
+
 ## [1.2.130] - 2027-01-02
 
 ### Fixed
