@@ -45,16 +45,65 @@ the project uses [Semantic Versioning](https://semver.org/).
 - A deployment with saved actors keeps them and every value of them until "Factory settings". The fee of its
   arbitrageurs, the size from which an order on spot excites the volume (5,000 lots, from 450) and the end of the parity
   arbitrageur that no roster shows, which never traded, apply to it too.
+- How much an order moves the index follows the depth of the market makers of the run, and is at most what it was. With
+  the factory roster 1,000 XYZ move it by about 10 bp, where they moved it by 30. Only trades with a market maker of the
+  run count (ADR 0017, section 2.2).
+- "Apply now" leaves for the next run a market maker that would make the books too deep for the price impact the run
+  started with, and says so.
 
 ### Fixed
 
-- A WebSocket connection subscribed to the account with no order session gets `adlClose` and `liquidationStatus`, as
-  the gateway design says: it saw its position change with no reason. One with both hears each once.
 - A market maker of several books that holds lots of an option left its mark outside its quotes for seconds, when the
   mark had moved by less than half of its half spread (N251). It now requotes the series when its mark is outside its
   resting quotes, unless the requote would leave it outside too. At the limit of a series it no longer moves its other
   side at every mark. It applies to saved actors too. A run with one writes version 25 of the manifest; one of
   version 21 or 22 replays as it ran.
+
+### Security
+
+- Nobody wins any more by moving the index with its own orders and closing at the moved price. Buying and selling back
+  9,000 XYZ of the perpetual within seconds won over 200,000 USDC, in the factory market and more so with deeper books:
+  the makers gave the same depth again and again at the price of the last second. They now quote around where the flow
+  takes the index before the next marks come, in every book. Two accounts of one owner that trade with each other do not
+  move it either. A build before this one refuses the runs of this one; a run recorded before replays as it ran (QA P75,
+  P76).
+
+## [1.2.124] - 2027-01-02
+
+### Added
+
+- The web app says when auto-deleveraging (ADL) closes a position of yours, on every screen and until you dismiss it: the
+  position, how much was closed and at what price, that your orders on that instrument were cancelled, and that a hedge
+  may have lost one side. Closes of the same position are added up, and with more than five positions "Show all" opens
+  the rest. It was only a line in Account events.
+
+### Changed
+
+- In the live market an account with positions stays at most 30 s below zero. Then auto-deleveraging closes them at the
+  mark and the insurance fund pays what is missing. Before, an account whose positions no book closed stayed below zero
+  for minutes with nothing paid. A return above zero for less than 30 s does not start the count again (ADR 0014,
+  section 5.1; QA P71).
+- When the insurance fund does not cover every account below zero together, they are closed at once and share it in
+  proportion to what each is missing, where the first in account order took it all (QA P71).
+- A run of the live market writes version 26 of the manifest's fundamental block, and a checkpoint with an account below
+  zero is schema 4. A build before this one refuses both. A run recorded before replays without the bound.
+
+### Fixed
+
+- The audit log of the admin panel says of "Apply now" what changed in the run, where it said what changed from the
+  saved actors. What such a change only saves is said once and apart, with "next run"; the CSV has it as "configured for
+  the next run".
+
+## [1.2.123] - 2027-01-01
+
+### Fixed
+
+- A WebSocket connection subscribed to the account with no order session gets `adlClose` and `liquidationStatus`, as
+  the gateway design says: it saw its position change with no reason. One with both hears each once.
+- In Actors, Accounts and the audit log of the admin panel, closing or saving a detail opened while another was open
+  leaves the focus on its own row, where it went to the row of the first one.
+- The message of a save that changes a market maker of the futures warns too when their inventory limits add up to too
+  little, and screen readers hear it and the warning of the form. A limit that is not valid shows no warning.
 
 ## [1.2.122] - 2027-01-01
 

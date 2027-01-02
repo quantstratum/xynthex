@@ -267,7 +267,8 @@ fn a_live_run_with_the_takers_trades_replays_and_resimulates() {
 /// so they are also those of its makers, which take nothing past a limit.
 #[test]
 fn arbitrageurs_alike_do_what_each_did_alone() {
-    let market = RFullConfig::hosted_market(7, 60);
+    // With the impact of that version, as a run recorded with it.
+    let market = RFullConfig::hosted_market(7, 60).with_live_impact();
     let mut cfg = xynthex_scenarios::roster::apply(&before_depth::actors(), &market).unwrap();
     cfg.strikes.count = 2;
     let t = cfg.takers.as_mut().unwrap();

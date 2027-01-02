@@ -3,7 +3,7 @@
 //! units. Who shows it gives them the names and the units of the panel's
 //! form (`parameters.json`, which the panel's tests write from the form).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
@@ -19,8 +19,13 @@ const MAX_BYTES: usize = 1 << 19;
 /// The change of a roster.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RosterChange {
-    /// The actors that change, those removed last.
+    /// The actors that change, those removed last. Of a change of the run
+    /// under way, from what runs to what it runs now.
     pub actors: Vec<ActorChange>,
+    /// What such a change saves for the next runs beyond what `actors`
+    /// says: where the roster had something else than the run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saved: Vec<ActorChange>,
     /// How many changes were left out because the entry was too large.
     #[serde(default)]
     pub cut: u64,
@@ -140,51 +145,110 @@ fn bytes(v: &impl Serialize) -> usize {
     serde_json::to_string(v).map_or(usize::MAX, |t| t.len().saturating_add(1))
 }
 
+/// What changes from `old` to `new`, each actor with its id.
+fn compared(old: &[Value], new: &[Value]) -> Vec<(String, ActorChange)> {
+    // By id: a roster may have some hundreds of them.
+    let id = |a: &Value| a["id"].to_string();
+    let by_id = |all: &[Value]| -> BTreeMap<String, usize> {
+        all.iter().enumerate().map(|(n, a)| (id(a), n)).collect()
+    };
+    let (had, has) = (by_id(old), by_id(new));
+    let name = |a: &Value| short(a["name"].as_str().unwrap_or("?"), VALUE_CHARS);
+    let whole = |a: &Value, change| ActorChange {
+        actor: name(a),
+        kind: short(a["actor"]["type"].as_str().unwrap_or(""), VALUE_CHARS),
+        change,
+        was: None,
+        enabled: None,
+        fields: Vec::new(),
+    };
+    let mut out = Vec::new();
+    for a in new {
+        let Some(b) = had.get(&id(a)).map(|n| &old[*n]) else {
+            out.push((id(a), whole(a, Fate::Added)));
+            continue;
+        };
+        let mut c = whole(a, Fate::Changed);
+        c.was = (b["name"] != a["name"]).then(|| name(b));
+        c.enabled = (b["enabled"] != a["enabled"]).then(|| a["enabled"] == true);
+        differences("", &b["actor"], &a["actor"], &mut c.fields);
+        if c.says_something() {
+            out.push((id(a), c));
+        }
+    }
+    let gone = old.iter().filter(|a| !has.contains_key(&id(a)));
+    out.extend(gone.map(|a| (id(a), whole(a, Fate::Removed))));
+    out
+}
+
+impl ActorChange {
+    fn says_something(&self) -> bool {
+        self.change != Fate::Changed
+            || self.was.is_some()
+            || self.enabled.is_some()
+            || !self.fields.is_empty()
+    }
+
+    /// What it says that `run`, the change of the same actor in the run,
+    /// does not: both end at the same values.
+    fn beyond(mut self, run: &Self) -> Option<Self> {
+        if self.change != run.change {
+            return Some(self);
+        }
+        if self.change != Fate::Changed {
+            return None;
+        }
+        self.was = self.was.filter(|_| run.was.is_none());
+        self.enabled = self.enabled.filter(|_| run.enabled.is_none());
+        self.fields
+            .retain(|f| run.fields.iter().all(|g| g.key != f.key));
+        self.says_something().then_some(self)
+    }
+}
+
 impl RosterChange {
     /// What changes from `old` to `new`, whole up to [`MAX_BYTES`]: neither
     /// was checked by `serve` yet.
     pub(crate) fn between(old: &[Value], new: &[Value]) -> Self {
-        // By id: a roster may have some hundreds of them.
-        let by_id = |all: &[Value]| -> BTreeMap<String, usize> {
-            let ids = all.iter().enumerate();
-            ids.map(|(n, a)| (a["id"].to_string(), n)).collect()
-        };
-        let (had, has) = (by_id(old), by_id(new));
-        let name = |a: &Value| short(a["name"].as_str().unwrap_or("?"), VALUE_CHARS);
-        let whole = |a: &Value, change| ActorChange {
-            actor: name(a),
-            kind: short(a["actor"]["type"].as_str().unwrap_or(""), VALUE_CHARS),
-            change,
-            was: None,
-            enabled: None,
-            fields: Vec::new(),
-        };
         let mut out = Self::default();
         let mut room = MAX_BYTES;
-        for a in new {
-            let Some(b) = had.get(&a["id"].to_string()).map(|n| &old[*n]) else {
-                out.keep(whole(a, Fate::Added), &mut room);
-                continue;
-            };
-            let mut c = whole(a, Fate::Changed);
-            c.was = (b["name"] != a["name"]).then(|| name(b));
-            c.enabled = (b["enabled"] != a["enabled"]).then(|| a["enabled"] == true);
-            differences("", &b["actor"], &a["actor"], &mut c.fields);
-            if c.was.is_some() || c.enabled.is_some() || !c.fields.is_empty() {
-                out.keep(c, &mut room);
-            }
-        }
-        for a in old
-            .iter()
-            .filter(|a| !has.contains_key(&a["id"].to_string()))
-        {
-            out.keep(whole(a, Fate::Removed), &mut room);
+        for (_, c) in compared(old, new) {
+            out.keep(c, &mut room, false);
         }
         out
     }
 
-    /// Adds `c`, as much of it as there is room for.
-    fn keep(&mut self, mut c: ActorChange, room: &mut usize) {
+    /// What saving `next` over `saved` changes when the actors `now` take it
+    /// in the run under way too, which has `runs`. Each value is said once:
+    /// from what runs, or from what was saved where the run has it already.
+    pub(crate) fn now(saved: &[Value], runs: &[Value], next: &[Value], now: &[String]) -> Self {
+        let of_now = |all: &[Value]| -> Vec<Value> {
+            let asked = |a: &&Value| now.iter().any(|id| a["id"] == **id);
+            all.iter().filter(asked).cloned().collect()
+        };
+        let run = compared(&of_now(runs), &of_now(next));
+        let in_run: BTreeMap<_, _> = run.iter().map(|(id, c)| (id, c)).collect();
+        let rest: Vec<_> = compared(saved, next)
+            .into_iter()
+            .filter_map(|(id, c)| match in_run.get(&id) {
+                Some(run) => c.beyond(run),
+                None => Some(c),
+            })
+            .collect();
+        let mut out = Self::default();
+        let mut room = MAX_BYTES;
+        for (_, c) in run {
+            out.keep(c, &mut room, false);
+        }
+        for c in rest {
+            out.keep(c, &mut room, true);
+        }
+        out
+    }
+
+    /// Adds `c`, as much of it as there is room for, to what is only saved
+    /// or to what changes.
+    fn keep(&mut self, mut c: ActorChange, room: &mut usize, saved: bool) {
         let fields = std::mem::take(&mut c.fields);
         let itself = u64::from(c.was.is_some() || c.enabled.is_some() || c.change != Fate::Changed);
         let all = itself.saturating_add(u64::try_from(fields.len()).unwrap_or(u64::MAX));
@@ -202,16 +266,27 @@ impl RosterChange {
             }
         }
         *room = left;
-        self.actors.push(c);
+        let list = if saved {
+            &mut self.saved
+        } else {
+            &mut self.actors
+        };
+        list.push(c);
     }
 
     /// Whom it is about, in a few words: the entry's target.
     pub(crate) fn target(&self) -> String {
-        match (self.actors.as_slice(), self.cut) {
-            ([], 0) => "no change".to_owned(),
-            ([one], 0) => one.actor.clone(),
-            (all, 0) => format!("{} actors", all.len()),
-            (all, _) => format!("{} actors or more", all.len()),
+        // One may be in both lists, by the name it has after the change.
+        let in_run: BTreeSet<&str> = self.actors.iter().map(|c| c.actor.as_str()).collect();
+        let only_saved = self.saved.iter().map(|c| c.actor.as_str());
+        let more: Vec<&str> = only_saved.filter(|name| !in_run.contains(name)).collect();
+        let count = self.actors.len().saturating_add(more.len());
+        let first = self.actors.first().map(|c| c.actor.as_str());
+        match (first.or(more.first().copied()), count, self.cut) {
+            (None, _, 0) => "no change".to_owned(),
+            (Some(one), 1, 0) => one.to_owned(),
+            (_, _, 0) => format!("{count} actors"),
+            _ => format!("{count} actors or more"),
         }
     }
 
@@ -219,9 +294,12 @@ impl RosterChange {
     /// the parameter, its unit and its value before and after.
     pub(crate) fn rows(&self) -> Vec<[String; 6]> {
         let mut rows = Vec::new();
-        for c in &self.actors {
+        let run = self.actors.iter().map(|c| (c, ""));
+        let saved = self.saved.iter().map(|c| (c, " for the next run"));
+        for (c, when) in run.chain(saved) {
             let mut row = |what: &str, name: &str, unit: &str, old: String, new: String| {
-                let (what, name, unit) = (what.to_owned(), name.to_owned(), unit.to_owned());
+                let what = format!("{what}{when}");
+                let (name, unit) = (name.to_owned(), unit.to_owned());
                 rows.push([c.actor.clone(), what, name, unit, old, new]);
             };
             let mut plain = |what: &str| row(what, "", "", String::new(), String::new());
@@ -338,6 +416,67 @@ mod tests {
         // QA N225: all of them, however many.
         let many: Vec<_> = (0..46).map(|n| a(&n.to_string(), true, 1)).collect();
         assert_eq!(rows(&many, &[]).len(), 46);
+    }
+
+    fn maker(name: &str, limit: u32, size: u32, levels: u32) -> Value {
+        let all = json!({ "type": "maker", "limit": limit, "size": size, "levels": levels });
+        actor(name, true, &all)
+    }
+
+    /// QA N266: a change of the run says what the run had, not what was
+    /// saved, and each value once.
+    #[test]
+    fn a_change_of_the_run_says_what_ran() {
+        let now = ["m".to_owned()];
+        let of = |saved: &[Value], runs: &[Value], next: &[Value]| {
+            let change = RosterChange::now(saved, runs, next, &now);
+            let rows: Vec<_> = change.rows().iter().map(|r| r.join("|")).collect();
+            (change.target(), rows)
+        };
+        let runs = [maker("m", 15_000, 90, 5), maker("o", 1, 1, 5)];
+        let saved = [maker("m", 48_000, 60, 5), maker("o", 1, 1, 5)];
+        let next = [maker("m", 48_000, 61, 5), maker("o", 1, 1, 5)];
+        let ran = [
+            "m-name|configured|Inventory limit|lots|15000|48000",
+            "m-name|configured|Size|lots|90|61",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(of(&saved, &runs, &next), ("m-name".to_owned(), ran.clone()));
+        // Nothing new to save, or saved for the first time.
+        assert_eq!(of(&next, &runs, &next).1, ran);
+        assert_eq!(of(&runs, &runs, &next).1, ran);
+        // What the run has already is of the next one only, and so is an
+        // actor that is not asked for now.
+        let more = [maker("m", 48_000, 90, 5), maker("o", 1, 1, 6)];
+        let saved = [maker("m", 48_000, 60, 5), maker("o", 1, 1, 5)];
+        assert_eq!(
+            of(&saved, &runs, &more),
+            (
+                "2 actors".to_owned(),
+                [
+                    "m-name|configured|Inventory limit|lots|15000|48000",
+                    "m-name|configured for the next run|Size|lots|60|90",
+                    "o-name|configured for the next run|Levels a side||5|6",
+                ]
+                .map(str::to_owned)
+                .to_vec()
+            )
+        );
+        // Back in the roster, with what the run has: only saved.
+        assert_eq!(
+            of(&runs[1..], &runs, &runs),
+            (
+                "m-name".to_owned(),
+                vec!["m-name|added for the next run||||".to_owned()]
+            )
+        );
+        // Gone from both, or from the run alone: once.
+        for saved in [&runs[..], &runs[1..]] {
+            let gone = of(saved, &runs, &runs[1..]);
+            assert_eq!(gone.1, ["m-name|removed||||"]);
+        }
+        assert_eq!(of(&runs, &runs, &runs).0, "no change");
     }
 
     /// QA N224: with the names, the units and the values of the form.

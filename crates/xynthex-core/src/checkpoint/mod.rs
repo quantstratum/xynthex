@@ -48,10 +48,11 @@ use xynthex_types::{Seq, SimTime};
 
 pub use crate::router::Resting;
 
-/// The newest checkpoint schema this build writes: schema 3 with a
+/// The newest checkpoint schema this build writes: schema 4 with an account
+/// whose shortfall is timed ([`SCHEMA_BANKRUPT`]), schema 3 with a
 /// hedged account ([`SCHEMA_HEDGE`]), schema 2 when a live order has flags
 /// ([`SCHEMA_ORDER_FLAGS`]), schema 1 otherwise.
-pub const CHECKPOINT_SCHEMA: u16 = 3;
+pub const CHECKPOINT_SCHEMA: u16 = 4;
 
 /// The schema whose order table section carries the flags of the live
 /// orders that have any (issues #20, #21); written only for such a state.
@@ -61,8 +62,13 @@ pub const SCHEMA_ORDER_FLAGS: u16 = 2;
 /// legs (ADR 0028); written only for a state with one.
 pub const SCHEMA_HEDGE: u16 = 3;
 
+/// The schema whose venue section ends with how long each account with
+/// positions has had a shortfall (ADR 0014 section 5.1), and whose other
+/// sections are those of schema 3; written only for a state with one.
+pub const SCHEMA_BANKRUPT: u16 = 4;
+
 /// The schemas this build reads, oldest first.
-pub const READABLE_SCHEMAS: [u16; 3] = [1, 2, 3];
+pub const READABLE_SCHEMAS: [u16; 4] = [1, 2, 3, 4];
 
 /// The header frame.
 pub const KIND_HEADER: u16 = 0x0C01;
@@ -286,7 +292,7 @@ pub type Sections = Vec<(u16, Vec<u8>)>;
 
 /// Migrates a file of a readable `schema` to [`CHECKPOINT_SCHEMA`]: the
 /// header, decoded by its own schema's layout, and the sections. The
-/// identity for schemas 1 to 3, which share the header: a state is written
+/// identity for schemas 1 to 4, which share the header: a state is written
 /// in the lowest schema that holds it, and the restore reads the order
 /// table and the ledger by the header's schema.
 /// A later schema adds its step here, decoding an older header with that
@@ -302,7 +308,7 @@ pub fn migrate(
     sections: Sections,
 ) -> Result<(CheckpointHeader, Sections), CheckpointError> {
     match schema {
-        1 | SCHEMA_ORDER_FLAGS | SCHEMA_HEDGE => {
+        1 | SCHEMA_ORDER_FLAGS | SCHEMA_HEDGE | SCHEMA_BANKRUPT => {
             let header: CheckpointHeader = value_of(header)?;
             if header.schema != schema {
                 return Err(CheckpointError::Layout("a header of another schema"));
@@ -611,7 +617,7 @@ mod tests {
     fn an_unknown_schema_is_refused_and_schema_1_migrates_to_itself() {
         let mut c = Checkpoint::new(
             CheckpointHeader {
-                schema: 4,
+                schema: 5,
                 world: WorldId::default(),
                 segment: 0,
                 t_end: SimTime(0),
@@ -626,7 +632,7 @@ mod tests {
         let bytes = c.to_file().unwrap().0;
         assert_eq!(
             Checkpoint::from_file(&bytes),
-            Err(CheckpointError::Schema(4))
+            Err(CheckpointError::Schema(5))
         );
         c.header.schema = 1;
         let header = bytes_of(&c.header).unwrap();

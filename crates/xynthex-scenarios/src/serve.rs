@@ -3936,7 +3936,7 @@ mod tests {
         use crate::rfull::{
             LIVE_FUND, LIVE_IMPACT, LIVE_IMPACT_HALF_LIFE, LIVE_IMPACT_LEVEL_CAP, LIVE_LIQUIDATION,
         };
-        use xynthex_driver::fundamental::Feedback;
+        use xynthex_driver::fundamental::{Feedback, FeedbackKinds, LinearImpactParams};
         let scenario = |preset: &str, bots: &str| {
             let text = format!(
                 r#"{{ "scenario": {{ "preset": "{preset}", "seed": 7, "length": 20{bots} }},
@@ -3952,7 +3952,13 @@ mod tests {
             assert_eq!(
                 s.feedback,
                 if live {
-                    Feedback::LinearImpact(LIVE_IMPACT)
+                    // What the depth of the factory roster allows (ADR 0017
+                    // section 2.2).
+                    Feedback::LinearImpact(LinearImpactParams {
+                        lambda: Decimal::new(986, 9),
+                        instruments: LIVE_IMPACT.instruments.with(FeedbackKinds::MAKERS),
+                        ..LIVE_IMPACT
+                    })
                 } else {
                     Feedback::Exogenous
                 },
@@ -3989,8 +3995,8 @@ mod tests {
     /// simulated clock of the one before (soft continuity), but its funding
     /// was armed `H` after its own start, so no run ever funded and the
     /// countdown restarted at every run. The preset funds on the epoch grid
-    /// of `H` (ECON 15.3) and records it (fundamental block version 24
-    /// around 22, which funds on the grid as those from 14 on):
+    /// of `H` (ECON 15.3) and records it (fundamental block version 26
+    /// around 24 and 22, which funds on the grid as those from 14 on):
     /// over consecutive 20 minute runs continued from their carries, the
     /// next funding instant stays put and the countdown goes down from run
     /// to run. From 09:00 every 21st run ends on a grid instant, which it
@@ -4029,7 +4035,7 @@ mod tests {
             .fundamental
             .version,
             crate::run_files::RFULL_CONFIG_SCHEMA_MARKET_FAIR,
-            "recorded, so a replay rebuilds the grid, the makers, the takers, their activity, the desks' terms, the transient impact and the slippage cap of options"
+            "recorded, so a replay rebuilds the grid, the makers, the takers, their activity, the desks' terms, the transient impact, the slippage cap of options and the bound on a shortfall"
         );
         // The first run, at the preset's 09:00 UTC: the next grid instant
         // is 16:00, not 17:00.

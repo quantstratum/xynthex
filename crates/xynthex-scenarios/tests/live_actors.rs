@@ -265,6 +265,11 @@ fn changed_with(
     if let Some(n) = strikes {
         cfg.strikes.count = n;
     }
+    // Its hash is of a version whose makers waited for the marks (ADR 0017
+    // section 2.2), as of a run recorded with it.
+    if name == "latency" {
+        cfg = cfg.with_live_impact();
+    }
     if before {
         let store = RosterStore::open(&cfg, &runs).expect("the live market");
         let actors = serde_json::to_value(before_depth::actors()).expect("json");

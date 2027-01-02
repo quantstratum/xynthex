@@ -280,6 +280,10 @@ impl Rm2Config {
         // Each counted kind's `lot * contract_size` has at most 9 decimals
         // (ADR 0017 section 2 (c)), as R-FULL checks it.
         if let Feedback::LinearImpact(p) = self.feedback {
+            // Only the R-FULL host knows its makers.
+            if p.instruments.by_makers() {
+                return Err("feedback.instruments");
+            }
             for spec in specs(self) {
                 let s = spec.spec();
                 let kind = match s.kind {
@@ -2440,6 +2444,7 @@ mod tests {
                 max_levels: 10,
                 target: xynthex_core::liquidation::Target::Maintenance,
                 order: xynthex_core::liquidation::Order::LargestMm,
+                bankrupt_wait: None,
             }),
             ..Rm2Config::short(7)
         }
@@ -2480,6 +2485,7 @@ mod tests {
                 max_levels: 10,
                 target: Target::Maintenance,
                 order,
+                bankrupt_wait: None,
             }),
             ..Rm2Config::short(7)
         };
@@ -2500,6 +2506,7 @@ mod tests {
                 max_levels: 10,
                 target: xynthex_core::liquidation::Target::Maintenance,
                 order: xynthex_core::liquidation::Order::LargestMm,
+                bankrupt_wait: None,
             }),
         ] {
             let cfg = Rm2Config {

@@ -24,6 +24,7 @@ import {
   readTheme,
   themeStorage,
 } from './ui/theme';
+import { forgetAdl } from './store/adlBook';
 import { About } from './ui/Landing';
 import { clearRoute } from './ui/selection';
 import { NewVersionNotice } from './ui/newVersion';
@@ -274,6 +275,9 @@ export function Root() {
     };
   }, [clients]);
   const leave = () => {
+    // What the account held does not stay in this browser.
+    const account = clients?.orders.accountId() ?? null;
+    if (account !== null) forgetAdl(account);
     stopClients(clients);
     // Forget the token too: a reload must not connect again on its own.
     forgetToken();

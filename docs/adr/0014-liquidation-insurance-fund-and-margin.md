@@ -33,6 +33,12 @@ slippage cap is 1 % on spot, the futures and the perpetual, and stays at
 (section 4.2, "The slippage cap"). The default of 5 % for all, and every
 run recorded before, stay.
 
+Amended 2027-01-01 by fix/p71-bankrupt-wait (QA P71): in the live market
+an account with positions stays at most 30 s with a shortfall, and the
+fund is shared by the shortfalls it does not cover together (section
+5.1). Without `liq.bankrupt_wait`, the value of every run recorded
+before, sections 4 and 5 stand as they are.
+
 ## Decision
 
 ### 1. The plan decisions and the owner decisions
@@ -401,6 +407,7 @@ water. The presets `seconds`, `short` and `continuous` now declare
 | `liq.max_levels` | 10 | the levels the layered base maker rests a side |
 | `liq.target` | `MaintenanceBuffer` (since 1.2.26; `Maintenance` in 1.2.25) | a pass closes what brings `collateral` to `mm` plus 10 % of it, not the whole book of a trader who is merely short of margin |
 | `liq.order` | `largest-mm` | the default; `cash-first` stays refused until the margin-rs release (XM6-19) |
+| `liq.bankrupt_wait` | 30 s (since QA P71; unset before) | the longest an account with positions stays with a shortfall; see section 5.1 |
 | `insurance.endowment_usdc` | 1,000,000 | a tenth of one agent's 10,000,000 USDC (`AGENT_CASH`), R-M3's covered variant's |
 | `adl.max_shift` | 0.10 | the default (O2) |
 
@@ -571,6 +578,110 @@ XYZ. With `Y = 0` this section does not run.
 | Not fully allocated | `Y' < Y`, by the cap or by lots closed at the mark: no top-up. The part `Y - Y'`, that is the cap excess and the share `Y - Y_s` those lots would have carried, stays in `debt` and in the CCP shortfall (ECON 11.2; O2). Outcome `Uncovered`, or `Open` while `L` holds sellable XYZ |
 | No counterparty | cannot happen for an open position, since accounts in liquidation are counterparties of last resort. `N_all = 0` only when every mark of `L` is zero: the closes are then at the mark, nothing is drawn and the shortfall stays in `debt`, outcome `Uncovered`. A flat account whose debt exceeds the fund has nothing to deleverage: `Uncovered` (section 4) |
 | Output | `AdlClose` per instrument: the integers `Y`, `Y'`, `N`, `N_all`, and per counterparty its rank, lots, whether it closed at the mark, and an `ExecId` on each side |
+
+### 5.1 The bound on a shortfall (QA P71)
+
+**The problem.** An account with positions and `0 < X <= INSURANCE` was
+`Open` for as long as no book closed it (section 4 step 5). After a fall
+of 22 % eight accounts short 1,000 puts each, in a book that offers about
+35, stayed below zero for more than five minutes, with nothing drawn and
+nobody deleveraged. Each account was also held against the whole fund by
+itself: eight that owed 1.4 M USDC together, each less than the fund of
+1 M, stayed open too, and when one alone owed more than the fund, the first
+in account order took all of it and the other seven ended `Uncovered`.
+
+**The rule.** With `liq.bankrupt_wait` declared, sub-step 2.9 has two
+phases. In the first, each due account has its cancels, spot sale and plan,
+in account order. Then the fund is shared on one picture of the ledger, and
+in the second each account has its residual, in the same order.
+
+| Item | Rule |
+|---|---|
+| Clock | kept for each account with a futures, perp or option position and read at every 2.8, on simulated time. It counts the time with `X > 0`. A time with `X = 0` stops it and does not erase it: what it had counted is forgotten only after a whole `liq.bankrupt_wait` with `X = 0` without a break, or once the account is flat. A shortfall that only falls does not stop it |
+| Picture | taken once in the step, after the plan of the last due account and before the first residual. It has every account in liquidation with `X > 0`, and the free balance of the fund |
+| Enough | when the free balance covers the needs together, each need being `X` less the account's own earmark, an account whose clock reached `liq.bankrupt_wait` is closed by section 5 with `Y = 0`: every position at the mark, the fund paying the whole `X`. Any other account with positions is `Open` |
+| Not enough | every account with `X > 0` is settled in this step, with no wait: its share of the free balance is `floor(free * need / sum of needs)`, and the quanta the floors leave go one each to the accounts in `AccountId` order. Section 5 runs with `Y = X` less the share, and a flat account draws its share |
+| Limits | nobody gets more than its `X` as its turn comes, nor more than the free balance then, so the sum never exceeds the fund. A close of an earlier turn can change the `X` of a later one: the later takes the lesser of the two |
+| Kept orders | an account that kept its risk reducing orders (section 4) is not closed in that step. One about to be closed does not keep them, so this is an account that crossed only within the step: it is in the picture and is closed in the next |
+
+All of it is integer arithmetic on the state of the core, so a replay gives
+the same closes. The clock is in the checkpoint (schema 4); one without it is
+read as no time below zero. It starts again with each run of the live market.
+
+**Why 30 s, at the mark, and the whole position.** Measured on the fall
+above. Closing at 30 s costs the counterparty 425 to 4,479 USDC of a gain of
+about 149,000 against waiting. At 60 s it gains 764 to 1,112 more and the
+fund pays 11,691 USDC in place of 6,100. Futures mostly close by themselves
+in 10 to 32 s. A close of part of the position would leave the rest to fall
+further below zero at the fund's expense.
+
+Measured with the rule, the same fall and eight accounts short of the same
+put, 150 s, one run each:
+
+| Puts short | Without the bound | With it |
+|---|---|---|
+| 8,000 | seven accounts open at the end, 50,209 USDC below zero together | all closed at the mark after 30 s, nothing below zero |
+| 240,000 | eight open, 1.71 M below zero | all closed at once with a share of the fund each, nothing below zero |
+| 1,600,000 | all closed at once, one with the whole fund and seven `Uncovered`, 6.38 M below zero | all closed at once, none `Uncovered`, nothing below zero |
+
+**What a user can take with it (the rules of N32).** A pair of accounts,
+one short and one long, can hold the mark away from the index for the whole
+wait: the fund then pays the shortfall of one and the other is closed at
+that mark. The mark of an option is from a model, not from its own book, so
+what can be moved is the index, by at most 3 % with the impact of orders, and
+the basis of a future, clamped to 5 %, or of the perpetual, to 3 %. Together
+they are less than the 10 % of initial margin, so an account at its initial
+margin is not taken below zero by a push alone. An account that a real move
+left without margin can be, and then the fund pays. That was so before: the
+partner could offer in the book within the slippage cap of the same mark, and
+the liquidation bought it there, above the mark. In the test
+`a_held_mark_pays_a_pair_no_more_than_the_book_did` the fund pays 18.03 USDC
+by the new close and 29.97 by the book at the same second, on a notional of
+1,110. The bound makes that gain no larger and does not remove it.
+
+**Known limit: two accounts of one user can be paid by the fund.** One
+sells and the other buys the same, far more than the makers absorb. After a
+move larger than the margin the seller loses its margin and no more, the
+buyer is paid at the mark, and the fund pays the difference. The fund is
+endowed again at each run, so it can be repeated. The book already allowed it,
+by an offer of the buyer next to the mark, and pays the pair slightly more
+than the new close does. It is accepted: the money is simulated and a user
+deposits without cost, so an emptied fund gives nothing that a deposit does
+not. What it costs is the fund of the others for the rest of that run.
+
+**Rejected: the close at the bankruptcy price, before the fund.** The mark
+moves by what the account is missing, up to a maximum shift, and the fund pays
+only past it. What the pair makes, in USDC, in a test of the core with 1,000
+lots, a fund of 5,000 and a seller at its initial margin:
+
+| Case | At the mark (chosen) | Bankruptcy price, shift up to 10 % | Shift up to 99 %, and no fund spent in the book |
+|---|---|---|---|
+| Future, index up 15 %, no offer | 48 | 0 | 0 |
+| The same, the buyer offers next to the mark | 54 | 54 | 0 |
+| Future, index up 30 %, no offer | 198 | 68 | 0 |
+| The same, with the offer | 205 | 205 | 0 |
+| Put, index down 30 %, no offer | 1,295 | 995 | 0 |
+| The same, with the offer | 1,308 | 1,308 | 0 |
+| Put, no offer, and an honest holder with more leverage | 1,295 | 1,295, of which 300 from the honest holder | 1,295, all from the honest holder |
+
+With the shift of 10 % (O2) it does not stop the pair: the book goes round it,
+and 10 % of an option's premium is little against the loss of its seller. With
+the wider one it takes from honest holders what the fund would pay, since
+auto-deleveraging reaches first those with more profit and leverage. In the
+live market, after the fall of 22 % above, one honest holder of the 8,000 puts
+made 149,960 USDC by the close at the mark, 134,016 with the shift of 10 % and
+96,529 with the wider one; with 240,000 puts 3.84 M, 3.52 M and 2.84 M. It
+also reverses D5, under which the fund pays first, and the wider shift changes
+O2.
+
+**What the counterparty is told.** The close is an ordinary ADL close: an
+`AdlClose` report on each side (WebSocket `adlClose`, FIX execution report
+with `Text` `AutoDeleverage`, SBE `AdlClose`). A counterparty that held the
+position as a hedge keeps the other leg, so its exposure can change sign.
+
+**Recording.** The bound goes around the fundamental block, at version 26
+(`RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT`), outside version 24 and inside version
+23. A run without it keeps its bytes and its outputs.
 
 ### 6. The portfolio margin rule
 

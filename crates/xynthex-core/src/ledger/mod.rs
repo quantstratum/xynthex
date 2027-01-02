@@ -1023,7 +1023,7 @@ impl Ledger {
     pub fn same_state(&self, other: &Self) -> bool {
         let mut a = Vec::new();
         let mut b = Vec::new();
-        self.put_state(&mut a).is_ok() && other.put_state(&mut b).is_ok() && a == b
+        self.put_state(&mut a, true).is_ok() && other.put_state(&mut b, true).is_ok() && a == b
     }
 
     /// The highest trade id applied, the duplicate guard's watermark.
@@ -1036,7 +1036,13 @@ impl Ledger {
     /// (`docs/design/checkpoint.md`). The cash quantum is
     /// configuration and is checked on restore; the memo, the fills of the
     /// current input and the journal are not carried.
-    pub(crate) fn put_state(&self, out: &mut Vec<u8>) -> crate::checkpoint::codec::R<()> {
+    /// `with_legs` is whether the section ends with the hedged accounts
+    /// (schema 3 and later).
+    pub(crate) fn put_state(
+        &self,
+        out: &mut Vec<u8>,
+        with_legs: bool,
+    ) -> crate::checkpoint::codec::R<()> {
         use crate::checkpoint::codec::Ck;
         // Every field, named: a new one breaks the build here until it is
         // classed (`docs/design/checkpoint.md` 1).
@@ -1071,9 +1077,8 @@ impl Ledger {
         settled.put(out)?;
         settle_prices.put(out)?;
         applied_high.put(out)?;
-        // Schema 3 (ADR 0028): appended only when an account is hedged, so
-        // any other state keeps its bytes.
-        if !hedged.is_empty() {
+        // Schema 3 (ADR 0028): a state of an earlier one keeps its bytes.
+        if with_legs {
             hedged.put(out)?;
             legs.put(out)?;
         }
@@ -1084,7 +1089,8 @@ impl Ledger {
     /// must have the same cash quantum and participants. Every position is
     /// written through the journaled map, so the incremental records
     /// rebuild from scratch; the journal is empty after it. `with_legs`
-    /// is whether the section ends with the hedged accounts (schema 3).
+    /// is whether the section ends with the hedged accounts (schema 3 and
+    /// later; only schema 3 needs one, which the caller checks).
     pub(crate) fn get_state(
         &mut self,
         d: &mut xynthex_types::xenc::Decoder<'_>,
@@ -1141,7 +1147,7 @@ impl Ledger {
         if with_legs {
             hedged = Ck::get(d)?;
             legs = Ck::get(d)?;
-            if hedged.is_empty() || !hedged.iter().all(|a| slots.contains_key(a)) {
+            if !hedged.iter().all(|a| slots.contains_key(a)) {
                 return Err(invalid("hedged accounts"));
             }
             let adds_up = |(key, l): (&(AccountId, InstrumentId), &Legs)| {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { onTabKeys, tabProps } from '../ui/tabs';
 import ui from '../ui/ui.module.css';
 import { ActorForm, type Draft, type Drafts, type KeptDraft } from './ActorForm';
@@ -219,7 +219,7 @@ function Body({
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const said = useRef<HTMLParagraphElement>(null);
-  /** The button that opened the dialog, or the form of a new actor, on screen. */
+  /** The button that opened the dialog or the drawer on screen. */
   const opener = useRef<HTMLElement | null>(null);
   const latest = useRef(drafts);
   useEffect(() => {
@@ -619,7 +619,8 @@ function Body({
               <button
                 type="button"
                 className={styles.textLink}
-                onClick={() => {
+                onClick={(e) => {
+                  opener.current = e.currentTarget;
                   show(fault.id);
                 }}
               >
@@ -769,7 +770,8 @@ function Body({
                       onPick={(on) => {
                         if (a.entry !== null) pick([a.entry.id], on);
                       }}
-                      onOpen={() => {
+                      onOpen={(button) => {
+                        opener.current = button;
                         setOpen(
                           a === chosen ? null : { kind: 'line', key: a.key, entry: entryOf(a) },
                         );
@@ -882,6 +884,7 @@ function Body({
             }}
             onDraft={onDraft}
             onSave={saveDraft}
+            openerRef={opener}
             onClose={close}
             onError={onError}
           />
@@ -1275,7 +1278,7 @@ function Row({
   /** Takes back that it was removed. */
   onKeep: (() => void) | null;
   onPick: (on: boolean) => void;
-  onOpen: () => void;
+  onOpen: (button: HTMLElement) => void;
 }) {
   return (
     <tr data-chosen={open || picked || undefined}>
@@ -1293,7 +1296,14 @@ function Row({
         )}
       </td>
       <td className={`${ui.text} ${styles.name}`}>
-        <button type="button" className={styles.rowLink} aria-expanded={open} onClick={onOpen}>
+        <button
+          type="button"
+          className={styles.rowLink}
+          aria-expanded={open}
+          onClick={(e) => {
+            onOpen(e.currentTarget);
+          }}
+        >
           {of.name}
         </button>
       </td>
@@ -1344,6 +1354,7 @@ function LineDrawer({
   onCloseNow,
   onDraft,
   onSave,
+  openerRef,
   onClose,
   onError,
 }: {
@@ -1362,6 +1373,7 @@ function LineDrawer({
   onCloseNow: (id: string) => void;
   onDraft: (id: string, draft: Draft | null) => void;
   onSave: (actors: readonly Entry[], said: string, now: readonly string[]) => Promise<void>;
+  openerRef: RefObject<HTMLElement | null>;
   onClose: () => void;
   onError: (e: unknown) => boolean;
 }) {
@@ -1385,6 +1397,7 @@ function LineDrawer({
         ...(hedges === null ? [] : [hedges]),
         actor === null ? 'not in this run' : `account ${String(actor.id)}`,
       ].join(' · ')}
+      openerRef={openerRef}
       onClose={onClose}
     >
       {actor !== null && (

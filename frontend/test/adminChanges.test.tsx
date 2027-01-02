@@ -89,6 +89,57 @@ it('says a long change in a few lines, each actor once', () => {
   ]);
 });
 
+/** QA N266. */
+it('says apart what a change of the run only saved for the next one', async () => {
+  const maker = (...fields: readonly [key: string, old: string, now: string][]): ActorChange => ({
+    actor: 'mm-fut-2',
+    type: 'maker',
+    change: 'changed',
+    fields: fields.map(([key, old, now]) => ({ key, old, new: now })),
+  });
+  const ran = maker(['limit', '15000', '48000'], ['size', '90', '61']);
+  const levels = maker(['levels', '5', '6']);
+  const both = 'Size 90 → 61 lots; Inventory limit 15,000 → 48,000 lots';
+  expect(summary(of(ran))).toEqual([both]);
+  expect(summary({ actors: [ran], saved: [levels], cut: 0 })).toEqual([
+    both,
+    'Levels a side 5 → 6 (next run)',
+  ]);
+  expect(summary({ actors: [ran], saved: [retail(1)], cut: 0 })).toEqual([
+    `mm-fut-2: ${both}`,
+    'Deactivated retail-1 (next run)',
+  ]);
+  const entry: AuditEntry = {
+    id: 1,
+    at: 1_798_693_920,
+    by: 'ops',
+    area: 'actors',
+    action: 'Change actors now',
+    target: 'mm-fut-2',
+    before: 'revision 1',
+    after: 'revision 2',
+    result: 'ok',
+    changes: { actors: [], saved: [levels], cut: 0 },
+  };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string) =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify(
+            url.includes('/audit') ? { entries: [entry], total: 1 } : { administrators: [] },
+          ),
+        ),
+      ),
+    ),
+  );
+  render(<AuditLog onError={() => false} />);
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Change actors now · mm-fut-2' }),
+  );
+  screen.getByRole('heading', { name: 'mm-fut-2 · Market maker · next run' });
+});
+
 it('opens the whole change from its row, and leaves an old entry as it was', async () => {
   const entry = (id: number, more: Partial<AuditEntry>): AuditEntry => ({
     id,
@@ -132,6 +183,40 @@ it('opens the whole change from its row, and leaves an old entry as it was', asy
   await user.keyboard('{Escape}');
   expect(screen.queryByText(/retail-46/)).toBeNull();
   expect(document.activeElement).toBe(button);
+});
+
+/** QA N264. */
+it('a change opened over another leaves the focus on its own row', async () => {
+  const entries = [1, 2].map((id): AuditEntry => ({
+    id,
+    at: 1_798_693_920,
+    by: 'ops',
+    area: 'actors',
+    action: 'Change actors',
+    target: `${String(id)} actors`,
+    before: 'revision 1',
+    after: 'revision 2',
+    result: 'ok',
+    changes: of(retail(id)),
+  }));
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string) =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify(url.includes('/audit') ? { entries, total: 2 } : { administrators: [] }),
+        ),
+      ),
+    ),
+  );
+  const user = userEvent.setup();
+  render(<AuditLog onError={() => false} />);
+  await user.click(await screen.findByRole('button', { name: 'Change actors · 1 actors' }));
+  const second = screen.getByRole('button', { name: 'Change actors · 2 actors' });
+  await user.click(second);
+  await user.keyboard('{Escape}');
+  expect(screen.queryByRole('heading', { name: 'Change actors' })).toBeNull();
+  expect(document.activeElement).toBe(second);
 });
 
 /** QA N228. */
