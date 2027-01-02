@@ -3359,8 +3359,9 @@ const FLOW_DELAY: SimDuration = SimDuration(5_000_000);
 /// 2.2).
 #[derive(Default)]
 struct FlowQuotes {
-    /// The last marks of the books whose trades count, as delivered.
-    marks: Vec<MarkEvent>,
+    /// The last marks of the books whose trades count, as delivered, each
+    /// with the fair price there (ADR 0035), if it has one.
+    marks: Vec<(MarkEvent, Option<Decimal>)>,
     /// The impact level in those marks, and in the ones on their way.
     level: f64,
     coming: f64,
@@ -4040,20 +4041,23 @@ impl RFullHooks {
             return;
         }
         f.ahead = ahead;
-        for m in &f.marks {
-            let Some(value) = xynthex_kernels::fundamental::without_impact(m.value, -ahead) else {
+        for (m, fair) in &f.marks {
+            let moved = |v| xynthex_kernels::fundamental::without_impact(v, -ahead);
+            let Some(value) = moved(m.value) else {
                 continue;
             };
+            let fair = fair.and_then(moved);
             let m = MarkEvent { value, ..*m };
             // The side that leads of every maker, then the other, as at the
             // marks.
             for pass in [Pass::Lead, Pass::Follow] {
                 for (lmm, slot) in &mut self.linear {
+                    let value = lmm.around(m.value, fair);
                     lmm.on_event(
                         &mut AgentApi::new(slot, cx),
                         &LmmEvent::MarkPass {
                             instrument: m.instrument,
-                            value: m.value,
+                            value,
                             pass,
                         },
                     );
@@ -5014,10 +5018,18 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     t.marks(cx, &marks, index);
                 }
                 self.arm_requotes(cx)?;
-                if let (Some(f), Some(term)) = (&mut self.flow, self.fundamental.term()) {
-                    f.marks.clear();
-                    f.marks
-                        .extend(marks.iter().filter(|m| term.counts(m.instrument)));
+                let now = cx.now();
+                let counted = self
+                    .fundamental
+                    .term()
+                    .as_ref()
+                    .map_or_else(Vec::new, |term| {
+                        let of = marks.iter().filter(|m| term.counts(m.instrument));
+                        of.map(|m| (*m, self.fair(m.instrument, index, now)))
+                            .collect()
+                    });
+                if let Some(f) = &mut self.flow {
+                    f.marks = counted;
                     f.level = f.coming;
                     f.ahead = 0.0;
                 }

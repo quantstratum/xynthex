@@ -8151,7 +8151,9 @@ mod tests {
     /// block inside that is no market's.
     #[test]
     fn the_weights_of_the_fair_price_are_recorded_at_version_25() {
-        let cfg = RFullConfig::hosted_market(7, 1);
+        // Without the bound on a shortfall, whose version 26 goes between.
+        let mut cfg = RFullConfig::hosted_market(7, 1);
+        cfg.liquidation.as_mut().unwrap().bankrupt_wait = None;
         let weightless = |mut cfg: RFullConfig| {
             let m = cfg.market.as_mut().unwrap();
             let set = |s: &crate::rfull::MakerSet| {

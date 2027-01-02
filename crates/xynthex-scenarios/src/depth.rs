@@ -138,6 +138,7 @@ mod tests {
                 limit: 100_000,
                 requote_move: Decimal::ZERO,
                 refill: SimDuration(0),
+                ..MakerLayout::EMPTY
             })
             .collect();
         with_perpetual(&makers)

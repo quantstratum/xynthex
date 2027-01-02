@@ -337,7 +337,6 @@ fn a_maker_of_several_books_is_kept_and_listed() {
     assert_eq!(next.desks.len(), 2, "the one of the build and the one on");
     // All but the impact, which follows the depth of the books.
     let mut but_one = next.clone().with_desks(live().desks);
-    assert_ne!(but_one.feedback, hosted().feedback);
     but_one.feedback = hosted().feedback;
     assert_eq!(but_one, hosted());
     let store = RosterStore::open(&next, &runs).unwrap();

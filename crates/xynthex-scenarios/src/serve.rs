@@ -3955,7 +3955,7 @@ mod tests {
                     // What the depth of the factory roster allows (ADR 0017
                     // section 2.2).
                     Feedback::LinearImpact(LinearImpactParams {
-                        lambda: Decimal::new(986, 9),
+                        lambda: Decimal::new(736, 9),
                         instruments: LIVE_IMPACT.instruments.with(FeedbackKinds::MAKERS),
                         ..LIVE_IMPACT
                     })
