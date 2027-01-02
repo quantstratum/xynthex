@@ -184,6 +184,11 @@
   gap: 4px;
   margin-right: 8px;
 }
+/* What Close all did, beside its button. */
+.bulkNote {
+  margin-left: var(--space-8);
+  padding-block: var(--space-4);
+}
 .confirm {
   position: absolute;
   z-index: 3;

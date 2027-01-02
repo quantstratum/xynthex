@@ -146,6 +146,7 @@ import {
 import { kCash, SCENARIO_RULE } from '../store/preview';
 import { ledgerFillCash, ledgerRealisedByFill, ledgerRealisedNet } from '../store/ledgerFills';
 import ui from './ui.module.css';
+import { cancelAllText } from './cancelAllText';
 import { cancelReasonText, endReason } from './endText';
 import { rejectText } from './rejects';
 import styles from './Trading.module.css';
@@ -2992,6 +2993,31 @@ export function ModifyEndNote({ orders, market }: { orders: OrdersClient; market
   );
 }
 
+/**
+ * How the last Cancel all goes (N270). The counts change several times a
+ * second, so only its start and its result are announced.
+ */
+export function CancelAllNote({ orders }: { orders: OrdersClient }) {
+  useOrders(orders);
+  useAccount(orders.account, 'orders');
+  useAccount(orders.account, 'session');
+  const p = orders.cancelAllProgress();
+  const text = p === null ? '' : cancelAllText(p, orders.account.sessionState() === 'open');
+  const running = p?.phase === 'running' && p.open > 0;
+  return (
+    <>
+      <div className={ui.srOnly} role="status">
+        {running ? `Cancelling ${String(p.ids.size)} order${p.ids.size === 1 ? '' : 's'}` : text}
+      </div>
+      {p !== null && (
+        <p className={styles.note} aria-hidden={!running}>
+          {text}
+        </p>
+      )}
+    </>
+  );
+}
+
 /** Open orders of the account, every session's, each with modify and cancel by `OrderId`. */
 export function OpenOrders({
   orders,
@@ -2999,7 +3025,6 @@ export function OpenOrders({
   only = null,
   phase = 'live',
   wide = false,
-  silent,
 }: {
   orders: OrdersClient;
   market: MarketStore;
@@ -3008,14 +3033,14 @@ export function OpenOrders({
   phase?: RunPhase;
   /** The Portfolio layout (see `OpenOrderRow`). */
   wide?: boolean;
-  /** Orders a bulk action touched: their row feedback is not announced (the bulk note is). */
-  silent?: ReadonlySet<bigint> | undefined;
 }) {
   useAccount(orders.account, 'orders');
   useAccount(orders.account, 'session');
   useOrders(orders);
   const list = orders.account.openOrders().filter((o) => only === null || o.instrument === only);
   const open = orders.account.sessionState() === 'open';
+  // Orders of a Cancel all: its note is announced (`CancelAllNote`), not each row's.
+  const silent = orders.cancelAllProgress()?.ids;
   return (
     <section aria-label="open orders">
       <StreamNote orders={orders} />
@@ -4812,8 +4837,6 @@ export function AccountTabs({
   // in the panel (a new order, a Modify, a row Cancel) clears it, and it
   // expires after BULK_NOTE_MS.
   const [bulkNote, setBulkNote] = useState<{ text: string; sent: number } | null>(null);
-  // Orders a Cancel all touched: their rows stay silent, the bulk note speaks.
-  const [bulkIds, setBulkIds] = useState<ReadonlySet<bigint>>(() => new Set());
   const setNote = (text: string | null) => {
     setBulkNote(text === null ? null : { text, sent: orders.requestsSent() });
   };
@@ -5041,9 +5064,7 @@ export function AccountTabs({
               const sent = orders.newOrders(plan.tickets);
               setNote(`${String(sent)} of ${String(plan.tickets.length)} close orders sent`);
             } else {
-              const sent = orders.cancelAll(openOrders, filter);
-              setBulkIds(new Set(openOrders.map((o) => o.orderId)));
-              setNote(`${String(sent)} of ${String(openOrders.length)} cancels sent`);
+              orders.cancelAll(openOrders, filter);
             }
           }}
         />
@@ -5053,6 +5074,7 @@ export function AccountTabs({
           {note}
         </p>
       )}
+      {!collapsed && <CancelAllNote orders={orders} />}
       {!collapsed && <ModifyEndNote orders={orders} market={market} />}
       {collapsed ? (
         <AccountSummary orders={orders} market={market} />
@@ -5078,14 +5100,7 @@ export function AccountTabs({
             />
           )}
           {tab === 'orders' && (
-            <OpenOrders
-              orders={orders}
-              market={market}
-              only={filter}
-              phase={phase}
-              // Silent only while the bulk note speaks for them.
-              silent={note === null ? undefined : bulkIds}
-            />
+            <OpenOrders orders={orders} market={market} only={filter} phase={phase} />
           )}
           {tab === 'triggers' && (
             <OpenTriggers orders={orders} market={market} only={filter} inTab />

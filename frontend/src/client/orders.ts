@@ -21,6 +21,7 @@
 // sent again by itself.
 
 import { AccountStore, triggerKind, type TriggerShape } from '../store/account';
+import { tell } from '../store/listeners';
 import type { InstrumentId, ServerMessage, Welcome } from '../wire/messages';
 import {
   bookReason,
@@ -169,6 +170,50 @@ function withText(reason: string | { readonly unknown: string }, text: string): 
 
 /** The wait before asking for fills made by REST or another session (ms). */
 export const CATCH_UP_MS = 1_000;
+
+/**
+ * Cancel all of another session's orders is one cancel each, and the gateway
+ * takes 250 order messages of an account at once and then 50 a second (ADR
+ * 0020). Cancel all keeps to 200 at once and 25 a second, across presses, so
+ * the user's own orders still go through meanwhile.
+ */
+export const CANCEL_ALL_BURST = 200;
+/** One queued cancel every this long (ms), once the first ones went. */
+const CANCEL_ALL_INTERVAL_MS = 40;
+/** How often the queue of a Cancel all takes its turn (ms). */
+export const CANCEL_ALL_TURN_MS = 400;
+/** How long the result of a Cancel all with nothing left open is kept (ms). */
+export const CANCEL_ALL_KEPT_MS = 10_000;
+
+/** Why a Cancel all stopped with cancels still to send. */
+export type CancelAllStop = 'session' | 'run';
+
+/** A Cancel all: what became of its orders, counted from the open orders, never from what was sent. */
+export interface CancelAllProgress {
+  /** The orders it is for. */
+  readonly ids: ReadonlySet<bigint>;
+  /** `running` until every cancel is sent and answered. */
+  readonly phase: 'running' | 'done' | 'stopped';
+  readonly why: CancelAllStop | null;
+  readonly open: number;
+  /** Reported as ended before they were all filled. */
+  readonly cancelled: number;
+  readonly filled: number;
+  /** No longer open, with no report of how they ended (yet). */
+  readonly unreported: number;
+}
+
+interface CancelAllJob {
+  readonly ids: Set<bigint>;
+  /** Orders whose cancel is still to be sent. */
+  readonly todo: Set<bigint>;
+  readonly cancelled: Set<bigint>;
+  readonly filled: Set<bigint>;
+  /** The session it was pressed in: it does not go on in another. */
+  readonly session: number | null;
+  phase: CancelAllProgress['phase'];
+  why: CancelAllStop | null;
+}
 
 /** Ended orders remembered until the view drops them (bounded). */
 const ENDED_KEPT = 10_000;
@@ -525,6 +570,7 @@ export class OrdersClient {
           this.account.reset();
           this.requests.clear();
           this.modifyEnd = null;
+          this.dropCancelAll();
           this.ended.clear();
           this.clearRefusal();
         } else if (this.welcome === null && this.account.runEnded()) {
@@ -639,6 +685,7 @@ export class OrdersClient {
     this.clearAccountTimer();
     this.clearBusyTimer();
     this.connection.stop();
+    this.dropCancelAll();
   }
 
   connectionState(): ConnectionState {
@@ -1383,21 +1430,174 @@ export class OrdersClient {
     return reqId;
   }
 
+  /** The Cancel all under way or the last one, until a later request (N270). */
+  private cancelAllJob: CancelAllJob | null = null;
+  /** The queue's next turn, or the end of a result's time. */
+  private cancelAllTimer: unknown = null;
+  /** When Cancel all may again send `CANCEL_ALL_BURST` at once (ms). */
+  private cancelAllFull = 0;
+
   /**
    * Issue #22: Cancel all of `open`. This session's own orders go in one
    * mass cancel on `instrument` (all when `null`), another session's one
-   * cancel each by its id. Returns how many of `open` a sent request is
-   * for.
+   * cancel each by its id, as many at once as the gateway's limit leaves
+   * room for and the rest in turns (N270). Pressed again meanwhile, it adds
+   * only the orders with no cancel sent or queued. `cancelAllProgress` says
+   * how it goes.
    */
   cancelAll(
     open: readonly { readonly orderId: bigint; readonly session: number }[],
     instrument: InstrumentId | null,
-  ): number {
+  ): void {
+    if (open.length === 0 || !this.canCancel()) return;
     const session = this.account.currentSession();
-    const own = open.filter((o) => o.session === session).map((o) => o.orderId);
-    let sent = own.length > 0 && this.massCancel(instrument, own) !== null ? own.length : 0;
-    for (const o of open) if (o.session !== session && this.cancel(o.orderId) !== null) sent += 1;
-    return sent;
+    const going = this.cancelAllJob?.phase === 'running' ? this.cancelAllJob : null;
+    // The last one's result, and the timer that ends it.
+    if (going === null) this.dropCancelAll();
+    const job: CancelAllJob = going ?? {
+      ids: new Set(),
+      todo: new Set(),
+      cancelled: new Set(),
+      filled: new Set(),
+      session,
+      phase: 'running',
+      why: null,
+    };
+    this.cancelAllJob = job;
+    const own: bigint[] = [];
+    for (const o of open) {
+      job.ids.add(o.orderId);
+      if (job.todo.has(o.orderId) || this.pending('cancelOrder', o.orderId)) continue;
+      if (o.session === session) own.push(o.orderId);
+      else job.todo.add(o.orderId);
+    }
+    if (own.length > 0) {
+      if (this.massCancel(instrument, own) !== null) this.spendCancel();
+      // One by one from here on: a later mass cancel would take the orders
+      // sent since.
+      else for (const id of own) job.todo.add(id);
+    }
+    if (going === null) this.cancelAllTurn();
+  }
+
+  /** How the last Cancel all goes, or `null` with none to tell. */
+  cancelAllProgress(): CancelAllProgress | null {
+    const job = this.cancelAllJob;
+    if (job === null) return null;
+    const open = this.stillOpen(job).size;
+    const gone = job.ids.size - open;
+    return {
+      ids: job.ids,
+      phase: job.phase,
+      why: job.why,
+      open,
+      cancelled: job.cancelled.size,
+      filled: job.filled.size,
+      unreported: Math.max(0, gone - job.cancelled.size - job.filled.size),
+    };
+  }
+
+  private canCancel(): boolean {
+    return this.account.sessionState() === 'open' && !this.account.runEnded();
+  }
+
+  private stillOpen(job: CancelAllJob): Set<bigint> {
+    const open = new Set<bigint>();
+    for (const o of this.account.openOrders()) {
+      if (job.ids.has(o.orderId) && !this.ended.has(o.orderId)) open.add(o.orderId);
+    }
+    return open;
+  }
+
+  private spendCancel(): void {
+    this.cancelAllFull = Math.max(this.cancelAllFull, this.timers.now()) + CANCEL_ALL_INTERVAL_MS;
+  }
+
+  /** Whether Cancel all keeps to its pace with one more cancel now. */
+  private roomToCancel(): boolean {
+    const ahead = this.cancelAllFull - this.timers.now();
+    return ahead <= (CANCEL_ALL_BURST - 1) * CANCEL_ALL_INTERVAL_MS;
+  }
+
+  /** Send the queued cancels there is room for; an order no longer open needs none. */
+  private cancelAllTurn(): void {
+    this.cancelAllTimer = null;
+    const job = this.cancelAllJob;
+    if (job?.phase !== 'running') return;
+    const open = this.stillOpen(job);
+    for (const id of job.todo) {
+      if (open.has(id) && !this.pending('cancelOrder', id)) {
+        if (!this.roomToCancel() || this.cancel(id) === null) break;
+        this.spendCancel();
+      }
+      job.todo.delete(id);
+    }
+    if (job.todo.size === 0 && !this.cancelsPending(open)) {
+      job.phase = 'done';
+      this.keepCancelAll();
+      this.changed();
+      return;
+    }
+    this.cancelAllTimer = this.timers.setTimeout(() => {
+      this.cancelAllTurn();
+    }, CANCEL_ALL_TURN_MS);
+  }
+
+  private cancelsPending(ids: ReadonlySet<bigint>): boolean {
+    for (const r of this.requests.values()) {
+      if (r.state !== 'pending') continue;
+      if (r.kind === 'cancelOrder' && ids.has(r.orderId)) return true;
+      if (r.kind === 'massCancel') for (const id of r.covers ?? []) if (ids.has(id)) return true;
+    }
+    return false;
+  }
+
+  /** The session closed or the run ended: what is queued is never sent. */
+  private stopCancelAll(): void {
+    const job = this.cancelAllJob;
+    if (job?.phase !== 'running') return;
+    if (this.canCancel() && this.account.currentSession() === job.session) return;
+    this.timers.clearTimeout(this.cancelAllTimer);
+    job.todo.clear();
+    job.phase = 'stopped';
+    job.why = this.account.runEnded() ? 'run' : 'session';
+    this.keepCancelAll();
+  }
+
+  /** The result goes by itself once none of its orders is open. */
+  private keepCancelAll(): void {
+    this.cancelAllTimer = this.timers.setTimeout(() => {
+      if (this.cancelAllProgress()?.open !== 0) {
+        this.keepCancelAll();
+        return;
+      }
+      this.dropCancelAll();
+      this.changed();
+    }, CANCEL_ALL_KEPT_MS);
+  }
+
+  private dropCancelAll(): void {
+    this.timers.clearTimeout(this.cancelAllTimer);
+    this.cancelAllTimer = null;
+    this.cancelAllJob = null;
+  }
+
+  /**
+   * The gateway's rate limit refused a cancel of a Cancel all (other
+   * programs use the account's allowance too): back in the queue, which
+   * starts again from its slow pace. True when it took it.
+   */
+  private cancelAgain(reqRef: bigint): boolean {
+    const r = this.requests.get(reqRef.toString());
+    const job = this.cancelAllJob;
+    if (r === undefined || job?.phase !== 'running' || r.state !== 'pending') return false;
+    const ids = r.kind === 'massCancel' ? [...(r.covers ?? [])] : [r.orderId];
+    if (r.kind !== 'massCancel' && r.kind !== 'cancelOrder') return false;
+    if (!ids.every((id) => job.ids.has(id))) return false;
+    for (const id of ids) job.todo.add(id);
+    this.cancelAllFull = this.timers.now() + CANCEL_ALL_BURST * CANCEL_ALL_INTERVAL_MS;
+    this.answer(reqRef, r.session, 'rejected', 'RateLimited');
+    return true;
   }
 
   cancelTriggerPending(clOrdId: bigint): boolean {
@@ -1511,6 +1711,8 @@ export class OrdersClient {
 
   private track(r: RequestEntry): void {
     this.sentRequests += 1;
+    // A later action: the last Cancel all has been told.
+    if (this.cancelAllJob !== null && this.cancelAllJob.phase !== 'running') this.dropCancelAll();
     this.requests.set(r.reqId, r);
     if (this.requests.size > REQUESTS_KEPT) {
       for (const [k, v] of this.requests) {
@@ -1663,6 +1865,14 @@ export class OrdersClient {
         return;
       }
     }
+    // Sent again in its turn: not a rejection to list, one per order.
+    if (
+      order.type === 'edgeReject' &&
+      order.reason === 'RateLimited' &&
+      this.cancelAgain(order.reqRef)
+    ) {
+      return;
+    }
     // The venue closed the session, not the user: it goes on in the next run.
     // (A takeover drops it below; the user's own close is `closing` by now.)
     if (
@@ -1742,6 +1952,9 @@ export class OrdersClient {
               ? order.cancelReason
               : order.cancelReason.unknown;
         this.ended.add(order.orderId);
+        if (this.cancelAllJob?.ids.has(order.orderId) === true) {
+          this.cancelAllJob[why === 'filled' ? 'filled' : 'cancelled'].add(order.orderId);
+        }
         if (this.ended.size > ENDED_KEPT) {
           const first = this.ended.values().next();
           if (first.done !== true) this.ended.delete(first.value);
@@ -1856,7 +2069,8 @@ export class OrdersClient {
   }
 
   private changed(): void {
+    this.stopCancelAll();
     this.changes += 1;
-    for (const l of this.listeners) l();
+    tell(this.listeners);
   }
 }

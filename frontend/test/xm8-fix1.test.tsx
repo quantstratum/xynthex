@@ -8,7 +8,12 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Connection } from '../src/client/connection';
 import { KEPT_UNWATCHED, MarketClient } from '../src/client/market';
-import { OrdersClient, refusalKind } from '../src/client/orders';
+import {
+  CANCEL_ALL_KEPT_MS,
+  CANCEL_ALL_TURN_MS,
+  OrdersClient,
+  refusalKind,
+} from '../src/client/orders';
 import { affordableSize } from '../src/ui/Trading';
 import { markerLeft } from '../src/ui/Portfolio';
 import { scrollAtmIntoView } from '../src/ui/OptionsChain';
@@ -3605,6 +3610,8 @@ describe('fill cash on a flip', () => {
 });
 
 describe('the account panel: filtered bulk actions, notes and headers', () => {
+  /** The Cancel all note on screen (its announcement is apart). */
+  const bulkNote = () => document.querySelector('p[aria-hidden]')?.textContent;
   function withOrders() {
     const c = trading();
     c.ms.emit(definition(43, 'XYZ-FUT', 'Future', 2));
@@ -3687,31 +3694,74 @@ describe('the account panel: filtered bulk actions, notes and headers', () => {
     expect(document.activeElement).toBe(opener);
   });
 
-  it('the bulk note expires after 10 s', () => {
+  it('the Close all note expires after 10 s', () => {
     vi.useFakeTimers();
     try {
-      withOrders();
-      fireEvent.click(screen.getByRole('button', { name: 'Cancel all' }));
+      const { os } = withOrders();
+      act(() => {
+        os.emit({
+          type: 'accountSnapshot',
+          id: 1,
+          seq: '1',
+          t: '1',
+          orders: [],
+          positions: [{ instrument: 42, lots: '100' }],
+          collateral: null,
+          liquidation: null,
+        });
+      });
+      fireEvent.click(screen.getByRole('tab', { name: /^Positions/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Close all' }));
       fireEvent.click(
-        within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel all' }),
+        within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Close all' }),
       );
-      expect(screen.getByText('2 of 2 cancels sent')).toBeTruthy();
+      expect(screen.getByText('1 of 1 close orders sent')).toBeTruthy();
       act(() => {
         vi.advanceTimersByTime(BULK_NOTE_MS);
       });
-      expect(screen.queryByText('2 of 2 cancels sent')).toBeNull();
+      expect(screen.queryByText('1 of 1 close orders sent')).toBeNull();
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('a later action clears the bulk note; Modify and a row Cancel say "sent" until answered', () => {
-    const { orders, os } = withOrders();
+  it('the Cancel all note goes 10 s after none of its orders is open', () => {
+    const { os, timers } = withOrders();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel all' }));
     fireEvent.click(
       within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel all' }),
     );
-    expect(screen.getByText('2 of 2 cancels sent')).toBeTruthy();
+    expect(screen.getByText('0 of 2 cancelled, 2 still open')).toBeTruthy();
+    act(() => {
+      for (const [k, id] of ['40', '41'].entries()) {
+        os.emit(
+          report('orderDone', 3 + k, {
+            orderId: id,
+            clOrdId: id,
+            leaves: '0',
+            status: 'cancelled',
+            terminal: 'cancelled',
+            cancelReason: 'massCancel',
+          }),
+        );
+      }
+      os.emit(massCancelReport(os, 5, 2));
+      timers.advance(CANCEL_ALL_TURN_MS);
+    });
+    expect(bulkNote()).toBe('2 of 2 cancelled, none still open');
+    act(() => {
+      timers.advance(CANCEL_ALL_KEPT_MS);
+    });
+    expect(bulkNote()).toBeUndefined();
+  });
+
+  it('a later action clears the note of an answered Cancel all; Modify and a row Cancel say "sent" until answered', () => {
+    const { orders, os, timers } = withOrders();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel all' }));
+    fireEvent.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel all' }),
+    );
+    expect(screen.getByText('0 of 2 cancelled, 2 still open')).toBeTruthy();
     // Rows a bulk cancel touched show it, unannounced: the bulk note speaks.
     const row = (id: string) => screen.getByLabelText(`cancel ${id}`).closest('tr') as HTMLElement;
     const rowNote = (id: string) => row(id).querySelector('td:last-child > span');
@@ -3720,6 +3770,16 @@ describe('the account panel: filtered bulk actions, notes and headers', () => {
     expect(rowNote('40')?.getAttribute('role')).toBe('status');
     expect(rowNote('40')?.getAttribute('aria-live')).toBe('polite');
     expect(rowNote('40')?.querySelector('[aria-hidden="true"]')?.textContent).toBe('Cancel sent ');
+    // The mass cancel's report answers it (issue #22): the rows' notes clear,
+    // and the bulk note says what it left.
+    act(() => {
+      os.emit(massCancelReport(os, 3, 1));
+      timers.advance(CANCEL_ALL_TURN_MS);
+    });
+    expect(rowNote('41')?.textContent).toBe('');
+    expect(bulkNote()).toBe(
+      '0 of 2 cancelled, 2 still open. Press Cancel all again to cancel the rest.',
+    );
     // A new order is a later action: the bulk note goes.
     act(() => {
       orders.newOrder({
@@ -3731,12 +3791,7 @@ describe('the account panel: filtered bulk actions, notes and headers', () => {
         tif: 'gtc',
       });
     });
-    expect(screen.queryByText('2 of 2 cancels sent')).toBeNull();
-    // The mass cancel's report answers it (issue #22): the rows' notes clear.
-    act(() => {
-      os.emit(massCancelReport(os, 3, 1));
-    });
-    expect(rowNote('41')?.textContent).toBe('');
+    expect(bulkNote()).toBeUndefined();
     // Modify says "Modify sent" while the replace is pending.
     fireEvent.click(screen.getByLabelText('modify 41'));
     fireEvent.change(screen.getByLabelText('new price 41'), { target: { value: '1001' } });
@@ -3745,7 +3800,7 @@ describe('the account panel: filtered bulk actions, notes and headers', () => {
   });
 
   it('after a partial Cancel all, a later row Cancel is announced', () => {
-    const { os } = withOrders();
+    const { os, timers } = withOrders();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel all' }));
     fireEvent.click(
       within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel all' }),
@@ -3754,9 +3809,10 @@ describe('the account panel: filtered bulk actions, notes and headers', () => {
     // Cancel can be sent again.
     act(() => {
       os.emit(massCancelReport(os, 3, 1));
+      timers.advance(CANCEL_ALL_TURN_MS);
     });
     fireEvent.click(screen.getByLabelText('cancel 41'));
-    expect(screen.queryByText('2 of 2 cancels sent')).toBeNull();
+    expect(bulkNote()).toBeUndefined();
     const row = screen.getByLabelText('cancel 41').closest('tr') as HTMLElement;
     const note = within(row).getByRole('status');
     expect(note.textContent).toBe('Cancel sent ');
@@ -3793,7 +3849,7 @@ describe('the account panel: filtered bulk actions, notes and headers', () => {
       { type: 'massCancel', reqId: expect.any(String) as string, instrument: 42 },
     ]);
     expect(sent.filter((m) => m.type === 'cancelOrder').map((m) => m.orderId)).toEqual(['50']);
-    expect(screen.getByText('2 of 2 cancels sent')).toBeTruthy();
+    expect(screen.getByText('0 of 2 cancelled, 2 still open')).toBeTruthy();
   });
 
   it("a row's own Cancel is announced politely", () => {
