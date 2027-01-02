@@ -443,7 +443,12 @@ and 10 s. The 22 attacks of section 2.2 still lose with the roster of the build.
 **What was tried for liquidations (QA P70) and left out.** Not counting the
 trades of a liquidation either changes nothing that can be measured: with 48 M
 USDC of others' positions at the edge of their margin, the attack of ADR 0014
-section 4.2 wins 40,000 to 48,000 USDC in most runs with and without it.
+section 4.2 wins 40,000 to 48,000 USDC in seven of eight runs with it and in
+seven of eight without. At 24 M it loses 3,000 to 41,000 with the roster of the
+build. A slippage cap of 0.5 % instead of 1 % takes most of what is left: the
+attack fitted to it ends between -3,408 and +5,840 at 48 M, and at 24 M between
++3,999 and +4,958, where the one fitted to 1 % lost. It is not taken here: section 4.2
+of ADR 0014 has it closing less in a fall, and that was not measured again.
 
 **Record.** Bit 4 of `instruments` in the feedback record, only beside bit 3. A
 build before this one refuses it, and a run recorded without it replays and
