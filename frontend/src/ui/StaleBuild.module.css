@@ -12,6 +12,22 @@
   text-align: center;
 }
 
+/* In the place of a part of the screen, not of the page. */
+.part {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  padding: var(--space-12);
+  background: none;
+}
+
+/* In the 98 px strip under the book, below the strip's own label. */
+.brief {
+  margin: auto;
+  padding: 20px var(--space-8) 0;
+  font-size: 12px;
+}
+
 .title {
   margin: 0;
   font-size: 16px;

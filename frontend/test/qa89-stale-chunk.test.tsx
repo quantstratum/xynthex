@@ -10,6 +10,7 @@ import {
   CHUNK_RELOAD_WINDOW_MS,
   CHUNK_VIEW_KEY,
   importOrReload,
+  reloadFor,
   StaleBuildBoundary,
   takeReloadView,
   type ReloadEnv,
@@ -83,11 +84,9 @@ describe('a lazy import after a deploy', () => {
 });
 
 describe('the view that asked for the chunk (QA 30a)', () => {
-  it('is kept across the reload and restored once', async () => {
+  it('is kept across the reload and restored once', () => {
     const { e, store, reload } = env(5_000);
-    void importOrReload(gone, e, DEPTH_VIEW);
-    await Promise.resolve();
-    await Promise.resolve();
+    reloadFor(DEPTH_VIEW, e);
     expect(reload).toHaveBeenCalledTimes(1);
     expect(store.get(CHUNK_VIEW_KEY)).toBe(DEPTH_VIEW);
     // The reloaded page: a moment later, the same tab's storage.
@@ -98,13 +97,14 @@ describe('the view that asked for the chunk (QA 30a)', () => {
     expect(takeReloadView(DEPTH_VIEW, after)).toBe(false);
   });
 
-  it('is not marked when the chunk loads, nor when no reload is made', async () => {
-    const ok = env(1_000);
-    await importOrReload(() => Promise.resolve(1), ok.e, DEPTH_VIEW);
-    expect(ok.store.has(CHUNK_VIEW_KEY)).toBe(false);
-    const again = env(10_000, { [CHUNK_RELOAD_KEY]: '5000' });
-    await expect(importOrReload(gone, again.e, DEPTH_VIEW)).rejects.toThrow();
-    expect(again.store.has(CHUNK_VIEW_KEY)).toBe(false);
+  it('with no view, or with no storage, the page is reloaded all the same', () => {
+    const none = env(1_000);
+    reloadFor(undefined, none.e);
+    expect(none.reload).toHaveBeenCalledTimes(1);
+    expect(none.store.size).toBe(0);
+    const reload = vi.fn();
+    reloadFor(DEPTH_VIEW, { storage: null, reload, now: () => 1 });
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it('is not restored after the reload window, and the mark is cleared', () => {

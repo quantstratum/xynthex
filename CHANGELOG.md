@@ -12,6 +12,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 - Order history and the ticket say in words why an order was cancelled or rejected ("cancelled · the book refused its
   Modify"), where they showed the internal name ("cancelled · replaceRejected"). The name is in the title.
+- A tab opened before a deploy whose price or depth chart is gone says so in its place, with a Reload button, and the
+  rest of the screen goes on. It reloaded by itself, which cleared the ticket and closed the order session.
 
 ## [1.2.124] - 2027-01-02
 
