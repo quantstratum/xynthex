@@ -2426,18 +2426,18 @@ dependencies = [
 
 [[package]]
 name = "risk-core"
-version = "0.6.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c7007255f22c884b1999cf458c568f701b49e1ed02e09b20973d1a1dc496018"
+checksum = "a4bbae7a121109c9361c5050370d4d1156afa5991ffe449830c0920f252fcd25"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "risk-rs"
-version = "0.6.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d6d3eabb37aeaae5b4ed6e4222596337a09d627c92b6697698c3d37869121811"
+checksum = "55cb0ce413beaf79bb052b8223b37b668b8814fc709b2805fce100ba18940ed6"
 dependencies = [
  "risk-core",
 ]

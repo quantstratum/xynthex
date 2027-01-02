@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Upgraded `risk-rs` to 0.8.0. The order rate windows and the reduce-only rule the venue takes from it are the same code
+  as in 0.6.0, so nothing changes in how it admits orders.
+
 ## [1.2.128] - 2027-01-02
 
 ### Security
