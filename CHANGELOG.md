@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.130] - 2027-01-02
+
 ### Fixed
 
 - Cancel all cancels every order placed from another session or over REST. Over 250 of them, those past the gateway's
