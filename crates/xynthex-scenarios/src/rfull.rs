@@ -702,7 +702,7 @@ pub struct MakerLayout {
 
 impl MakerLayout {
     /// The padding of a [`MakerSet`].
-    const EMPTY: Self = Self {
+    pub(crate) const EMPTY: Self = Self {
         levels: 0,
         step: 0,
         size: Lots(0),
@@ -1805,7 +1805,10 @@ impl RFullConfig {
     /// environment keeps the market it was trained on.
     #[must_use]
     pub fn hosted_market(seed: u64, seconds: u64) -> Self {
-        Self::live_market(seed, seconds).with_desks(vec![crate::desks::DeskLayout::LIVE_OPTIONS])
+        crate::depth::priced(
+            Self::live_market(seed, seconds)
+                .with_desks(vec![crate::desks::DeskLayout::LIVE_OPTIONS]),
+        )
     }
 
     /// A shortened R-FULL over `seconds` of simulated time, no warm-up.
@@ -2079,6 +2082,14 @@ impl RFullConfig {
         }
         if self.feedback.validate().is_err() {
             return Err("feedback");
+        }
+        // Makers that quote ahead of the marks follow the level of a
+        // transient impact (ADR 0017 section 2.2).
+        if let Feedback::LinearImpact(p) = self.feedback
+            && p.instruments.by_makers()
+            && self.impact_half_life.is_none()
+        {
+            return Err("feedback.instruments");
         }
         // A transient impact needs the term and is recorded beside the
         // arbitrage desks' terms (fundamental block version 18).
@@ -2958,6 +2969,9 @@ pub enum Delivery {
     Refill(usize),
     /// The refill timer of a maker of several books, by index.
     DeskRefill(usize),
+    /// The makers look at the flow since the last marks (ADR 0017 section
+    /// 2.2).
+    Flow,
     /// The host wake at an edge of an agent window (XM5-11, DES-SCEN 4):
     /// `true` at `from`, `false` at `to`.
     Window(AgentId, bool),
@@ -3010,6 +3024,29 @@ enum Who {
     Desk(usize),
 }
 
+/// How far the flow since the last marks moves the value before the makers
+/// quote ahead of them, in log units: one basis point, under what a taker
+/// pays in fees.
+const FLOW_MOVE: f64 = 1e-4;
+/// How long after a trade they do: before any refill, whose delay counts from
+/// the maker's report.
+const FLOW_DELAY: SimDuration = SimDuration(5_000_000);
+
+/// What the linear makers quote around between two marks (ADR 0017 section
+/// 2.2).
+#[derive(Default)]
+struct FlowQuotes {
+    /// The last marks of the books whose trades count, as delivered.
+    marks: Vec<MarkEvent>,
+    /// The impact level in those marks, and in the ones on their way.
+    level: f64,
+    coming: f64,
+    /// How far ahead of the marks the makers quote, in log units.
+    ahead: f64,
+    /// A [`Delivery::Flow`] is on its way.
+    armed: bool,
+}
+
 /// The driver side of R-FULL.
 pub struct RFullHooks {
     cfg: RFullConfig,
@@ -3018,6 +3055,8 @@ pub struct RFullHooks {
     /// feedback term (XM6-13); with no term (`exogenous`) its path is the
     /// plain source's.
     fundamental: LiveFundamental<(SimTime, xynthex_core::outputs::Trade), Option<LinearImpactTerm>>,
+    /// There when the impact counts what the makers take.
+    flow: Option<FlowQuotes>,
     feeds: Vec<Feed>,
     reports: ReportRouter,
     linear: Vec<(LinearMarketMaker, AgentSlot)>,
@@ -3345,6 +3384,8 @@ impl RFullHooks {
             cfg: cfg.clone(),
             end: cfg.end(),
             fundamental,
+            flow: matches!(cfg.feedback, Feedback::LinearImpact(p) if p.instruments.by_makers())
+                .then(FlowQuotes::default),
             feeds,
             reports,
             linear,
@@ -3607,6 +3648,83 @@ impl RFullHooks {
 
     /// The parity arbitrageur on the chain of the second future, built at
     /// the first listing: one strike entry per listed strike of that chain.
+    /// The trades of an input between a maker of the run and somebody else,
+    /// each on the side of the other, who moves the maker's position whoever
+    /// rested (ADR 0017 section 2.2).
+    fn taken_by_makers(&self, outputs: &[Out]) -> Vec<xynthex_core::outputs::Trade> {
+        let mut sides = BTreeMap::new();
+        for o in outputs {
+            if let VenueOutput::Core(Order::Fill(f)) = &o.0 {
+                let who = self.who.get(&AgentId(f.account.0));
+                let maker = matches!(who, Some(Who::Linear(_) | Who::Options(_) | Who::Desk(_)));
+                sides
+                    .entry(f.trade)
+                    .or_insert_with(Vec::new)
+                    .push((maker, f.side));
+            }
+        }
+        outputs
+            .iter()
+            .filter_map(|o| match &o.0 {
+                VenueOutput::Core(Order::Trade(trade)) => {
+                    let others = sides.get(&trade.id)?.iter().filter(|(maker, _)| !maker);
+                    let mut others = others.map(|(_, side)| *side);
+                    match (others.next(), others.next()) {
+                        (Some(taker_side), None) => Some(xynthex_core::outputs::Trade {
+                            taker_side,
+                            ..*trade
+                        }),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every linear maker quotes around where the flow since the last marks
+    /// takes them, once that is [`FLOW_MOVE`] away from where they quote, as
+    /// if the marks came early. Without it they give the same depth again and
+    /// again at the old price, and who moves the index sells them back what
+    /// they bought at the new one (QA P75).
+    fn quote_ahead(&mut self, cx: &mut AgentCx<'_, Control, Arrival, Delivery>) {
+        use xynthex_agents::market_maker::Pass;
+        let (Some(f), Some(term)) = (&mut self.flow, self.fundamental.term()) else {
+            return;
+        };
+        let window = self.fundamental.window().iter().map(|(_, trade)| trade);
+        // A volume out of range stops the run at the next step.
+        let Ok(Some(level)) = term.level_with(window) else {
+            return;
+        };
+        let ahead = level - f.level;
+        if (ahead - f.ahead).abs() < FLOW_MOVE {
+            return;
+        }
+        f.ahead = ahead;
+        for m in &f.marks {
+            let Some(value) = xynthex_kernels::fundamental::without_impact(m.value, -ahead) else {
+                continue;
+            };
+            let m = MarkEvent { value, ..*m };
+            // The side that leads of every maker, then the other, as at the
+            // marks.
+            for pass in [Pass::Lead, Pass::Follow] {
+                for (lmm, slot) in &mut self.linear {
+                    lmm.on_event(
+                        &mut AgentApi::new(slot, cx),
+                        &LmmEvent::MarkPass {
+                            instrument: m.instrument,
+                            value: m.value,
+                            pass,
+                        },
+                    );
+                }
+                self.desks.mark(cx, &m, pass);
+            }
+        }
+    }
+
     /// Arms each options maker's requote timer at its `next_requote()`
     /// when the run's interval is below the option mark interval (host
     /// rule 6, XM3-16b). At or above it no timer is armed, so B4 at 1 s is
@@ -4028,11 +4146,23 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                 }
             }
         }
-        self.fundamental
-            .observe(outputs.iter().filter_map(|o| match &o.0 {
-                VenueOutput::Core(Order::Trade(trade)) => Some((t, *trade)),
-                _ => None,
-            }));
+        if self.flow.is_some() {
+            let taken = self.taken_by_makers(outputs);
+            let traded = !taken.is_empty();
+            self.fundamental
+                .observe(taken.into_iter().map(|trade| (t, trade)));
+            if let Some(f) = self.flow.as_mut().filter(|f| traded && !f.armed) {
+                f.armed = true;
+                let soon = t.checked_add(FLOW_DELAY).map_err(|_| overflow())?;
+                cx.push_delivery(soon, Delivery::Flow)?;
+            }
+        } else {
+            self.fundamental
+                .observe(outputs.iter().filter_map(|o| match &o.0 {
+                    VenueOutput::Core(Order::Trade(trade)) => Some((t, *trade)),
+                    _ => None,
+                }));
+        }
         // Large moves and large trades excite the market's activity
         // (feat/volume-activity).
         if let Some(a) = &mut self.activity {
@@ -4104,6 +4234,9 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
             cx.push_delivery(at, Delivery::Expired(expired.clone()))?;
         }
         if !marks.is_empty() {
+            if let (Some(f), Some(term)) = (&mut self.flow, self.fundamental.term()) {
+                f.coming = term.level();
+            }
             cx.push_delivery(at, Delivery::Marks(marks, self.index))?;
         }
         // With controlled agents, feed 0 follows every listed instrument
@@ -4541,6 +4674,14 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                     t.marks(cx, &marks, index);
                 }
                 self.arm_requotes(cx)?;
+                if let (Some(f), Some(term)) = (&mut self.flow, self.fundamental.term()) {
+                    f.marks.clear();
+                    f.marks
+                        .extend(marks.iter().filter(|m| term.counts(m.instrument)));
+                    f.level = f.coming;
+                    f.ahead = 0.0;
+                }
+                self.quote_ahead(cx);
                 self.follow_changes(cx);
             }
             Delivery::Feed(id, msg, index, _) => {
@@ -4709,6 +4850,12 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                 }
             }
             Delivery::DeskRefill(n) => self.desks.refill(cx, n),
+            Delivery::Flow => {
+                if let Some(f) = &mut self.flow {
+                    f.armed = false;
+                }
+                self.quote_ahead(cx);
+            }
             Delivery::Window(agent, on) => match self.who.get(&agent).copied() {
                 // A withdraw window: the only behaviour of a maker.
                 Some(Who::Linear(n)) => {

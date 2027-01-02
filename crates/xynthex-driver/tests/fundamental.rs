@@ -177,6 +177,44 @@ mod linear_impact {
         assert_eq!(spot_only.log_term(SimTime(0), &none), Ok(None));
     }
 
+    /// ADR 0017 section 2.2: the level the makers quote ahead by is the one
+    /// the next step gives, within the bound, and there is none without a
+    /// half life. `MAKERS` alone is no set of kinds.
+    #[test]
+    fn the_level_ahead_is_the_one_of_the_next_step() {
+        use xynthex_core::orders::Side;
+        use xynthex_core::outputs::Trade;
+        use xynthex_types::{OrderId, Ticks, TradeId};
+        let perp = spec(InstrumentKind::Perpetual, Decimal::ONE, Decimal::ONE);
+        let buy = |qty| {
+            [Trade {
+                id: TradeId(1),
+                instrument: InstrumentId(0),
+                price: Ticks(100_000),
+                qty: Lots(qty),
+                taker_side: Side::Buy,
+                maker: OrderId(1),
+                taker: OrderId(2),
+            }]
+        };
+        let kinds = FeedbackKinds::DEFAULT.with(FeedbackKinds::MAKERS);
+        assert!(kinds.by_makers() && !FeedbackKinds::DEFAULT.by_makers());
+        assert_eq!(FeedbackKinds::from_bits(kinds.bits()), Ok(kinds));
+        assert!(FeedbackKinds::from_bits(FeedbackKinds::MAKERS.bits()).is_err());
+        let mut permanent = term(kinds);
+        permanent.list(&perp);
+        assert_eq!(permanent.level_with(&buy(10)), Ok(None));
+        let mut t = term(kinds).with_half_life(600).unwrap();
+        t = t.with_level_cap(Decimal::new(3, 2)).unwrap();
+        t.list(&perp);
+        assert!(t.counts(InstrumentId(0)) && !t.counts(InstrumentId(1)));
+        assert_eq!(t.level_with(&buy(10)), Ok(Some(0.01)));
+        assert_eq!(t.level(), 0.0);
+        t.log_term(SimTime(0), &buy(10)).unwrap();
+        assert_eq!(t.level(), 0.01);
+        assert_eq!(t.level_with(&buy(50)), Ok(Some(0.03)));
+    }
+
     /// feat/liquidation-impact (ADR 0017 amendment): with a half life of
     /// `h` steps a step's term moves an impact level that decays by
     /// `2^(-1/h)` a step. The step of the trade adds its whole term, the

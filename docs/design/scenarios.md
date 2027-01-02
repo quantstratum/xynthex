@@ -519,7 +519,9 @@ fund on (ADR 0014 section 4.2: `liq.target` `MaintenanceBuffer`,
 `linear-impact` index (ADR 0017 section 2.1: `lambda` 0.000003 per XYZ
 on spot, the perpetual and the futures, a cap of 0.02 a step, a one
 minute half life and a level bound of 0.03), so a 1,000 lot perpetual market order moves the index
-by about 30 bp and the move decays back within minutes. `continuous`
+by about 30 bp and the move decays back within minutes. Since ADR 0017
+section 2.2 `lambda` is at most that and follows the depth of the roster:
+about 10 bp for the same order with the factory one. `continuous`
 gets liquidation and keeps an exogenous index. A count of takers
 (`scenario.bots.takers`) keeps liquidation and drops the impact.
 `crates/xynthex-scenarios/tests/live_market.rs` (release, `make gate`)
