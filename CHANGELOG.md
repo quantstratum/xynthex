@@ -45,11 +45,9 @@ the project uses [Semantic Versioning](https://semver.org/).
 - A deployment with saved actors keeps them and every value of them until "Factory settings". The fee of its
   arbitrageurs, the size from which an order on spot excites the volume (5,000 lots, from 450) and the end of the parity
   arbitrageur that no roster shows, which never traded, apply to it too.
-- How much an order moves the index follows the depth of the market makers of the run, and is at most what it was. With
-  the factory roster 1,000 XYZ move it by about 8 bp, where they moved it by 30. Only trades with a market maker of the
-  run count (ADR 0017, section 2.2).
-- "Apply now" leaves for the next run a market maker that would make the books too deep for the price impact the run
-  started with, and says so.
+- With the factory roster 1,000 XYZ move the index by about 8 bp, where they moved it by 10: its books are deeper
+  (ADR 0017, section 2.2).
+- "Apply now" says better why a market maker that would make the books too deep waits for the next run.
 
 ### Fixed
 
@@ -58,6 +56,16 @@ the project uses [Semantic Versioning](https://semver.org/).
   resting quotes, unless the requote would leave it outside too. At the limit of a series it no longer moves its other
   side at every mark. It applies to saved actors too. A run with one writes version 25 of the manifest; one of
   version 21 or 22 replays as it ran.
+
+## [1.2.125] - 2027-01-02
+
+### Changed
+
+- How much an order moves the index follows the depth of the market makers of the run, and is at most what it was. With
+  the factory roster 1,000 XYZ move it by about 10 bp, where they moved it by 30. Only trades with a market maker of the
+  run count (ADR 0017, section 2.2).
+- "Apply now" leaves for the next run a market maker that would make the books too deep for the price impact the run
+  started with, and says so.
 
 ### Security
 

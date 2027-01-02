@@ -1780,8 +1780,8 @@ fn with_one(list: &[Entry], next: &[Entry], id: &str) -> Vec<Entry> {
 
 const NO_RESERVE: &str = "this run has no account left for another actor of its type";
 const OTHER_SEAT: &str = "another type or another book: only a new run can change it";
-const TOO_DEEP: &str = "with it the books would be too deep for the price impact this run \
-                        started with: the next run has one for them";
+const TOO_DEEP: &str = "With it the books would be too deep for this run's price impact, which is \
+                        fixed when the run starts. The next run sets its own.";
 const RUN_OVER: &str = "the run ended before it";
 const HOLDS: &str = "it has packages open or closing, and would lose track of them";
 
