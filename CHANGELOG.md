@@ -8,6 +8,8 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.126] - 2027-01-02
+
 ### Added
 
 - Market makers have a "Weight of the fair price": how far from the mark of their book and toward the index with its
