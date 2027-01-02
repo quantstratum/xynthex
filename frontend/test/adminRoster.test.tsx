@@ -214,6 +214,11 @@ describe('the fields', () => {
     });
     // The lots past the limit hold a side too, up to the most of both.
     expect(of({ ...maker('spot', '0.0009'), limit: 999, pastLimit: 1 })).toEqual({});
+    // Short of it, the message says that they count (N265).
+    expect(of({ ...maker('spot', '0.0009'), limit: 1, pastLimit: 998 })).toEqual({
+      limit:
+        'With the lots past it, at least one whole side: 1,000 lots. Or lower the levels or the size',
+    });
     expect(of({ ...maker('spot', '0.0009'), pastLimit: 999_999 })).toEqual({
       pastLimit: 'With the inventory limit, at most 1,000,000 lots',
     });

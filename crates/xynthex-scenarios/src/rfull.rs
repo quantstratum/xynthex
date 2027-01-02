@@ -815,10 +815,15 @@ impl MakerLayout {
         let side = self.side_lots();
         if side.is_none_or(|lots| lots > self.most_lots()) {
             let side = side.map_or_else(|| "too much".to_owned(), &amount);
+            let past = if self.past_limit == 0 {
+                ""
+            } else {
+                " with the lots past it"
+            };
             return no(&format!(
-                "one whole side is {side} and the inventory limit {}: lower the levels or the \
-                 size, or raise the limit",
-                amount(self.limit)
+                "one whole side is {side} and the inventory limit{past} {}: lower the levels or \
+                 the size, or raise the limit",
+                amount(self.most_lots())
             ));
         }
         if self.requote_move < Decimal::ZERO || self.requote_move >= self.half_spread {

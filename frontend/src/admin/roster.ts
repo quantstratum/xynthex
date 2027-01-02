@@ -937,7 +937,7 @@ export function conflictsOf(
     if (side > most)
       out.set(
         'limit',
-        `At least one whole side: ${grouped(String(side))} lots. Or lower the levels or the size`,
+        `${past > 0 ? 'With the lots past it, at' : 'At'} least one whole side: ${grouped(String(side))} lots. Or lower the levels or the size`,
       );
     if (numberAt(c, 'refillNs') % 1_000_000 !== 0) out.set('refillNs', 'Whole milliseconds');
     if (byValue(textAt(c, 'requoteMove'), textAt(c, 'halfSpread')) <= 0)
