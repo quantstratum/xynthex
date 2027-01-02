@@ -53,14 +53,14 @@ import { SiteFooter } from './SiteFooter';
 import { PhoneTradeBar } from './PhoneTradeBar';
 import { AccountTabs, Collateral, TicketPanel, useAccount, type Prefill } from './Trading';
 import styles from './App.module.css';
-import { browserReloadEnv, importOrReload } from './staleBuild';
+import { importPart, StalePart } from './staleBuild';
 import ui from './ui.module.css';
 import tradingStyles from './Trading.module.css';
 
 // The charts load on their own (lightweight-charts and uPlot are most of
 // the bundle): the login screen and the first paint do not wait for them.
 const CandleChart = lazy(() =>
-  importOrReload(() => import('./chart/CandleChart'), browserReloadEnv()).then((m) => ({
+  importPart(() => import('./chart/CandleChart')).then((m) => ({
     default: m.CandleChart,
   })),
 );
@@ -541,16 +541,18 @@ export function App({
                     <p className={ui.empty}>{missing}</p>
                   </section>
                 ) : (
-                  <Suspense fallback={<p className={ui.empty}>Loading the chart</p>}>
-                    {/* Keyed by symbol (XM9-M1b): the chart stays across runs and
+                  <StalePart what="The chart">
+                    <Suspense fallback={<p className={ui.empty}>Loading the chart</p>}>
+                      {/* Keyed by symbol (XM9-M1b): the chart stays across runs and
                         pages back into the earlier runs' stored bars. */}
-                    <CandleChart
-                      key={instrument.symbol}
-                      store={store}
-                      orders={orders}
-                      id={instrument.id}
-                    />
-                  </Suspense>
+                      <CandleChart
+                        key={instrument.symbol}
+                        store={store}
+                        orders={orders}
+                        id={instrument.id}
+                      />
+                    </Suspense>
+                  </StalePart>
                 )}
               </div>
               {instrument?.kind === 'Option' && (

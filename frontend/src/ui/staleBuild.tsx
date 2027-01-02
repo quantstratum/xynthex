@@ -8,6 +8,10 @@ import ui from './ui.module.css';
  * fails. The first failure reloads the page once, which loads the new
  * index and its chunks; a failure again within a minute is not retried
  * (no reload loop) and reaches {@link StaleBuildBoundary}.
+ *
+ * Only while nothing can be lost: the login. On the trading screen a
+ * reload clears the ticket and closes the order session, so there the page
+ * says it and waits for the user ({@link StalePart}).
  */
 export const CHUNK_RELOAD_KEY = 'xynthex.chunkReload';
 
@@ -60,22 +64,15 @@ function lastReload(env: ReloadEnv): number | null {
 
 /**
  * `load()`, or one reload of the page when it fails and none was made in
- * the last minute; otherwise its error. `view` names what asked for the
- * chunk when that is a choice the user made (a tab): the reloaded page
- * restores it with {@link takeReloadView}.
+ * the last minute; otherwise its error.
  */
-export function importOrReload<T>(
-  load: () => Promise<T>,
-  env: ReloadEnv,
-  view?: string,
-): Promise<T> {
+export function importOrReload<T>(load: () => Promise<T>, env: ReloadEnv): Promise<T> {
   return load().catch((e: unknown) => {
     const now = env.now();
     const last = lastReload(env);
     if (env.storage !== null && (last === null || now - last > CHUNK_RELOAD_WINDOW_MS)) {
       try {
         env.storage.setItem(CHUNK_RELOAD_KEY, String(now));
-        if (view !== undefined) env.storage.setItem(CHUNK_VIEW_KEY, view);
         env.reload();
         // The page is going away: nothing renders meanwhile.
         return new Promise<T>(() => undefined);
@@ -85,6 +82,29 @@ export function importOrReload<T>(
     }
     throw e;
   });
+}
+
+/** A chunk of the trading screen that did not load. */
+export class ChunkError extends Error {}
+
+/** `load()`, its failure told from any other by {@link StalePart}. */
+export function importPart<T>(load: () => Promise<T>): Promise<T> {
+  return load().catch((e: unknown) => {
+    throw new ChunkError('a part of the app did not load', { cause: e });
+  });
+}
+
+/** Reload the page, and show `view` again after it ({@link takeReloadView}). */
+export function reloadFor(view: string | undefined, env: ReloadEnv): void {
+  try {
+    if (view !== undefined) {
+      env.storage?.setItem(CHUNK_RELOAD_KEY, String(env.now()));
+      env.storage?.setItem(CHUNK_VIEW_KEY, view);
+    }
+  } catch {
+    // Storage refused: the page opens on its default view.
+  }
+  env.reload();
 }
 
 /**
@@ -134,6 +154,59 @@ export class StaleBuildBoundary extends Component<BoundaryProps, BoundaryState> 
           This page could not load part of the app. Reload to get the new version.
         </p>
         <button type="button" className={ui.button} onClick={reload}>
+          Reload
+        </button>
+      </div>
+    );
+  }
+}
+
+interface PartProps {
+  readonly children: ReactNode;
+  /** What did not load, as the sentence starts: "The depth chart". */
+  readonly what: string;
+  /** The view to come back to after the reload. */
+  readonly view?: string;
+  /** Shown instead of the sentence and the button, where they do not fit. */
+  readonly brief?: string;
+  readonly env?: ReloadEnv;
+}
+
+interface PartState {
+  readonly error: Error | null;
+}
+
+/**
+ * A part of the trading screen whose chunk is gone: its place says so, with
+ * a Reload button and what a reload costs, and the rest goes on working.
+ */
+export class StalePart extends Component<PartProps, PartState> {
+  override state: PartState = { error: null };
+
+  static getDerivedStateFromError(error: Error): PartState {
+    return { error };
+  }
+
+  override render(): ReactNode {
+    const { error } = this.state;
+    if (error === null) return this.props.children;
+    // A fault of the part itself is not a deploy: the page's boundary has it.
+    if (!(error instanceof ChunkError)) throw error;
+    const { what, view, brief, env = browserReloadEnv() } = this.props;
+    if (brief !== undefined) return <p className={`${styles.text} ${styles.brief}`}>{brief}</p>;
+    return (
+      <div className={`${styles.stale} ${styles.part}`} role="alert">
+        <p className={styles.text}>
+          {what} did not load: Xynthex was probably updated. Reload to get the new version. A reload
+          clears the ticket and closes your order session.
+        </p>
+        <button
+          type="button"
+          className={`${ui.button} ${ui.small}`}
+          onClick={() => {
+            reloadFor(view, env);
+          }}
+        >
           Reload
         </button>
       </div>

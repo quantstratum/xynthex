@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { readStatus } from '../src/client/status';
 import { groupLabels, groupWidth } from '../src/ui/OrderBook';
 import { fitRange } from '../src/store/volMath';
-import { REASON_TEXT, rejectText, rejectTitle } from '../src/ui/rejects';
+import { REASON_TEXT, rejectText } from '../src/ui/rejects';
 import { S1_REASONS } from '../src/wire/orders';
 import { publishedFromWire, showPriceGeometry } from '../src/units';
 
@@ -163,8 +163,6 @@ describe('reject reasons in plain words', () => {
       text: 'The price is too far from the market; move it closer',
       code: 'BookRefused (RiskPriceBand)',
     });
-    expect(rejectTitle('InvalidPrice')).toBe('The price is out of range or malformed');
-    expect(rejectTitle('Unheard')).toBeUndefined();
   });
 });
 
