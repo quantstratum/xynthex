@@ -257,6 +257,10 @@ impl FeedbackKinds {
     /// ahead of the marks by it. A set of this alone counts nothing, so it is
     /// refused as the empty one.
     pub const MAKERS: Self = Self(8);
+    /// Nor is this (ADR 0017 section 2.3): an option the market makers trade
+    /// counts by its delta, and what a trend follower trades counts nothing.
+    /// Only beside [`Self::MAKERS`].
+    pub const OPTIONS: Self = Self(16);
 
     /// The set of `bits`.
     ///
@@ -265,7 +269,8 @@ impl FeedbackKinds {
     /// [`FundamentalError::InvalidParam`] for an empty set or an unknown bit.
     pub const fn from_bits(bits: u8) -> Result<Self, FundamentalError> {
         let kinds = Self::DEFAULT.with(Self::FUTURE).0;
-        if bits & kinds == 0 || bits & !(kinds | Self::MAKERS.0) != 0 {
+        let reads = Self::MAKERS.0 | Self::OPTIONS.0;
+        if bits & kinds == 0 || bits & !(kinds | reads) != 0 || bits & reads == Self::OPTIONS.0 {
             return Err(FundamentalError::InvalidParam("feedback.instruments"));
         }
         Ok(Self(bits))
@@ -287,6 +292,12 @@ impl FeedbackKinds {
     #[must_use]
     pub const fn by_makers(self) -> bool {
         self.0 & Self::MAKERS.0 != 0
+    }
+
+    /// True with [`Self::OPTIONS`].
+    #[must_use]
+    pub const fn by_delta(self) -> bool {
+        self.0 & Self::OPTIONS.0 != 0
     }
 
     /// True if trades of `kind` count.

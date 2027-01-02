@@ -540,6 +540,12 @@ fn a_broken_feedback_record_is_refused() {
     }
     assert!(FeedbackKinds::from_bits(0).is_err());
     assert!(FeedbackKinds::from_bits(8).is_err());
+    assert!(FeedbackKinds::from_bits(15).is_ok());
+    // By the delta is only beside by the makers.
+    assert!(FeedbackKinds::from_bits(31).is_ok());
+    assert!(FeedbackKinds::from_bits(23).is_err());
+    assert!(FeedbackKinds::from_bits(24).is_err());
+    assert!(FeedbackKinds::from_bits(63).is_err());
 }
 
 /// Carry over m2 of the XM6-12 review: in a real R-FULL run each

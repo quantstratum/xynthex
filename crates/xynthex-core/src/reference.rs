@@ -1812,6 +1812,21 @@ impl ReferenceEngine {
     /// [`ReferenceError::InvalidParam`] for a window that does not fit
     /// `delta`, and [`ReferenceError::Arithmetic`].
     pub fn list(&mut self, spec: &ValidatedSpec, t: SimTime) -> Result<Option<MarkEvent>> {
+        self.list_with(spec, t, None)
+    }
+
+    /// [`Self::list`], with what the options of one batch share kept in
+    /// `taus`: the same marks, without the time of each.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::list`].
+    pub fn list_with(
+        &mut self,
+        spec: &ValidatedSpec,
+        t: SimTime,
+        mut taus: Option<&mut TauCache>,
+    ) -> Result<Option<MarkEvent>> {
         let id = spec.spec().id;
         let dp = self.params.decimals.mark;
         if let Some(dated) = spec.spec().dated
@@ -1854,8 +1869,12 @@ impl ReferenceEngine {
                     right,
                 };
                 self.options.insert(id, option);
-                let forward = self.carry_forward(t, dated.expiry, 0)?;
-                self.option_mark(id, &option, t, forward, Some(MarkBranch::Seed), None)
+                let forward = once(
+                    taus.as_mut().map(|c| &mut c.forwards),
+                    (dated.expiry, t, self.index),
+                    || self.carry_forward(t, dated.expiry, 0),
+                )?;
+                self.option_mark(id, &option, t, forward, Some(MarkBranch::Seed), taus)
                     .map(Some)
             }
             InstrumentKind::Future => {
@@ -1923,6 +1942,8 @@ fn valid_mid(router: &Router, id: InstrumentId, p: &BookVolParams) -> Option<Dec
 pub struct TauCache {
     values: BTreeMap<TauKey, Decimal>,
     discounts: BTreeMap<(SimTime, SimTime), Decimal>,
+    /// The rule 3 forward of a listing, by expiry, `t` and index.
+    forwards: BTreeMap<(SimTime, SimTime, Decimal), MarkForward>,
     terms: BTreeMap<(SimTime, SimTime), Decimal>,
     /// By expiry, `t`, strike and forward.
     sigmas: BTreeMap<(SimTime, SimTime, [[u8; 16]; 2]), Decimal>,

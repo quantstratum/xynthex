@@ -70,7 +70,7 @@ use xynthex_core::funding::{FundingEngine, FundingParams};
 use xynthex_core::ledger::fees::FeeSchedule;
 use xynthex_core::ledger::{Ledger, LedgerInput};
 use xynthex_core::liquidation::{FundParams, LiquidationParams, LiquidationRecord};
-use xynthex_core::listing::{GridListing, Template};
+use xynthex_core::listing::{GridListing, Template, grid_specs};
 use xynthex_core::outputs::CoreOutput as Order;
 use xynthex_core::posting::LedgeredExchange;
 use xynthex_core::reference::{FuturesBasis, MarkEvent, ReferenceEngine};
@@ -3082,6 +3082,50 @@ pub fn fresh_venue(cfg: &RFullConfig) -> (Venue, BookClockSetter) {
     venue(cfg)
 }
 
+/// The reference engine of a run of `cfg`, before its first input.
+fn references(cfg: &RFullConfig) -> ReferenceEngine {
+    let mut reference = constants().reference;
+    // `I_t = S_t` (ECON 4): the index starts at the fundamental's initial
+    // value, 1,000 in every preset unless a run carries another (`s0`).
+    reference.initial_index = cfg.fundamental.s0;
+    if let Some(m) = cfg.market {
+        reference.vol = m.vol;
+    }
+    ReferenceEngine::new(reference)
+        .and_then(|r| match cfg.futures_basis {
+            Some(rule) => r.with_futures_basis(rule),
+            None => Ok(r),
+        })
+        .and_then(|r| r.with_carried_fixings(&cfg.carried_fixings))
+        .expect("references")
+}
+
+/// The options of [`initial_listing`], each with the mark it is listed at.
+/// Without the venue, whose books take a second to build.
+pub(crate) fn initial_options(cfg: &RFullConfig) -> Vec<(ValidatedSpec, MarkEvent)> {
+    let (mut refs, grid, t) = (references(cfg), grid_listing(cfg), cfg.start);
+    let carried = cfg.carried.iter().map(|c| c.symbol.clone());
+    let legs = cfg.carried_legs.iter().map(|c| c.symbol.clone());
+    let keep: Vec<String> = carried.chain(legs).collect();
+    let listed = grid_specs(&grid, t, 0, &keep, |expiry| {
+        refs.listing_centre(t, expiry, grid.window_at(expiry, t))
+            .map_err(|e| e.to_string())
+    });
+    let Ok((listed, _)) = listed else {
+        return Vec::new();
+    };
+    let mut taus = xynthex_core::reference::TauCache::new();
+    listed
+        .into_iter()
+        .filter_map(|(spec, _, _)| {
+            let mark = refs.list_with(&spec, t, Some(&mut taus)).ok()??;
+            linear_book(spec.spec().id)
+                .is_none()
+                .then_some((spec, mark))
+        })
+        .collect()
+}
+
 fn venue(cfg: &RFullConfig) -> (Venue, BookClockSetter) {
     let k = constants();
     let accounts: Vec<AccountId> = agent_ids(cfg).into_iter().map(AccountId).collect();
@@ -3129,20 +3173,7 @@ fn venue(cfg: &RFullConfig) -> (Venue, BookClockSetter) {
     }
     let gate = Gate::new(k.margin, None).with_rule(cfg.margin_rule.clone());
     let exchange = LedgeredExchange::new(Exchange::new(router, gate), ledger).expect("venue");
-    let mut reference = k.reference;
-    // `I_t = S_t` (ECON 4): the index starts at the fundamental's initial
-    // value, 1,000 in every preset unless a run carries another (`s0`).
-    reference.initial_index = cfg.fundamental.s0;
-    if let Some(m) = cfg.market {
-        reference.vol = m.vol;
-    }
-    let refs = ReferenceEngine::new(reference)
-        .and_then(|r| match cfg.futures_basis {
-            Some(rule) => r.with_futures_basis(rule),
-            None => Ok(r),
-        })
-        .and_then(|r| r.with_carried_fixings(&cfg.carried_fixings))
-        .expect("references");
+    let refs = references(cfg);
     let funding = FundingEngine::new(funding_params(cfg), &[PERP]).expect("funding");
     let mut venue = Venue::new(exchange, refs, funding, k.margin, k.decimals, accounts)
         .with_grid(grid_listing(cfg))
@@ -3369,6 +3400,9 @@ struct FlowQuotes {
     ahead: f64,
     /// A [`Delivery::Flow`] is on its way.
     armed: bool,
+    /// What the impact also reads of the trades, if it does (ADR 0017
+    /// section 2.3).
+    by_delta: Option<crate::flow::ByDelta>,
 }
 
 /// The driver side of R-FULL.
@@ -3709,7 +3743,10 @@ impl RFullHooks {
             end: cfg.end(),
             fundamental,
             flow: matches!(cfg.feedback, Feedback::LinearImpact(p) if p.instruments.by_makers())
-                .then(FlowQuotes::default),
+                .then(|| FlowQuotes {
+                    by_delta: crate::flow::ByDelta::of_run(cfg),
+                    ..FlowQuotes::default()
+                }),
             feeds,
             reports,
             linear,
@@ -3983,40 +4020,6 @@ impl RFullHooks {
                 index.checked_div(discount(now, dated.expiry))
             }
         }
-    }
-
-    /// The trades of an input between a maker of the run and somebody else,
-    /// each on the side of the other, who moves the maker's position whoever
-    /// rested (ADR 0017 section 2.2).
-    fn taken_by_makers(&self, outputs: &[Out]) -> Vec<xynthex_core::outputs::Trade> {
-        let mut sides = BTreeMap::new();
-        for o in outputs {
-            if let VenueOutput::Core(Order::Fill(f)) = &o.0 {
-                let who = self.who.get(&AgentId(f.account.0));
-                let maker = matches!(who, Some(Who::Linear(_) | Who::Options(_) | Who::Desk(_)));
-                sides
-                    .entry(f.trade)
-                    .or_insert_with(Vec::new)
-                    .push((maker, f.side));
-            }
-        }
-        outputs
-            .iter()
-            .filter_map(|o| match &o.0 {
-                VenueOutput::Core(Order::Trade(trade)) => {
-                    let others = sides.get(&trade.id)?.iter().filter(|(maker, _)| !maker);
-                    let mut others = others.map(|(_, side)| *side);
-                    match (others.next(), others.next()) {
-                        (Some(taker_side), None) => Some(xynthex_core::outputs::Trade {
-                            taker_side,
-                            ..*trade
-                        }),
-                        _ => None,
-                    }
-                }
-                _ => None,
-            })
-            .collect()
     }
 
     /// Every linear maker quotes around where the flow since the last marks
@@ -4488,8 +4491,16 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                 }
             }
         }
+        if let Some(d) = self.flow.as_mut().and_then(|f| f.by_delta.as_mut()) {
+            d.read(outputs);
+        }
         if self.flow.is_some() {
-            let taken = self.taken_by_makers(outputs);
+            let makes = |a: AccountId| {
+                let who = self.who.get(&AgentId(a.0));
+                matches!(who, Some(Who::Linear(_) | Who::Options(_) | Who::Desk(_)))
+            };
+            let by_delta = self.flow.as_ref().and_then(|f| f.by_delta.as_ref());
+            let taken = crate::flow::taken(outputs, makes, by_delta);
             let traded = !taken.is_empty();
             self.fundamental
                 .observe(taken.into_iter().map(|trade| (t, trade)));
@@ -6372,6 +6383,29 @@ const fn lcm(a: u64, b: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The options and the marks they are listed at are the venue's.
+    #[test]
+    fn the_initial_options_are_the_listed_ones() {
+        let cfg = RFullConfig::hosted_market(7, 60);
+        let (mut venue, mut clock) = venue(&cfg);
+        clock.set(cfg.start).expect("the start");
+        let out = venue.apply(Seq(1), cfg.start, &VenueInput::Step(VenueStep::GridListing));
+        let marks: Vec<MarkEvent> = out
+            .into_iter()
+            .filter_map(|o| match o {
+                VenueOutput::Mark(m) if linear_book(m.instrument).is_none() => Some(m),
+                _ => None,
+            })
+            .collect();
+        let options = initial_options(&cfg);
+        assert!(options.len() > 600);
+        assert!(options.iter().all(|(s, m)| s.spec().id == m.instrument));
+        assert_eq!(
+            options.into_iter().map(|(_, m)| m).collect::<Vec<_>>(),
+            marks
+        );
+    }
 
     /// A chain that is not gated is not checked; a gated one is refused
     /// when `q_min` is below one package (DES-METRICS 6).
