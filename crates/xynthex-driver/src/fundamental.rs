@@ -264,7 +264,8 @@ impl FeedbackKinds {
     ///
     /// [`FundamentalError::InvalidParam`] for an empty set or an unknown bit.
     pub const fn from_bits(bits: u8) -> Result<Self, FundamentalError> {
-        if bits & 7 == 0 || bits & !15 != 0 {
+        let kinds = Self::DEFAULT.with(Self::FUTURE).0;
+        if bits & kinds == 0 || bits & !(kinds | Self::MAKERS.0) != 0 {
             return Err(FundamentalError::InvalidParam("feedback.instruments"));
         }
         Ok(Self(bits))
