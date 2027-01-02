@@ -8,6 +8,15 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.130] - 2027-01-02
+
+### Fixed
+
+- Cancel all cancels every order placed from another session or over REST. Over 250 of them, those past the gateway's
+  limit stayed open under "300 of 300 cancels sent"; they now go in turns, under the limit. Its note counts the orders
+  cancelled and those still open, and says when it stopped because the order session closed or the run ended (N270).
+- In Safari, an order cancelled among hundreds could stay in the open orders: the page lost part of its report (N270).
+
 ## [1.2.129] - 2027-01-02
 
 ### Changed

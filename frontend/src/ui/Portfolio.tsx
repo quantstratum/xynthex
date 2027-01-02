@@ -43,6 +43,7 @@ import { downloadFillsCsv, NOT_KNOWN, OPEN_ONLY_TITLE, runRealizedTotal } from '
 import { PreviousRunNote, PROVISIONAL_EXPORT } from './PreviousRun';
 import {
   AccountEvents,
+  CancelAllNote,
   closeAllPlan,
   ConfirmBar,
   Fills,
@@ -445,7 +446,7 @@ function Bulk({
         {label}
       </button>
       {note !== null && (
-        <span className={`${ui.caption} ${ui.muted}`} role="status">
+        <span className={`${ui.caption} ${ui.muted} ${styles.bulkNote}`} role="status">
           {note}
         </span>
       )}
@@ -470,8 +471,7 @@ function Bulk({
                   `${String(orders.newOrders(plan.tickets))} of ${String(n)} close orders sent`,
                 );
               } else {
-                const sent = orders.cancelAll(open, null);
-                setNote(`${String(sent)} of ${String(n)} cancels sent`);
+                orders.cancelAll(open, null);
               }
             }}
           />
@@ -618,6 +618,7 @@ function OrdersPanel({
           <Bulk orders={orders} market={market} kind="cancel" phase={phase} match={() => true} />
         )}
       </div>
+      {tab === 'open' && <CancelAllNote orders={orders} />}
       <ModifyEndNote orders={orders} market={market} />
       <div
         key={tab}

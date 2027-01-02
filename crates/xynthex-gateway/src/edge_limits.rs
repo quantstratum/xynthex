@@ -129,8 +129,8 @@ pub struct RateLimits {
 }
 
 impl RateLimits {
-    /// Order entry per account: 50 a second, 250 at once (a web Cancel all
-    /// of 250 open orders goes through at once).
+    /// Order entry per account: 50 a second, 250 at once (the web's
+    /// Cancel all keeps to 200 at once and 25 a second).
     pub const ORDER_PER_KEY: Bucket = Bucket {
         interval_ns: 1_000_000_000 / 50,
         burst: 250,

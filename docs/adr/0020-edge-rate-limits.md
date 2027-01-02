@@ -37,8 +37,10 @@ several connections. Report recovery (`ReportReplayRequest`, FIX `U1`),
 market data and session messages do not count.
 
 Cancels count: they are commands like any other. The burst of 250 per
-account covers the web app's **Cancel all** and **Close all**, which send
-one command per open order at once.
+account covers the web app's **Close all**, which sends one command per
+position at once. Its **Cancel all** sends one mass cancel for the
+session's own orders and one cancel per order of another session: 200 at
+once, then 25 a second, which leaves room for the user's own orders.
 
 ### 2. Clear rejects, nothing taped
 
@@ -121,7 +123,7 @@ The Logon first authenticates the account named in `Username (553)`
 
 - Measured from the code, the bundled clients stay far below the
   limits: the web app sends one order entry message per click, except
-  Cancel all and Close all (one per open order, within the burst); its
+  Close all (one per position) and Cancel all (paced, section 1); its
   REST traffic is at most 4 candle pages per chart load, the status poll
   every 2 s while the stream is down and the login check every 15 s. The
   `xynthex-fix-client` and `xynthex-sbe-client` gate scripts send one
