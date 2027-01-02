@@ -14,6 +14,8 @@ the project uses [Semantic Versioning](https://semver.org/).
   Modify"), where they showed the internal name ("cancelled · replaceRejected"). The name is in the title.
 - A tab opened before a deploy whose price or depth chart is gone says so in its place, with a Reload button, and the
   rest of the screen goes on. It reloaded by itself, which cleared the ticket and closed the order session.
+- The option chain's header puts what does not fit (Settlement at 1280 px, Time to expiry at 768 px) behind a "+n"
+  button, as the instrument's header does. They were cut with no way to read them.
 
 ## [1.2.124] - 2027-01-02
 

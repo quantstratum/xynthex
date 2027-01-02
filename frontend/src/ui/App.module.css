@@ -202,31 +202,6 @@
   background: var(--bg-elevated);
   box-shadow: 0 24px 60px rgb(0 0 0 / 45%);
 }
-/* The Options Chain header: its stats wrap onto a second line that is cut
-   off, so a stat is shown whole or not at all. */
-.chainTicker {
-  display: flex;
-  flex: 0 1 auto;
-  flex-wrap: wrap;
-  align-items: center;
-  align-content: flex-start;
-  --ticker-gap: 14px;
-  column-gap: var(--ticker-gap);
-  row-gap: 48px;
-  height: 34px;
-  min-width: 0;
-  overflow: hidden;
-}
-/* An empty first item on the visible line: a stat that does not fit even
-   alone wraps to the hidden line instead of being cut there (the first
-   item of a line is never wrapped). Its margin cancels the gap after it. */
-.chainTicker::before {
-  content: '';
-  flex: none;
-  width: 0;
-  height: 32px;
-  margin-right: calc(-1 * var(--ticker-gap));
-}
 .stat {
   flex: none;
   display: inline-flex;
@@ -1164,8 +1139,7 @@
   /* No floor: the last price is apart and never shrinks, and the stats
      drop whole when they do not fit (a floor here made them overflow and
      paint over the run pill and the account chip). */
-  .ticker,
-  .chainTicker {
+  .ticker {
     --ticker-gap: 12px;
   }
   /* At 1280 px the clock shows its time of day only: no k and lag line
@@ -1675,20 +1649,14 @@
   }
 }
 /* A phone's chain header: what the screen is, the index, and the forward
-   on a line of its own. */
+   on a line of its own; the rest in the "+n" beside the title. */
 @media (width < 640px) {
-  .chainTicker {
+  .chainQuote {
     flex: 1 1 auto;
-    flex-flow: column nowrap;
-    align-items: flex-start;
-    gap: 0;
-    min-width: 0;
-    height: auto;
-    overflow: hidden;
+    flex-direction: column;
+    align-items: stretch;
   }
-  .chainTicker::before,
-  .chainTitle > :not(strong),
-  .chainTicker > :nth-child(n + 4) {
+  .chainTitle > :not(strong) {
     display: none;
   }
   .chainTitle {
@@ -1697,13 +1665,31 @@
     background: none;
     line-height: 16px;
   }
-  .chainTicker > .stat {
+  .chainQuote > .ticker {
+    position: static;
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-items: flex-start;
+    height: auto;
+  }
+  .chainQuote > .ticker > .stat:not(.dropped) {
     flex-direction: row;
     gap: 4px;
     max-width: 100%;
     overflow: hidden;
     line-height: 14px;
     white-space: nowrap;
+  }
+  .chainQuote > .ticker > .more {
+    position: absolute;
+    top: 2px;
+    right: 0;
+    height: 24px;
+  }
+  /* From the header's own left edge: under the button it ran off the screen. */
+  .chainQuote > .morePanel {
+    left: 0 !important;
   }
 }
 /* Stacked, the candles stand beside the pitch only, over the card, and fade
