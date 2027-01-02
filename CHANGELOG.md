@@ -22,9 +22,9 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- The actors of the build are others, so that all of them trade (ADR 0035): the makers of a book quote within 0.6 basis
-  points of each other and differ in size, depth, limit and lean; six traders send large orders to one book at a time;
-  seven arbitrageurs of the perpetual basis and of cash and carry, with a taker fee of 0.25 basis points, close what
+- The actors of the build are others, so that its makers and arbitrageurs all trade (ADR 0035): the makers
+  of a book quote within 0.6 basis points of each other and differ in size, depth, limit and lean; six traders send
+  large orders to one book at a time; seven arbitrageurs of the perpetual basis and of cash and carry, with a taker fee of 0.25 basis points, close what
   those orders open. In 1,200 s with seeds 11, 23, 5 and 42 every linear maker has at least 75 fills, where 60 of 124
   had fewer than 20, and the arbitrageurs together end positive in the four, and in 15 of 16 others. In the twenty runs
   each of them trades, the last one 20 minutes after the start. The median spread of a future goes from 2.1 to about
