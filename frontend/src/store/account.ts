@@ -12,6 +12,7 @@
 //   overwrites the view.
 
 import type { Lots, PositionLots, Quanta, Ticks } from '../units';
+import { tell, type Listener } from './listeners';
 import { fillsByLeg, ledgerStats } from './pnl';
 import type { Economics, InstrumentId, Unknown } from '../wire/messages';
 import { bookReason } from '../wire/orders';
@@ -261,8 +262,6 @@ const TERMINAL = new Set(['filled', 'cancelled', 'rejected']);
 /** A wire enum value as text, an unknown one by its number. */
 const label = (v: string | Unknown): string => (typeof v === 'string' ? v : `unknown ${v.unknown}`);
 
-type Listener = () => void;
-
 /** Set `k` in a map kept to `GONE_KEPT` entries, the oldest dropped first. */
 function remember<K, V>(m: Map<K, V>, k: K, v: V): void {
   m.delete(k);
@@ -392,7 +391,7 @@ export class AccountStore {
 
   private notify(key: string): void {
     this.versions.set(key, this.version(key) + 1);
-    for (const l of this.listeners.get(key) ?? []) l();
+    tell(this.listeners.get(key) ?? []);
   }
 
   private notifyAll(): void {
