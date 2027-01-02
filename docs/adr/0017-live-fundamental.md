@@ -369,7 +369,10 @@ quarter more depth goes in at once.
 
 The table is of the roster of 1.2.122. With the one of ADR 0035, which takes far more before it stops, the same cases went
 from +170,827 to +179,199 to -13,485 to -9,166 (9,000 in 40 and back in 40) and from +1,885,906 to +1,988,870 to
--149,915 to -124,760 (ten rounds), and every other one of the table loses. With the two deep rosters every case loses too. Options are marked and quoted
+-149,915 to -124,760 (ten rounds), and every other one of the table loses. With the two deep rosters every case loses too, and with 20,000 XYZ a side
+within 5 basis points, where `lambda` is 0.00000002: 9,000 and 20,000 XYZ, at once and in parts. Nine decimals are enough
+there, as the rounding only takes up to 5 % off. Under 1 basis point of flow, some 5,000 XYZ, those makers do not quote ahead, and a
+round trip of 1,000 to 5,000 loses 462 to 4,718 USDC. Options are marked and quoted
 once a second and do not follow the flow in between: 1,100 to 1,900 XYZ of
 them, all the factory makers sell, win 4,000 USDC of a push that costs 36,000.
 A 1,000 XYZ order moves the index by about 8 bp with the factory roster,

@@ -490,12 +490,16 @@ It lost in the twelve, and it loses in the twelve with the impact of section 2.2
 | 2,000,000 | 60 s | -79,839 / -69,291 / -86,748 |
 | 8,100,000 | 60 s | -57,666 / -48,863 / -64,831 |
 
-@@VICT@@
+The accounts it attacks lose 4,531 to 56,134 USDC together, 11 to 22 % of their positions is closed, and none ends below zero.
+A push moves the index less now, so it costs the account less and reaches fewer of the others.
 
 With the first impact the accounts it attacks lost too, 7,640 to 103,218 USDC together, as about half of their positions is
 liquidated; all of them end above their margin. An account from outside does not act at the same instants in two runs, so the figures vary: an earlier round of the twelve gave -95,724 to -181,864. The same, before that impact too, with `mark_attack --victims --follow`, seeds 11, 23
 and 5: -192,250 / -182,771 / -173,220 with 2,000,000 and -156,859 / -142,334 / -143,111 with 8,100,000, where
-the first version gave 1,799 to 2,082 and 4,139 to 4,244. @@BIG@@
+the first version gave 1,799 to 2,082 and 4,139 to 4,244. With more at the edge, 16,000,000 and 24,000,000 USDC, for 30 and for 60 s in two seeds, the account
+lost in the eight, 3,235 to 39,145 USDC. Against the actors of 1.2.122 it won in the eight with the first impact, 16,700 to 147,543,
+and in five with the present one, 1,200 to 11,957. The gain grows with the amount and the cost does not, so there is one
+that pays.
 
 What it costs to keep a book empty for 60 s as far as 90 basis points from the mark, in USDC (`mark_attack --way drain`,
 seeds 11, 23 and 5; the first version in 11 and 23, and the fourth future of 1.2.119 too):
