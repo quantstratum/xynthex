@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- A momentum trader added, or made one, with "Apply now" no longer moves the index with what it trades, as those of the
+  start of the run already did not. Until the next run its orders moved it, and with four large ones added that way an
+  account that pushed the perpetual and closed against them won 4,172 to 11,264 USDC (QA P78).
+
 ## [1.2.127] - 2027-01-02
 
 ### Changed

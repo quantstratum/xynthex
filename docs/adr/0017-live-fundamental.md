@@ -419,8 +419,9 @@ spread, buying and selling back the options alone won 370,000 to 403,000 USDC.
 **Trend followers.** A momentum taker buys after a push, from the makers, and
 its volume moves the index again: who pushed sells at a price others paid for.
 With four more of 2,000 lots each a push of 3,000 XYZ of the perpetual won up to
-14,900 USDC. What a momentum taker of the run trades does not count now. It
-says nothing of the index that is not in the index already. Every other taker
+14,900 USDC. What a momentum taker of the run trades does not count now, one
+that "Apply now" brought to the run included (QA P78). It says nothing of the
+index that is not in the index already. Every other taker
 counts, those that revert to the mean too: they go against the push.
 
 The roster of the build keeps its `lambda`, 0.000000736: its options makers

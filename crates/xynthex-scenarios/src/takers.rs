@@ -1039,8 +1039,49 @@ fn swept<P: Copy>(levels: &[(P, Lots)], need: u64) -> Option<(P, Lots)> {
 
 #[cfg(test)]
 mod tests {
-    use super::swept;
-    use xynthex_types::Lots;
+    use super::*;
+
+    /// A momentum taker a change adds to the run follows the index as those
+    /// of the start do, until a change makes it another (QA P78).
+    #[test]
+    fn a_trend_follower_of_a_change_follows() {
+        let cfg = crate::rfull::RFullConfig::hosted_market(7, 60);
+        let taker = |signal| SignalConfig {
+            signal,
+            instrument: crate::rfull::PERP,
+            lookback: 5,
+            threshold_bps: 5,
+            cooldown: SimDuration(1_000_000_000),
+            min_lots: Lots(1),
+            max_lots: Lots(2),
+            max_position: 20,
+        };
+        let mut profile = cfg.takers.clone().expect("takers");
+        profile.signal = vec![taker(Signal::Momentum), taker(Signal::MeanReversion)];
+        let terms = ArbTerms {
+            option_bps: Decimal::ONE,
+            future_bps: Decimal::ONE,
+            option_cap: Decimal::ONE,
+            linear_bps: Decimal::ONE,
+            funding_prior: None,
+        };
+        let inbound = SimDuration(1_000_000);
+        let mut host = TakerHost::new(&profile, 7, cfg.funding, inbound, cfg.end(), terms);
+        assert!(host.follows(AgentId(SIGNAL_FIRST)));
+        assert!(!host.follows(AgentId(SIGNAL_FIRST + 1)));
+        let added = AgentId(crate::rfull::RESERVE_FIRST);
+        assert!(!host.follows(added), "nobody yet");
+        for (signal, follows) in [
+            (Signal::Momentum, true),
+            (Signal::MeanReversion, false),
+            (Signal::Momentum, true),
+        ] {
+            let t = SignalTaker::new(7, added, taker(signal)).expect("valid");
+            let slot = AgentSlot::new(added, AccountId(added.0), t.descriptor(), inbound);
+            host.seat_signal(added, t, slot);
+            assert_eq!(host.follows(added), follows, "{signal:?}");
+        }
+    }
 
     /// A package reads the worst price of the levels it needs, with their
     /// lots; a side too thin for it reads its best level alone, and an
@@ -1487,6 +1528,13 @@ impl TakerHost {
         self.who.contains_key(&agent)
     }
 
+    /// Whether `agent` is a trend follower now, one of the start or one a
+    /// change brought (QA P78).
+    pub(crate) fn follows(&self, agent: AgentId) -> bool {
+        matches!(self.who.get(&agent), Some(Who::Signal(n))
+            if self.signal.get(*n).is_some_and(|(t, _)| t.config().signal == Signal::Momentum))
+    }
+
     pub(crate) fn slot(&mut self, agent: AgentId) -> Option<&mut AgentSlot> {
         match self.who.get(&agent).copied()? {
             Who::Signal(n) => self.signal.get_mut(n).map(|(_, s)| s),
@@ -1587,14 +1635,8 @@ impl TakerHost {
                     return false;
                 };
                 let t = t.with_position(held(c.instrument));
-                if let Some(Who::Signal(n)) = who {
-                    let gone = std::mem::replace(&mut self.signal[n].0, t);
-                    self.past.signal(&gone);
-                } else {
-                    let s = slot(t.descriptor(), seat.inbound);
-                    self.who.insert(agent, Who::Signal(self.signal.len()));
-                    self.signal.push((t, s));
-                }
+                let s = slot(t.descriptor(), seat.inbound);
+                self.seat_signal(agent, t, s);
             }
             (ActorSpec::Limit(c), None | Some(Who::Limit(_))) => {
                 let Ok(t) = LimitTaker::new(seed, agent, *c) else {
@@ -1683,6 +1725,17 @@ impl TakerHost {
         // A refusal is of a run at the end of its time, which ends.
         let _ = self.look_next(cx, agent);
         true
+    }
+
+    /// Puts `t` in the place of `agent`, or after the others.
+    fn seat_signal(&mut self, agent: AgentId, t: SignalTaker, slot: AgentSlot) {
+        if let Some(Who::Signal(n)) = self.who.get(&agent).copied() {
+            let gone = std::mem::replace(&mut self.signal[n].0, t);
+            self.past.signal(&gone);
+        } else {
+            self.who.insert(agent, Who::Signal(self.signal.len()));
+            self.signal.push((t, slot));
+        }
     }
 
     fn seat_relation(

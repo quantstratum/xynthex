@@ -1,10 +1,9 @@
 //! Which trades of a run move its index, and by how much (ADR 0017 sections
 //! 2.2 and 2.3).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use xynthex_agents::linear_mm::LinearBook;
-use xynthex_agents::signal_taker::Signal;
 use xynthex_core::orders::Side;
 use xynthex_core::outputs::{CoreOutput, Trade};
 use xynthex_core::reference::MarkEvent;
@@ -15,31 +14,18 @@ use xynthex_types::{AccountId, Decimal, InstrumentId, Lots, TradeId, ValidatedSp
 use crate::desks::option_delta;
 use crate::rfull::{RFullConfig, linear_book, xyz_per_lot};
 use crate::rm2::Out;
-use crate::takers::SIGNAL_FIRST;
 
-/// The options listed, each with its last mark, and the trend followers.
+/// The options listed, each with its last mark.
 #[derive(Default)]
 pub(crate) struct ByDelta {
     options: BTreeMap<InstrumentId, (ValidatedSpec, Option<MarkEvent>)>,
-    followers: BTreeSet<AccountId>,
 }
 
 impl ByDelta {
     /// That of a run of `cfg`, if its impact reads it.
     pub(crate) fn of_run(cfg: &RFullConfig) -> Option<Self> {
-        matches!(cfg.feedback, Feedback::LinearImpact(p) if p.instruments.by_delta()).then(|| {
-            let signals = cfg.takers.iter().flat_map(|t| &t.signal);
-            let ids = (SIGNAL_FIRST..).map(AccountId);
-            let followers = ids
-                .zip(signals)
-                .filter(|(_, s)| s.signal == Signal::Momentum)
-                .map(|(id, _)| id)
-                .collect();
-            Self {
-                options: BTreeMap::new(),
-                followers,
-            }
-        })
+        matches!(cfg.feedback, Feedback::LinearImpact(p) if p.instruments.by_delta())
+            .then(Self::default)
     }
 
     /// Keeps what it needs of the listings, the expiries and the marks.
@@ -90,20 +76,21 @@ impl ByDelta {
 
 /// The trades of an input between a maker of the run and somebody else, each on
 /// the side of the other, who moves the maker's position whoever rested (ADR
-/// 0017 section 2.2); with `by_delta`, an option as spot, and none of a trend
-/// follower (section 2.3).
+/// 0017 section 2.2); with `by_delta`, an option as spot, and none of who
+/// `follows` the trend (section 2.3).
 pub(crate) fn taken(
     outputs: &[Out],
     makes: impl Fn(AccountId) -> bool,
+    follows: impl Fn(AccountId) -> bool,
     by_delta: Option<&ByDelta>,
 ) -> Vec<Trade> {
-    let knows = |a: &AccountId| by_delta.is_none_or(|d| !d.followers.contains(a));
+    let knows = |a: AccountId| by_delta.is_none() || !follows(a);
     let mut others: BTreeMap<TradeId, Vec<(bool, Side)>> = BTreeMap::new();
     for o in outputs {
         if let VenueOutput::Core(CoreOutput::Fill(f)) = &o.0 {
             let others = others.entry(f.trade).or_default();
             if !makes(f.account) {
-                others.push((knows(&f.account), f.side));
+                others.push((knows(f.account), f.side));
             }
         }
     }
@@ -132,34 +119,15 @@ pub(crate) fn taken(
 mod tests {
     use super::*;
     use crate::rfull::initial_options;
-    use xynthex_agents::signal_taker::SignalConfig;
     use xynthex_core::outputs::{Fill, Liquidity};
-    use xynthex_types::{ExecId, InstrumentKind, OptionRight, OrderId, Seq, SimDuration, Ticks};
+    use xynthex_types::{ExecId, InstrumentKind, OptionRight, OrderId, Seq, Ticks};
 
     const MAKER: AccountId = AccountId(11);
     const OUTSIDER: AccountId = AccountId(90_000);
+    const FOLLOWER: AccountId = AccountId(4_001);
 
-    fn follower() -> AccountId {
-        AccountId(SIGNAL_FIRST)
-    }
-
-    /// The hosted market with a trend follower, then a mean reverting taker.
     fn cfg() -> RFullConfig {
-        let mut cfg = RFullConfig::hosted_market(7, 60);
-        let taker = |signal| SignalConfig {
-            signal,
-            instrument: crate::rfull::PERP,
-            lookback: 5,
-            threshold_bps: 5,
-            cooldown: SimDuration(1_000_000_000),
-            min_lots: Lots(1),
-            max_lots: Lots(2),
-            max_position: 20,
-        };
-        if let Some(t) = &mut cfg.takers {
-            t.signal = vec![taker(Signal::Momentum), taker(Signal::MeanReversion)];
-        }
-        cfg
+        RFullConfig::hosted_market(7, 60)
     }
 
     /// `buyer` takes `qty` lots `seller` rested.
@@ -200,29 +168,25 @@ mod tests {
     }
 
     fn lots(outputs: &[Out], by_delta: Option<&ByDelta>) -> Option<(InstrumentId, Side, u64)> {
-        let all = taken(outputs, |a| a == MAKER, by_delta);
+        let all = taken(outputs, |a| a == MAKER, |a| a == FOLLOWER, by_delta);
         assert!(all.len() < 2);
         all.first().map(|t| (t.instrument, t.taker_side, t.qty.0))
     }
 
-    /// Who trades with a maker counts, unless it follows the index; the one
-    /// that goes against it counts (QA P77).
+    /// Who trades with a maker counts, unless it follows the index (QA P77).
     #[test]
     fn a_trend_follower_does_not_move_the_index() {
         let d = ByDelta::of_run(&cfg()).expect("read by the delta");
         let perp = crate::rfull::PERP;
-        let other = AccountId(SIGNAL_FIRST + 1);
-        for who in [OUTSIDER, other] {
-            let out = trade(perp, 7, who, MAKER);
-            assert_eq!(lots(&out, Some(&d)), Some((perp, Side::Buy, 7)));
-            let out = trade(perp, 7, MAKER, who);
-            assert_eq!(lots(&out, Some(&d)), Some((perp, Side::Sell, 7)));
-        }
-        let out = trade(perp, 7, follower(), MAKER);
+        let out = trade(perp, 7, OUTSIDER, MAKER);
+        assert_eq!(lots(&out, Some(&d)), Some((perp, Side::Buy, 7)));
+        let out = trade(perp, 7, MAKER, OUTSIDER);
+        assert_eq!(lots(&out, Some(&d)), Some((perp, Side::Sell, 7)));
+        let out = trade(perp, 7, FOLLOWER, MAKER);
         assert_eq!(lots(&out, Some(&d)), None);
         // A run recorded before counts it.
         assert_eq!(lots(&out, None), Some((perp, Side::Buy, 7)));
-        let out = trade(perp, 7, OUTSIDER, follower());
+        let out = trade(perp, 7, OUTSIDER, FOLLOWER);
         assert_eq!(lots(&out, Some(&d)), None, "nor is there a maker");
     }
 
