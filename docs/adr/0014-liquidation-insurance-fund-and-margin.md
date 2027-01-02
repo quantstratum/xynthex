@@ -33,6 +33,11 @@ slippage cap is 1 % on spot, the futures and the perpetual, and stays at
 (section 4.2, "The slippage cap"). The default of 5 % for all, and every
 run recorded before, stay.
 
+Amended 2027-01-02 by fix/p70-large (QA P70): the cap stays at a fixed
+1 %, and what it leaves with 24 M USDC or more of positions at the edge of
+their margin is a known limit (section 4.2, "The known limit"). No value
+changes.
+
 Amended 2027-01-01 by fix/p71-bankrupt-wait (QA P71): in the live market
 an account with positions stays at most 30 s with a shortfall, and the
 fund is shared by the shortfalls it does not cover together (section
@@ -419,7 +424,9 @@ of that flow (ADR 0017) take the accounts near maintenance below it, and
 buy their positions at the far bid seconds before the index came back. The
 live preset was run with the market makers of the live roster and eight
 accounts long a dated future, 5 % above their maintenance margin; "others"
-is their notional together, and each figure is what the two accounts win:
+is their notional together, and each figure is what the two accounts win.
+These runs are older than the impact and the market makers of 1.2.126 and
+1.2.127; "The known limit" below has the figures since:
 
 | Attack | Others | 5 % | 1 % |
 |---|---|---|---|
@@ -451,12 +458,80 @@ decides what the two accounts win:
 So a roster with little inventory in a future undoes part of what the cap
 gives. The admin panel warns below 250,000 lots for a future.
 
-*What it does not solve.* With more than about 12 M USDC of others'
-positions at the edge of their margin at the same time the attack still
-pays, if about a tenth as much: the cap bounds the prize of each lot, not
-the number of lots. What moves the marks is not changed.
+*The known limit.* The cap bounds the prize of each lot, not the number of
+lots, so with enough of others' positions at the edge of their margin at the
+same time the attack still pays. Measured on 1.2.127 with its own roster and
+the bid 0.95 % below the mark, two seeds. What changes what it wins is how far
+down the second account sells the other bids away: to 0.4 % below the mark it
+spends less than to 0.7 %, the distance tried before.
 
-*What it costs in a real fall.* The index fell 8 % in 20 s and stayed
+| Others | Best attack found at 1 % | The two accounts win |
+|---|---|---|
+| 8 M | down to 0.4 %, 30 s | -8,600 to -8,500 |
+| 16 M | down to 0.4 %, 30 s | 0 to 700 |
+| 24 M | down to 0.4 %, 30 and 60 s | 5,000 to 9,200 |
+| 48 M | down to 0.4 %, 60 s | 44,300 to 48,600 |
+
+**This corrects the earlier figures for 24 M.** They had the attack losing
+3,000 to 41,000 USDC there, and came from selling down to 0.7 %: the attack
+was badly fitted, and 24 M was not closed. With 48 M the other accounts lose
+280,000 to 550,000 USDC in 60 s with a cap of 1 %, 0.75 % or 0.5 %: a lower cap
+takes from what the attacker wins, not from that damage.
+
+The cap stays at 1 %, for what a lower one does in a fall and because none
+of those tried closes 24 M: fitted to each cap, the attack wins up to 9,400
+there at 0.75 % and up to 9,700 at 0.5 %, and at 0.5 % it also begins to pay
+with 8 M (1,200 to 1,400) and 16 M (4,500 to 5,500).
+
+*A lower cap in a fall.* The index falls with nobody attacking, and eight
+accounts are long one dated future, 5 % above their maintenance margin. Each
+cell is the median of three seeds, 10 minutes after the end of the fall: what
+the fund pays in thousands of USDC, the share of the lots closed by ADL, and
+how many of the eight accounts were below zero at some point.
+
+| Others | Fall | 1 % | 0.75 % | 0.5 % |
+|---|---|---|---|---|
+| 8 M | 5 % in 30 s | 0, 0 %, 0 | 5, 0 %, 1 | 19, 5 %, 3 |
+| 8 M | 10 % in 30 s | 0, 0 %, 0 | 14, 0 %, 1 | 197, 27 %, 5 |
+| 8 M | 20 % in 30 s | 116, 0 %, 3 | 116, 0 %, 3 | 131, 0 %, 3 |
+| 24 M | 5 % in 30 s | 59, 42 %, 4 | 112, 50 %, 6 | 73, 62 %, 6 |
+| 24 M | 10 % in 30 s | 708, 51 %, 5 | 884, 54 %, 6 | 1,000, 80 %, 8 |
+| 24 M | 20 % in 5 min | 273, 55 %, 8 | 272, 55 %, 8 | 348, 54 %, 8 |
+| 48 M | 5 % in 30 s | 184, 71 %, 6 | 249, 76 %, 7 | 165, 78 %, 7 |
+| 48 M | 10 % in 30 s | 1,000, 77 %, 7 | 1,000, 84 %, 8 | 1,000, 93 %, 8 |
+| 48 M | 20 % in 5 min | 777, 78 %, 8 | 769, 77 %, 8 | 911, 77 %, 8 |
+
+1,000 is the whole fund. In a fast fall a lower cap closes later, and more
+accounts go below zero first. In the falls over 5 minutes not in the table
+(all but 20 % with 24 M and 48 M) the three caps end close to each other; the
+widest gap is 5 % with 48 M, where the fund pays 18,000, 28,000 and 34,000. No
+account of the table was below zero at the end. The accounts had
+counterparties with ample cash, so that ADL always had somebody to close
+against.
+
+*Caps that vary, tried and left out.*
+
+- By the size in liquidation: 1 % times a threshold over the notional in
+  liquidation in the instrument, between 0.25 % and 1 %. With a threshold of
+  24 M nothing changes up to 24 M, and at 48 M the attack ends between -1,600
+  and 6,200; but at 36 M it still wins 16,000 to 18,900, and in a fall with
+  48 M it does what 0.5 % does. With 16 M it ends between -10,100 and -5,800 at
+  48 M held for 60 s, but wins up to 10,500 held for 180 s, and in the fall of
+  10 % in 30 s with 24 M the fund pays 958,000 in place of 708,000.
+- By the distance between the book and the mark: 1 % only while the book
+  shows enough within 0.3 % of the mark, 0.3 % otherwise. The attack fitted to
+  1 % loses 54,000 to 71,000; one fitted to the rule was not run. In the fall
+  of 10 % in 30 s with 8 M the fund pays about 280,000 in place of nothing, and
+  seven or eight accounts go below zero.
+- By time: 0.3 %, and 1 % once the near book has been empty for 90 s. The
+  attacker waits: held for 120 s with 48 M it wins 70,000 to 92,000.
+
+*Not measured.* A margin that grows with the size of a position, or a limit
+on how much of a future can be held near its margin, would act on the number
+of lots, which no cap does. It is an idea and nothing here supports it yet.
+
+*What 1 % costs in a real fall, against 5 %.* Measured when the cap changed.
+The index fell 8 % in 20 s and stayed
 there, three seeds, each followed for up to 25 minutes. Four of the eight
 accounts end below zero with either value, and by about as much. The
 fund pays 37,800 to 41,900 USDC at 1 % and 37,900 to 38,500 at 5 %, where

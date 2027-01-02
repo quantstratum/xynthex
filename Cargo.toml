@@ -27,7 +27,7 @@ members = [
 exclude = ["bench"]
 
 [workspace.package]
-version = "1.2.128"
+version = "1.2.129"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -71,7 +71,7 @@ option-chain-orderbook = { version = "0.15", default-features = false }
 orderbook-rs = { version = "0.15", default-features = false }
 ordstate-core = { version = "1.4", default-features = false, features = ["venue"] }
 pricelevel = { version = "0.10", default-features = false }
-risk-rs = { version = "0.6", default-features = false }
+risk-rs = { version = "0.8", default-features = false }
 rust_decimal = { version = "1.43", default-features = false, features = ["std", "maths"] }
 thiserror = "2.0"
 uuid = { version = "1.26", default-features = false, features = ["v5"] }
