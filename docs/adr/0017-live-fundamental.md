@@ -299,6 +299,87 @@ life keeps the permanent term. The scenario hash covers the half life;
 the soft continuity identity does not (the first run after the upgrade
 continues `carry.json`).
 
+### 2.2 An impact nobody can sell back (amendment, QA P75 and P76)
+
+**(new, 2027-01-02)** Who moves the index with its own orders can win by
+it: buy, wait for the makers to quote around the higher index, sell. On the
+hosted market of 1.2.122, 9,000 XYZ of the perpetual bought in 40 orders
+within a second, and sold the same way 3 s later, won 215,000 to 220,000
+USDC after fees. Three things paid for it, and each has its own rule.
+
+**What a sweep pays.** Buying `Q` in one sweep of every book costs `c(Q)`
+an XYZ over the mark, moves the index by `lambda * Q`, and `Q` sells at
+`c(Q)` under the new mark. Nothing is won only if `lambda * Q <= 2 c(Q)` at
+every `Q`. `c` is the depth the makers declare, so `lambda` cannot be one
+number for every roster. A new run takes
+
+```text
+lambda = min(0.000003, 0.7 * min over Q of 2 c(Q) / Q)
+```
+
+rounded down to the nine decimals the manifest keeps, over the levels of
+every maker of spot, the perpetual and the five futures, the base makers and
+those of several books included (`xynthex_scenarios::depth`). The seven books
+are added because they can be swept together. Fees are left out: they are a
+margin of their own. So deep books move less, as they should: 0.000000986 with
+the factory roster of 1.2.122, 0.000000069 with seven makers of the perpetual
+that rest 17,000 XYZ a side within half a percent. A maker near its limit
+rests less than it declares, which makes `c` larger and the round trip dearer.
+
+**What a second pays.** The makers refill 5 to 250 ms after a fill, around
+the mark of the last second, so within one second they sold the declared
+depth many times at the old price. Now they quote ahead of the marks: 5 ms
+after a trade, the host works out the impact level the next step will have,
+and once that is 1 bp away from where they quote, every linear maker, those
+of several books included, requotes around its last mark moved by it, first
+the side that leads and then the other, as at the marks. The next marks carry
+that move, so a maker is nearer to them than before. It counts the trades of
+every instrument that moves the index, and moves every book. What is bought in
+many orders then costs `lambda * Q / 2` and the spreads, and sells back at no
+more: an impact linear in the volume that decays exponentially leaves no round
+trip that wins, if every price has it in.
+
+**What counts.** Two accounts of one owner could trade with each other and
+move the index for the fees. `V_n` now holds only the trades between a market
+maker of the run and somebody else, on the side of that other, whoever
+rested: minus what the makers' position changes. A trade between two accounts
+from outside, or between one and a taker of the run, counts nothing, whatever
+else the order does: it goes by trade, not by order. A quote of a maker that
+crosses somebody's resting order counts as that somebody trading with it.
+
+**Changes while a run goes on.** `lambda` is fixed when a run starts. A change
+of the roster applied now that would make the books allow less than it, with
+0.9 in the place of 0.7, waits for the next run and says why. So about a
+quarter more depth goes in at once.
+
+**Measured** with `crates/xynthex-scenarios/examples/round_trip.rs`, seeds 1,
+2 and 3, USDC won after fees, the worst case for the venue of the three:
+
+| The factory roster, perpetual | Before | Now |
+|---|---|---|
+| 1,000 XYZ in 40 orders, back in 40 | +2,059 | -522 |
+| 3,000 in 40, back in 40 | +22,380 | -2,704 |
+| 9,000 in 40, back in 40 | +220,018 | -13,658 |
+| 9,000 in 30, back in one | +56,952 | -34,650 |
+| 5,000 in 10, back at once in the perpetual and the futures | +18,213 | -15,493 |
+| 3,000, then 10,000 between two accounts, then back | +52,259 | -30,317 |
+| 9,000, then 15,000 sold, and a minute for the rest | +284,306 | -23,791 |
+| 9,000, then offers at the front of the book | +244,826 | -37,917 |
+| Ten rounds of 9,000 in 40 and back in 40 | +2,176,132 | -169,174 |
+
+With the two deep rosters every case loses too. Options are marked and quoted
+once a second and do not follow the flow in between: 1,100 to 1,900 XYZ of
+them, all the factory makers sell, win 4,000 USDC of a push that costs 36,000.
+A 1,000 XYZ order moves the index by about 10 bp with the factory roster,
+where it moved 30.
+
+**Record.** Bit 3 of `instruments` in the feedback record says that only what
+the makers take counts and that they quote by it; the other values are as in
+section 2. It needs a half life and a host that knows its makers, so R-M2
+refuses it, and so does a build before this one. A run recorded without it
+replays and simulates again as it ran. The execution environment (ADR 0030)
+keeps the market it was trained on, without it.
+
 ### 3. What each mode supports (ADR 0006 consequences)
 
 | Mode | Claims supported | Claims not supported |

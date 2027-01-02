@@ -1186,3 +1186,137 @@ fn delivered_trades_are_the_tape_trades() {
         );
     }
 }
+
+/// An episode of the hosted market whose two accounts send what `script`
+/// gives at each decision, 300 ms after the marks, from the best prices of
+/// the perpetual: its outputs.
+fn hosted(
+    by_makers: bool,
+    script: impl Fn(u64, Option<(xynthex_types::Ticks, xynthex_types::Ticks)>) -> [Vec<AgentCommand>; 2],
+) -> Vec<(u64, xynthex_core::venue::VenueOutput)> {
+    use xynthex_driver::fundamental::{Feedback, FeedbackKinds};
+    let mut base = RFullConfig::hosted_market(7, 26);
+    let Feedback::LinearImpact(p) = &mut base.feedback else {
+        panic!("the hosted market has an impact");
+    };
+    assert!(p.instruments.by_makers());
+    if !by_makers {
+        p.instruments = FeedbackKinds::DEFAULT.with(FeedbackKinds::FUTURE);
+    }
+    let mut ls = lockstep(base, 2);
+    if let Some(c) = &mut ls.base.controlled {
+        c.decision_offset = SimDuration(3 * SEC / 10);
+    }
+    let start = ls.base.start.0;
+    let mut run = LockstepRFullRun::start(&ls, 7).expect("starts");
+    while let Step::Decision(d) = run.run_until_decision().expect("runs") {
+        let top = d.agents.iter().find_map(|(_, x)| x.last()).and_then(|x| {
+            let top = x.feed.top(PERP);
+            Some((top.bid?.0, top.ask?.0))
+        });
+        let mut sent = script((d.t.0 - start) / SEC, top);
+        let actions: Vec<_> = d
+            .agents
+            .iter()
+            .filter(|(_, x)| !x.is_empty())
+            .map(|(a, x)| {
+                let k = usize::from(a.0 != CONTROLLED_FIRST);
+                (*a, vec![(x.len() - 1, std::mem::take(&mut sent[k]))])
+            })
+            .collect();
+        run.submit(&actions).expect("submits");
+    }
+    let tape = run.tape();
+    tape.outputs
+        .iter()
+        .map(|(_, t, o)| (t.0 - start, o.clone()))
+        .collect()
+}
+
+fn limit(side: Side, qty: u64, price: xynthex_types::Ticks, tif: Tif) -> Vec<AgentCommand> {
+    vec![AgentCommand::New {
+        instrument: PERP,
+        side,
+        qty: Lots(qty),
+        kind: OrderKind::Limit { price, tif },
+        cl_ord_id: None,
+    }]
+}
+
+/// What `account` traded in the perpetual by `until`, in lots.
+fn traded(out: &[(u64, xynthex_core::venue::VenueOutput)], account: u32, until: u64) -> u64 {
+    use xynthex_core::outputs::CoreOutput;
+    use xynthex_core::venue::VenueOutput;
+    out.iter()
+        .filter_map(|(t, o)| match o {
+            VenueOutput::Core(CoreOutput::Fill(f))
+                if f.account == AccountId(account) && f.instrument == PERP && *t < until =>
+            {
+                Some(f.qty.0)
+            }
+            _ => None,
+        })
+        .sum()
+}
+
+/// The makers quote around where an order takes the marks before the next
+/// ones come (ADR 0017 section 2.2, QA P75): within the second, their bids
+/// reach an offer that rests 8 bp over the market the order was sent at.
+/// Without it they wait for the marks.
+#[test]
+fn the_makers_quote_ahead_of_the_marks() {
+    let taken = |by_makers: bool| {
+        let out = hosted(by_makers, |k, top| match (k, top) {
+            (20, Some((_, ask))) => {
+                let over = |parts: u128| xynthex_types::Ticks(ask.0 + ask.0 * parts / 10_000);
+                [
+                    limit(Side::Buy, 2_000, over(100), Tif::Ioc),
+                    limit(Side::Sell, 1, over(8), Tif::Gtc),
+                ]
+            }
+            _ => [Vec::new(), Vec::new()],
+        });
+        assert!(traded(&out, CONTROLLED_FIRST, 21 * SEC) > 1_500);
+        traded(&out, CONTROLLED_FIRST + 1, 21 * SEC)
+    };
+    assert_eq!((taken(true), taken(false)), (1, 0));
+}
+
+/// What two accounts that are not makers trade with each other does not move
+/// the index: 3,000 XYZ that would take it 30 bp (ADR 0017 section 2.2).
+#[test]
+fn a_trade_without_a_maker_does_not_move_the_index() {
+    use xynthex_core::venue::VenueOutput;
+    use xynthex_types::{InstrumentId, Ticks};
+    let end = |by_makers: bool, trades: bool| {
+        let rested = std::cell::Cell::new(None);
+        let out = hosted(by_makers, |k, top| match (k, top) {
+            (20, Some((_, ask))) if trades => {
+                let price = Ticks(ask.0 - 1);
+                rested.set(Some(price));
+                [Vec::new(), limit(Side::Sell, 3_000, price, Tif::Gtc)]
+            }
+            (21, _) => match rested.get() {
+                Some(price) => [limit(Side::Buy, 3_000, price, Tif::Ioc), Vec::new()],
+                None => [Vec::new(), Vec::new()],
+            },
+            _ => [Vec::new(), Vec::new()],
+        });
+        let crossed = traded(&out, CONTROLLED_FIRST, 26 * SEC);
+        assert_eq!(crossed > 2_000, trades, "{crossed}");
+        let mark = out.iter().rev().find_map(|(t, o)| match o {
+            VenueOutput::Mark(m) if m.instrument == InstrumentId(0) && *t <= 22 * SEC => {
+                Some(m.value)
+            }
+            _ => None,
+        });
+        mark.expect("a mark")
+    };
+    let bp = |by_makers: bool| {
+        let (with, without) = (end(by_makers, true), end(by_makers, false));
+        (with / without - xynthex_types::Decimal::ONE) * xynthex_types::Decimal::from(10_000)
+    };
+    let (counted, plain) = (bp(true), bp(false));
+    assert!(counted.abs() < xynthex_types::Decimal::from(3), "{counted}");
+    assert!(plain > xynthex_types::Decimal::from(20), "{plain}");
+}

@@ -138,7 +138,8 @@ the next mark; a loss beyond the account's cash is covered by the run's
 insurance fund. The web app says so above the positions, in Margin and
 risk and in Account events. Prices also move with the order flow: a
 large market order moves the index, and with it every quote, by about
-30 bp per 1,000 XYZ, and the move fades over a few minutes; however
+10 bp per 1,000 XYZ with the usual market makers, less when they offer
+more, and the move fades over a few minutes; however
 many orders follow each other, they move the index by about 3 % at most.
 A run that ends in a failure, or a run that does not continue
 the previous one (the operator starts the venue over), starts the

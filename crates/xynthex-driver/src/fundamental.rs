@@ -190,6 +190,12 @@ impl<T, L: LogTerm<T>> LiveFundamental<T, L> {
         self.source.next_time()
     }
 
+    /// The outputs observed since the last step.
+    #[must_use]
+    pub fn window(&self) -> &[T] {
+        &self.window
+    }
+
     /// The term.
     #[must_use]
     pub const fn term(&self) -> &L {
@@ -246,6 +252,11 @@ impl FeedbackKinds {
     pub const FUTURE: Self = Self(4);
     /// The default: spot and perpetual.
     pub const DEFAULT: Self = Self(3);
+    /// Not a kind but how the volume is read (ADR 0017 section 2.2): only
+    /// what the market makers of the run take or give counts, and they quote
+    /// ahead of the marks by it. A set of this alone counts nothing, so it is
+    /// refused as the empty one.
+    pub const MAKERS: Self = Self(8);
 
     /// The set of `bits`.
     ///
@@ -253,7 +264,7 @@ impl FeedbackKinds {
     ///
     /// [`FundamentalError::InvalidParam`] for an empty set or an unknown bit.
     pub const fn from_bits(bits: u8) -> Result<Self, FundamentalError> {
-        if bits == 0 || bits & !7 != 0 {
+        if bits & 7 == 0 || bits & !15 != 0 {
             return Err(FundamentalError::InvalidParam("feedback.instruments"));
         }
         Ok(Self(bits))
@@ -269,6 +280,12 @@ impl FeedbackKinds {
     #[must_use]
     pub const fn with(self, other: Self) -> Self {
         Self(self.0 | other.0)
+    }
+
+    /// True with [`Self::MAKERS`].
+    #[must_use]
+    pub const fn by_makers(self) -> bool {
+        self.0 & Self::MAKERS.0 != 0
     }
 
     /// True if trades of `kind` count.
@@ -429,6 +446,35 @@ impl LinearImpactTerm {
         self.level
     }
 
+    /// The impact level once `window`, the trades since the last step, is in
+    /// it: where the next step takes the value. `None` without a half life.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::volume`].
+    pub fn level_with<'a>(
+        &self,
+        window: impl IntoIterator<Item = &'a Trade>,
+    ) -> Result<Option<f64>, FundamentalError> {
+        if self.retain.is_none() {
+            return Ok(None);
+        }
+        let term = self.impact.term(self.volume(window)?)?;
+        Ok(Some(self.within(self.level + term.unwrap_or(0.0))))
+    }
+
+    /// `level` within the bound.
+    fn within(&self, level: f64) -> f64 {
+        self.level_cap.map_or(level, |cap| level.clamp(-cap, cap))
+    }
+
+    /// True if trades of `instrument` count: it is listed and of a counted
+    /// kind.
+    #[must_use]
+    pub fn counts(&self, instrument: InstrumentId) -> bool {
+        self.factors.contains_key(&instrument)
+    }
+
     /// Registers a listed instrument; one of an uncounted kind is ignored.
     /// A counted instrument whose `lot * contract_size` overflows or has
     /// more than 9 decimals (section 2 (c)) is a fault: the next step
@@ -505,10 +551,7 @@ impl LinearImpactTerm {
         if term.is_none() && self.level == 0.0 {
             return Ok(None);
         }
-        let mut level = self.level * retain + term.unwrap_or(0.0);
-        if let Some(cap) = self.level_cap {
-            level = level.clamp(-cap, cap);
-        }
+        let mut level = self.within(self.level * retain + term.unwrap_or(0.0));
         if level.abs() < MIN_IMPACT_LEVEL {
             level = 0.0;
         }

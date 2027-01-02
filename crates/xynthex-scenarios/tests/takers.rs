@@ -263,7 +263,8 @@ fn a_live_run_with_the_takers_trades_replays_and_resimulates() {
 /// of each on its own books (1.2.116).
 #[test]
 fn arbitrageurs_alike_do_what_each_did_alone() {
-    let mut cfg = RFullConfig::hosted_market(7, 60);
+    // With the impact of that version, as a run recorded with it.
+    let mut cfg = RFullConfig::hosted_market(7, 60).with_live_impact();
     cfg.strikes.count = 2;
     let t = cfg.takers.as_mut().unwrap();
     let mut one = t.parity[0];

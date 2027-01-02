@@ -300,6 +300,8 @@ It is saved too, so it stays after the run. The run then has a
 refuses it, since its manifest does not say all that ran. Each run keeps 71 empty
 accounts for the actors added to it, about 12 MB of its folder; when those of a
 type are used up, an added actor waits for the next run and the panel says so.
+So does a market maker that would make the books too deep for the price impact
+the run started with, which follows their depth (ADR 0017, section 2.2).
 
 With a fixed `XYNTHEX_SEED`, every continued run draws the same shocks
 from its own start: the paths differ in level but repeat their returns.

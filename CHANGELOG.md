@@ -8,6 +8,23 @@ the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- How much an order moves the index follows the depth of the market makers of the run, and is at most what it was. With
+  the factory roster 1,000 XYZ move it by about 10 bp, where they moved it by 30. Only trades with a market maker of the
+  run count (ADR 0017, section 2.2).
+- "Apply now" leaves for the next run a market maker that would make the books too deep for the price impact the run
+  started with, and says so.
+
+### Security
+
+- Nobody wins any more by moving the index with its own orders and closing at the moved price. Buying and selling back
+  9,000 XYZ of the perpetual within seconds won over 200,000 USDC, in the factory market and more so with deeper books:
+  the makers gave the same depth again and again at the price of the last second. They now quote around where the flow
+  takes the index before the next marks come, in every book. Two accounts of one owner that trade with each other do not
+  move it either. A build before this one refuses the runs of this one; a run recorded before replays as it ran (QA P75,
+  P76).
+
 ## [1.2.122] - 2027-01-01
 
 ### Added

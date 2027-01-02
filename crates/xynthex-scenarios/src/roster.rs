@@ -22,6 +22,7 @@ use xynthex_agents::relation_arb::Relation;
 use xynthex_agents::signal_taker::{Signal, SignalConfig};
 use xynthex_agents::value_taker::ValueConfig;
 use xynthex_driver::feed::LatencyModel;
+use xynthex_driver::fundamental::Feedback;
 use xynthex_types::{Decimal, InstrumentId, Lots, SimDuration};
 use xynthex_ws::RosterRefused;
 use xynthex_ws::venue_state::{Actor, VenueState};
@@ -758,7 +759,11 @@ impl Population {
             value: self.value,
             ..takers
         });
-        let new = new.with_desks(self.desks);
+        let mut new = new.with_desks(self.desks);
+        // The books are others, so what an order may move is too.
+        if matches!(new.feedback, Feedback::LinearImpact(p) if p.instruments.by_makers()) {
+            new = crate::depth::priced(new);
+        }
         new.validate_serve()
             .map_err(|field| match field {
                 "takers.noise" => "no retail trader is active: at least one is needed".to_owned(),
@@ -1751,6 +1756,8 @@ fn with_one(list: &[Entry], next: &[Entry], id: &str) -> Vec<Entry> {
 
 const NO_RESERVE: &str = "this run has no account left for another actor of its type";
 const OTHER_SEAT: &str = "another type or another book: only a new run can change it";
+const TOO_DEEP: &str = "with it the books would be too deep for the price impact this run \
+                        started with: the next run has one for them";
 const RUN_OVER: &str = "the run ended before it";
 const HOLDS: &str = "it has packages open or closing, and would lose track of them";
 
@@ -1802,16 +1809,21 @@ impl Live {
             ids.iter()
                 .fold(running.to_vec(), |list, id| with_one(&list, next, id))
         };
+        let fits = |running: &[Entry]| {
+            let new = apply(running, base).map_err(|e| reason(&e))?;
+            // The impact of the run is fixed when it starts.
+            if crate::depth::allows(&new, base) {
+                Ok(())
+            } else {
+                Err(TOO_DEEP.to_owned())
+            }
+        };
         // Together when they fit together: two may trade places.
-        let together = apply(&all(&self.running), base).is_ok();
+        let together = fits(&all(&self.running)).is_ok();
         let mut changes = Vec::new();
         for id in ids {
             let running = with_one(&self.running, next, id);
-            let taken = if together {
-                Ok(())
-            } else {
-                apply(&running, base).map(|_| ()).map_err(|e| reason(&e))
-            };
+            let taken = if together { Ok(()) } else { fits(&running) };
             let asked = taken.and_then(|()| self.asked(id, next));
             match asked {
                 Ok(more) => {
@@ -2426,6 +2438,51 @@ mod tests {
         run.second(|_| false);
         run.changes.publish([(run.agent, off)], BTreeSet::new());
         assert_eq!(run.store.off(), [run.agent]);
+    }
+
+    /// Makers that would make the books deeper than the impact of the run
+    /// allows wait for the next one, which has an impact of its own (P75);
+    /// what the run started with and less goes in.
+    #[test]
+    fn a_maker_too_deep_for_the_run_waits() {
+        let run = Run::new("too-deep");
+        let put = |size: u64| {
+            let doc = run.store.show();
+            let revision = doc["revision"].as_str().and_then(|r| r.parse().ok());
+            let mut actors = doc["actors"].clone();
+            let of = actors.as_array_mut().expect("a list").iter_mut();
+            let maker = of
+                .filter(|a| a["actor"]["type"] == "maker" && a["actor"]["book"] == "perpetual")
+                .max_by_key(|a| a["actor"]["size"].as_u64())
+                .expect("one");
+            maker["actor"]["size"] = json!(size);
+            maker["actor"]["limit"] = json!(100_000);
+            let id = maker["id"].as_str().expect("an id").to_owned();
+            let doc = run
+                .store
+                .keep_and_take(
+                    revision.expect("a number"),
+                    Some(actors),
+                    std::slice::from_ref(&id),
+                )
+                .expect("kept");
+            (id, doc["live"]["waiting"].clone())
+        };
+        let (id, waiting) = put(900);
+        assert_eq!(waiting[0]["id"], id.as_str());
+        assert_eq!(waiting[0]["reason"], TOO_DEEP);
+        let (_, waiting) = put(20);
+        assert_eq!(waiting, json!([]));
+        // The next run takes it, with less impact.
+        put(900);
+        let mut next = RFullConfig::hosted_market(7, 60);
+        let lambda = |c: &RFullConfig| match c.feedback {
+            Feedback::LinearImpact(p) => p.lambda,
+            Feedback::Exogenous => Decimal::ZERO,
+        };
+        let factory = lambda(&next);
+        restore_roster(&mut next, &run.runs).expect("restored");
+        assert!(lambda(&next) < factory && lambda(&next) > Decimal::ZERO);
     }
 
     /// Several removed now go together: those the run has, one that is only

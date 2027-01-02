@@ -3936,7 +3936,7 @@ mod tests {
         use crate::rfull::{
             LIVE_FUND, LIVE_IMPACT, LIVE_IMPACT_HALF_LIFE, LIVE_IMPACT_LEVEL_CAP, LIVE_LIQUIDATION,
         };
-        use xynthex_driver::fundamental::Feedback;
+        use xynthex_driver::fundamental::{Feedback, FeedbackKinds, LinearImpactParams};
         let scenario = |preset: &str, bots: &str| {
             let text = format!(
                 r#"{{ "scenario": {{ "preset": "{preset}", "seed": 7, "length": 20{bots} }},
@@ -3952,7 +3952,13 @@ mod tests {
             assert_eq!(
                 s.feedback,
                 if live {
-                    Feedback::LinearImpact(LIVE_IMPACT)
+                    // What the depth of the factory roster allows (ADR 0017
+                    // section 2.2).
+                    Feedback::LinearImpact(LinearImpactParams {
+                        lambda: Decimal::new(986, 9),
+                        instruments: LIVE_IMPACT.instruments.with(FeedbackKinds::MAKERS),
+                        ..LIVE_IMPACT
+                    })
                 } else {
                     Feedback::Exogenous
                 },
