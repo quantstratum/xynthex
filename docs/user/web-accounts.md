@@ -136,7 +136,15 @@ session 0), until its collateral is
 against, it keeps your orders that only reduce risk and tries again at
 the next mark; a loss beyond the account's cash is covered by the run's
 insurance fund. The web app says so above the positions, in Margin and
-risk and in Account events. Prices also move with the order flow: a
+risk and in Account events. When the fund cannot cover the loss, the
+venue closes positions of other accounts against it (auto-deleveraging,
+ADL): each of those accounts has its orders on that instrument
+cancelled, and its position closed in part or in full at a price it did
+not choose, which may not be the mark. The web app then shows a notice
+on every screen with the position, the quantity and the price (the cash
+of the close over its quantity). With more than five positions it
+lists the last five closed, and "Show all" opens the rest. It stays after a reload and into the
+next run until you choose Dismiss; logging out removes it too. Prices also move with the order flow: a
 large market order moves the index, and with it every quote, by about
 10 bp per 1,000 XYZ with the usual market makers, less when they offer
 more, and the move fades over a few minutes; however

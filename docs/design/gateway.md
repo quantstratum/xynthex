@@ -3645,8 +3645,14 @@ Building the client showed what the list above left open:
   A client that orders by `seq` sees one consistent state.
 - `adlClose` and `liquidationStatus` also go to the account view, in the
   same JSON as the reports and with the same `acctSeq`, so an account
-  with no open session still sees its liquidation; a client with both
-  applies each `acctSeq` once.
+  with no open session still sees its liquidation (QA P74). An `adlClose`
+  is written before the `position` it causes. A connection with a session
+  and the view hears each once, as it does `positionModeChanged`; a
+  client with two connections, or one that asks for a recovery, applies
+  each `acctSeq` once. They are events: a snapshot holds the last
+  liquidation status and the positions left, not the closes, which a
+  client that was away reads with `GET /api/v1/fills?adl=true` or, in a
+  session, `reportReplayRequest`.
 
 **Account views** need the account's token and no session (section
 8.4). `{"type":"subscribe","id":n,"scope":"account"}` sends a snapshot
@@ -3662,8 +3668,9 @@ client's floor:
 - open orders: built from the account's `Accepted`, `Replaced`, `Fill`
   and `Done` outputs, with owner session (0 for liquidation), price,
   open and filled lots;
-- fills: the account's `Fill` outputs, as the `fill` reports, each with
-  its `fee` (XM8-14);
+- no fills: they are the `fill` reports of a session, or
+  `GET /api/v1/fills`;
+- ADL closes and liquidation records, as their reports;
 - positions: per instrument, `lots` (signed), from the account's
   `Fill`, `AdlClose` and expiry settlement outputs. No cash figure per
   instrument: a futures or perpetual fill posts no cash (ECON 10.3), its

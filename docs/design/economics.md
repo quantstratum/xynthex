@@ -2053,7 +2053,8 @@ order of its outputs. This section states the money.
 The live market (the `serve` presets `seconds`, `short` and
 `continuous`, feat/liquidation-impact) runs it with `liq.target`
 `MaintenanceBuffer`, `liq.max_slippage` 0.01 (not the default of 0.05),
-`liq.option_max_slippage` 0.05, `liq.max_levels` 10, the
+`liq.option_max_slippage` 0.05, `liq.bankrupt_wait` 30 s,
+`liq.max_levels` 10, the
 `largest-mm` order, an `INSURANCE` endowment of 1,000,000 USDC posted
 at each run's `t_0` and `adl.max_shift` 0.10 (ADR 0014 section 4.2).
 The fund is a run's and is not carried; the accounts' balances and
@@ -2122,8 +2123,18 @@ to deleverage: `Uncovered`. A solvent account (`equity >= 0`) below
 instant, with no escalation: if its equity falls until the shortfall
 exceeds the fund, `Y > 0` and auto-deleveraging closes it.
 
-**Auto-deleveraging (ADL).** It runs only when `Y > 0`, the integer
-part of the shortfall the whole fund cannot cover.
+**With `liq.bankrupt_wait`** (the live market; ADR 0014 section 5.1) the
+residuals come after the plans of every due account, on one picture of the
+shortfalls and of the free fund. If the fund covers them together, an account
+with positions whose shortfall has lasted the wait is closed by ADL with
+`Y = 0`, at the marks, the fund paying `X`; the time with `X = 0` is not
+counted, and erases the count only after a whole wait. If it does not, every
+account with `X > 0` is settled at once with its share
+`floor(free * X / sum of X)`, the quanta left going one each in account
+order, and ADL runs with `Y` the rest of its `X`.
+
+**Auto-deleveraging (ADL).** Without `liq.bankrupt_wait` it runs only when
+`Y > 0`, the integer part of the shortfall the whole fund cannot cover.
 
 - **Trigger.** All futures, perp and option positions of `L` are closed
   in the same input, by `InstrumentId`. Spot has no position and is

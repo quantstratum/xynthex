@@ -3995,8 +3995,8 @@ mod tests {
     /// simulated clock of the one before (soft continuity), but its funding
     /// was armed `H` after its own start, so no run ever funded and the
     /// countdown restarted at every run. The preset funds on the epoch grid
-    /// of `H` (ECON 15.3) and records it (fundamental block version 24
-    /// around 22, which funds on the grid as those from 14 on):
+    /// of `H` (ECON 15.3) and records it (fundamental block version 26
+    /// around 24 and 22, which funds on the grid as those from 14 on):
     /// over consecutive 20 minute runs continued from their carries, the
     /// next funding instant stays put and the countdown goes down from run
     /// to run. From 09:00 every 21st run ends on a grid instant, which it
@@ -4034,8 +4034,8 @@ mod tests {
             .expect("manifest")
             .fundamental
             .version,
-            crate::run_files::RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE,
-            "recorded, so a replay rebuilds the grid, the makers, the takers, their activity, the desks' terms, the transient impact and the slippage cap of options"
+            crate::run_files::RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT,
+            "recorded, so a replay rebuilds the grid, the makers, the takers, their activity, the desks' terms, the transient impact, the slippage cap of options and the bound on a shortfall"
         );
         // The first run, at the preset's 09:00 UTC: the next grid instant
         // is 16:00, not 17:00.

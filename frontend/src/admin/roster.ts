@@ -670,6 +670,19 @@ export function lowInventory(now: number | null, next: number, start = 'The'): s
         : `${lots(now)} in this run and ${lots(next)} from the next`;
   return `${start} inventory limits on each future add up to ${sums}. ${WHY_LOW}`;
 }
+/** Whether a save changed a market maker of the futures: from `was` to `now`, in the next run or in this one. */
+export function changedInventory(was: Roster, now: Roster): boolean {
+  const makers = (actors: readonly Entry[]) =>
+    actors
+      .filter((e) => futureLimit(e.actor) > 0)
+      .map((e) => JSON.stringify(e))
+      .sort()
+      .join();
+  return (
+    makers(was.actors) !== makers(now.actors) ||
+    makers(was.running.actors) !== makers(now.running.actors)
+  );
+}
 /** The same once `e` is as typed, for the form of a market maker of the futures. */
 export function lowInventoryWith(roster: Roster, e: Entry): string | null {
   const was = [...roster.actors, ...roster.running.actors].filter((a) => a.id === e.id);

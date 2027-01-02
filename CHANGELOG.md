@@ -25,6 +25,43 @@ the project uses [Semantic Versioning](https://semver.org/).
   move it either. A build before this one refuses the runs of this one; a run recorded before replays as it ran (QA P75,
   P76).
 
+## [1.2.124] - 2027-01-02
+
+### Added
+
+- The web app says when auto-deleveraging (ADL) closes a position of yours, on every screen and until you dismiss it: the
+  position, how much was closed and at what price, that your orders on that instrument were cancelled, and that a hedge
+  may have lost one side. Closes of the same position are added up, and with more than five positions "Show all" opens
+  the rest. It was only a line in Account events.
+
+### Changed
+
+- In the live market an account with positions stays at most 30 s below zero. Then auto-deleveraging closes them at the
+  mark and the insurance fund pays what is missing. Before, an account whose positions no book closed stayed below zero
+  for minutes with nothing paid. A return above zero for less than 30 s does not start the count again (ADR 0014,
+  section 5.1; QA P71).
+- When the insurance fund does not cover every account below zero together, they are closed at once and share it in
+  proportion to what each is missing, where the first in account order took it all (QA P71).
+- A run of the live market writes version 26 of the manifest's fundamental block, and a checkpoint with an account below
+  zero is schema 4. A build before this one refuses both. A run recorded before replays without the bound.
+
+### Fixed
+
+- The audit log of the admin panel says of "Apply now" what changed in the run, where it said what changed from the
+  saved actors. What such a change only saves is said once and apart, with "next run"; the CSV has it as "configured for
+  the next run".
+
+## [1.2.123] - 2027-01-01
+
+### Fixed
+
+- A WebSocket connection subscribed to the account with no order session gets `adlClose` and `liquidationStatus`, as
+  the gateway design says: it saw its position change with no reason. One with both hears each once.
+- In Actors, Accounts and the audit log of the admin panel, closing or saving a detail opened while another was open
+  leaves the focus on its own row, where it went to the row of the first one.
+- The message of a save that changes a market maker of the futures warns too when their inventory limits add up to too
+  little, and screen readers hear it and the warning of the form. A limit that is not valid shows no warning.
+
 ## [1.2.122] - 2027-01-01
 
 ### Added

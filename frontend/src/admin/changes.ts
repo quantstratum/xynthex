@@ -115,7 +115,7 @@ export function changedOf(c: ActorChange): readonly Changed[] {
 }
 
 /** Those that come, go, or are turned on or off, together. */
-export const movedOf = ({ actors }: RosterChange) => {
+export const movedOf = (actors: readonly ActorChange[]) => {
   const names = (label: string, is: (c: ActorChange) => boolean) => ({
     label,
     names: actors.filter(is).map((c) => c.actor),
@@ -132,6 +132,13 @@ export const movedOf = ({ actors }: RosterChange) => {
 export const cutText = (cut: number) =>
   `${grouped(cut)} more ${cut === 1 ? 'change was' : 'changes were'} not kept: too many at once`;
 
+/** What changes, and then what is saved for the next runs only, with the words that say so. */
+export const partsOf = ({ actors, saved = [] }: RosterChange) =>
+  [
+    { actors, when: '' },
+    { actors: saved, when: 'next run' },
+  ].filter((p) => p.actors.length > 0);
+
 /** The most of a list a line says. */
 const MOST = 3;
 const some = (all: readonly string[], join: string) =>
@@ -141,20 +148,24 @@ const some = (all: readonly string[], join: string) =>
 
 /** The change in a few lines, each actor named once: an only one, by the entry. */
 export function summary(change: RosterChange): readonly string[] {
-  const only = change.actors.length === 1 && change.cut === 0;
-  const configured = change.actors
-    .map((c) => ({ c, changed: changedOf(c) }))
-    .filter((a) => a.changed.length > 0);
-  const lines = [
-    ...movedOf(change).map((g) => `${g.label}${only ? '' : ` ${some(g.names, ', ')}`}`),
-    ...configured.map(
-      ({ c, changed }) =>
-        `${only ? '' : `${c.actor}: `}${some(
-          changed.map(([label, values]) => `${label} ${values}`),
-          '; ',
-        )}`,
-    ),
-  ];
+  const parts = partsOf(change);
+  const names = new Set(parts.flatMap((p) => p.actors.map((c) => c.actor)));
+  const only = names.size === 1 && parts.every((p) => p.actors.length === 1) && change.cut === 0;
+  const lines = parts.flatMap(({ actors, when }) =>
+    [
+      ...movedOf(actors).map((g) => `${g.label}${only ? '' : ` ${some(g.names, ', ')}`}`),
+      ...actors
+        .map((c) => ({ c, changed: changedOf(c) }))
+        .filter((a) => a.changed.length > 0)
+        .map(
+          ({ c, changed }) =>
+            `${only ? '' : `${c.actor}: `}${some(
+              changed.map(([label, values]) => `${label} ${values}`),
+              '; ',
+            )}`,
+        ),
+    ].map((line) => (when === '' ? line : `${line} (${when})`)),
+  );
   const more = lines.length - MOST;
   return [
     ...lines.slice(0, MOST),

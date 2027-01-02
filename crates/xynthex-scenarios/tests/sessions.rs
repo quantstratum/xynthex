@@ -1228,6 +1228,7 @@ fn an_external_account_is_liquidated() {
         max_levels: 10,
         target: Target::Maintenance,
         order: xynthex_core::liquidation::Order::LargestMm,
+        bankrupt_wait: None,
     });
     cfg.external = vec![external(1_000_000_000_000)];
     let perp = xynthex_types::InstrumentId(1);

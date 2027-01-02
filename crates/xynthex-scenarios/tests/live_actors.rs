@@ -24,7 +24,7 @@ use xynthex_scenarios::rfull::{
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::roster::{RosterStore, restore_roster};
 use xynthex_scenarios::run_files::{
-    RFULL_CONFIG_SCHEMA_MARKET_RESERVES, RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE, fingerprint_input,
+    RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT, RFULL_CONFIG_SCHEMA_MARKET_RESERVES, fingerprint_input,
     replay_any, rfull_config_of, rfull_manifest, write_rfull_run,
 };
 use xynthex_types::{AccountId, Decimal, Seq, SimTime};
@@ -49,7 +49,7 @@ fn only_a_run_with_reserves_records_them() {
     let before = rfull_manifest(&none, fingerprint_input()).expect("manifest");
     assert_eq!(
         before.fundamental.version,
-        RFULL_CONFIG_SCHEMA_OPTION_SLIPPAGE
+        RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT
     );
     let cfg = with(60, Reserves::LIVE);
     let m = rfull_manifest(&cfg, fingerprint_input()).expect("manifest");

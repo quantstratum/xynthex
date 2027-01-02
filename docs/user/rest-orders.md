@@ -300,6 +300,23 @@ WebSocket `adlClose` reports (`type` tells the two apart):
 curl -s -H "$auth" "$BASE/api/v1/fills?adl=true" | jq '.fills[] | select(.type == "adlClose")'
 ```
 
+Auto-deleveraging can close part or all of your position when an account on
+the other side is below zero and the book does not close it, in the live
+market after 30 s, or at once when the insurance fund does not cover every
+such account. You did not send an order and you get no fill, so watch for the
+message that tells you:
+
+| Interface | The close |
+|---|---|
+| WebSocket, the order session | `adlClose`, with `instrument`, `side`, `lots`, the `position` you are left with, `cash` and `atMark` (`true`: closed at the mark) |
+| FIX | an execution report (`35=8`) with `150=F` and `58=AutoDeleverage` |
+| SBE | `AdlClose` |
+| REST | `type` `adlClose` in `/api/v1/fills?adl=true` |
+
+Your resting orders on that instrument are cancelled first, with the reason
+`autoDeleverage`. If the position was a hedge, its other leg stays open and
+your exposure can change sign: read `position` and hedge again.
+
 Fills of an earlier run. The page above is the current run's; the
 server also keeps every run's fills per account in its history store,
 so you can audit cash that moved in a run that ended. `GET

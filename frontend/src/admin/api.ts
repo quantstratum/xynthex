@@ -49,7 +49,10 @@ export interface ActorChange {
 
 /** What a change of the actors changes, and how much of it was not kept. */
 export interface RosterChange {
+  /** Of a change of the run under way, from what it ran. */
   readonly actors: readonly ActorChange[];
+  /** What such a change saves for the next runs beyond that. */
+  readonly saved?: readonly ActorChange[];
   readonly cut: number;
 }
 

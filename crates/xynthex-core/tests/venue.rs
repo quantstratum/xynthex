@@ -566,6 +566,7 @@ fn liq(target: Target) -> LiquidationParams {
         max_levels: 10,
         target,
         order: xynthex_core::liquidation::Order::LargestMm,
+        bankrupt_wait: None,
     }
 }
 
@@ -1332,10 +1333,19 @@ fn adl_run_on(
     shift: Decimal,
     trades: &[(AccountId, AccountId, InstrumentId, u64)],
 ) -> Run {
+    adl_run_liq(liq(Target::Maintenance), grants, fund, shift, trades)
+}
+
+/// [`adl_run_on`] under `params`.
+fn adl_run_liq(
+    params: LiquidationParams,
+    grants: &[(AccountId, i128, i128)],
+    fund: i128,
+    shift: Decimal,
+    trades: &[(AccountId, AccountId, InstrumentId, u64)],
+) -> Run {
     let (v, setter) = venue_custom(grants, fund);
-    let v = v
-        .with_liquidation(liq(Target::Maintenance))
-        .with_adl_max_shift(shift);
+    let v = v.with_liquidation(params).with_adl_max_shift(shift);
     let mut r = Run {
         v,
         setter,
@@ -1765,6 +1775,311 @@ fn the_earmark_is_released_on_recovery() {
         set: false,
     }));
     assert_eq!(r.fund(), 100 * USDC);
+}
+
+/// `liq.*` with the live bound on a shortfall, 30 s.
+fn waiting() -> LiquidationParams {
+    LiquidationParams {
+        bankrupt_wait: Some(dur(30)),
+        ..liq(Target::Maintenance)
+    }
+}
+
+/// The grants and trades of the P71 cases: `L` and `D` short ten of the
+/// perpetual each against `C1`, which at 300 leaves each 1,000 USDC short.
+const SHORTS: [(AccountId, i128, i128); 3] =
+    [(L, 1_000 * USDC, 0), (D, 1_000 * USDC, 0), (C1, RICH, 0)];
+
+/// A run of `L` alone short, with 5,000 USDC in the fund.
+fn one_short(params: LiquidationParams) -> Run {
+    let trades = [(L, C1, PERP, 10)];
+    adl_run_liq(params, &SHORTS, 5_000 * USDC, dec!(0.1), &trades)
+}
+
+/// A run of `L` and `D` short, with `fund` quanta in the fund.
+fn two_shorts(params: LiquidationParams, fund: i128) -> Run {
+    let trades = [(L, C1, PERP, 10), (D, C1, PERP, 10)];
+    adl_run_liq(params, &SHORTS, fund, dec!(0.5), &trades)
+}
+
+/// The marks of `t` at `value`, the views and the pass if one is due.
+fn view_at(r: &mut Run, t: u64, value: Decimal) -> Vec<VenueOutput> {
+    marks_at(r, t, value);
+    views_at(r, t).1
+}
+
+/// QA P71: an account below zero that no book closes is closed by
+/// auto-deleveraging after `liq.bankrupt_wait`, at the mark, the fund paying
+/// its whole shortfall. Without the bound it stays open.
+#[test]
+fn an_account_below_zero_for_the_wait_is_closed_at_the_mark() {
+    for bounded in [false, true] {
+        let params = if bounded {
+            waiting()
+        } else {
+            liq(Target::Maintenance)
+        };
+        let mut r = one_short(params);
+        let out = r.liquidate(2);
+        assert_eq!(outcome_of(&out, L), Some(Outcome::Open));
+        let x = r.x(L);
+        // The loss of 2,000 less the 1,000 it had and a maker's rebate.
+        assert_eq!(x, 1_000 * USDC - 100_000);
+        let out = view_at(&mut r, 31, dec!(300));
+        assert_eq!(outcome_of(&out, L), Some(Outcome::Open), "29 s");
+        assert_eq!((r.q(L, PERP), r.fund()), (-10, 5_000 * USDC));
+        let (before, gain) = (r.cash(C1), 2_000 * USDC);
+        let out = view_at(&mut r, 32, dec!(300));
+        if !bounded {
+            assert_eq!(outcome_of(&out, L), Some(Outcome::Open));
+            assert_eq!(r.q(L, PERP), -10);
+            continue;
+        }
+        let adl = adl_of(&out).unwrap();
+        assert_eq!((adl.y, adl.y_prime), (0, 0), "at the mark");
+        // Both sides are told so, and the counterparty is solvent (QA N269).
+        assert!(adl.lines.iter().all(|l| l.at_mark));
+        let fills = out.iter().filter_map(|o| match o {
+            VenueOutput::Core(CoreOutput::AdlClose(f)) => Some(f.at_mark),
+            _ => None,
+        });
+        assert_eq!(fills.collect::<Vec<_>>(), [true, true]);
+        assert_eq!(outcome_of(&out, L), Some(Outcome::ClosedByAdl));
+        assert_eq!((r.q(L, PERP), r.cash(L)), (0, 0));
+        assert_eq!(r.fund(), 5_000 * USDC - x);
+        // The counterparty gets its gain at the mark, whole, and its basis.
+        assert!(r.cash(C1) - before >= gain, "{}", r.cash(C1) - before);
+        assert!(r.v.in_liquidation().is_empty());
+    }
+}
+
+/// QA P71: a mark that lifts the account above zero for an instant does not
+/// start the wait again; a whole wait above zero does.
+#[test]
+fn a_blink_above_zero_does_not_start_the_wait_again() {
+    let mut r = one_short(waiting());
+    r.liquidate(2);
+    view_at(&mut r, 20, dec!(150));
+    assert!(r.v.in_liquidation().is_empty(), "recovered for an instant");
+    for t in [21, 32] {
+        let out = view_at(&mut r, t, dec!(300));
+        assert_eq!(outcome_of(&out, L), Some(Outcome::Open), "{t}");
+    }
+    // 18 s below zero before the blink and 12 after it.
+    let out = view_at(&mut r, 33, dec!(300));
+    assert_eq!(outcome_of(&out, L), Some(Outcome::ClosedByAdl));
+
+    let mut r = one_short(waiting());
+    r.liquidate(2);
+    view_at(&mut r, 20, dec!(150));
+    view_at(&mut r, 50, dec!(150));
+    for t in [51, 80] {
+        let out = view_at(&mut r, t, dec!(300));
+        assert_eq!(outcome_of(&out, L), Some(Outcome::Open), "{t}");
+    }
+    let out = view_at(&mut r, 81, dec!(300));
+    assert_eq!(outcome_of(&out, L), Some(Outcome::ClosedByAdl));
+}
+
+/// QA P71: two accounts the fund covers one by one and not together are both
+/// closed at once, and share it in proportion, the odd quantum to the first.
+/// Each alone against the whole fund, both stayed open.
+#[test]
+fn accounts_the_fund_does_not_cover_together_share_it() {
+    let fund = 1_500 * USDC + 1;
+    let mut r = two_shorts(liq(Target::Maintenance), fund);
+    let out = r.liquidate(2);
+    for a in [L, D] {
+        assert_eq!(outcome_of(&out, a), Some(Outcome::Open));
+    }
+    assert_eq!(r.fund(), fund);
+
+    let mut r = two_shorts(waiting(), fund);
+    let out = r.liquidate(2);
+    let adls: Vec<_> = records(&out)
+        .into_iter()
+        .filter_map(|x| match x {
+            LiquidationRecord::Adl(a) => Some((a.account, a.y)),
+            _ => None,
+        })
+        .collect();
+    // Each is 999.9 USDC short, and gets half of the fund.
+    let y = 249_900_000;
+    assert_eq!(adls, vec![(L, y - 1), (D, y)]);
+    assert_eq!(r.fund(), 0);
+    for a in [L, D] {
+        assert_eq!(outcome_of(&out, a), Some(Outcome::ClosedByAdl));
+        assert_eq!((r.q(a, PERP), r.cash(a)), (0, 0));
+    }
+
+    // A fund that covers both waits for the book.
+    let mut r = two_shorts(waiting(), 2_000 * USDC);
+    let out = r.liquidate(2);
+    for a in [L, D] {
+        assert_eq!(outcome_of(&out, a), Some(Outcome::Open));
+    }
+}
+
+/// What the pair `L` (short 1,000 lots of the future) and `C1` (long them)
+/// makes in all when their friend `C2` keeps quoting the future as far above
+/// its mark as the price band admits, what the fund pays, and when `L` is
+/// closed. The index is at `index` from 2 s, and with `offer`, `C1` offers
+/// its position 1 % over the mark at that second.
+fn pushed(
+    params: LiquidationParams,
+    index: Decimal,
+    offer: Option<u64>,
+) -> (i128, i128, Option<u64>) {
+    let grants = [(L, 120 * USDC, 0), (C1, RICH, 0), (C2, RICH, 0)];
+    let (v, setter) = venue_custom(&grants, 5_000 * USDC);
+    let mut r = Run {
+        v: v.with_liquidation(LiquidationParams {
+            max_slippage: dec!(0.01),
+            ..params
+        }),
+        setter,
+        seq: 0,
+        log: Vec::new(),
+    };
+    let collars = specs().into_iter().map(|s| (s, Ticks(1_000_000))).collect();
+    r.step(sec(0), VenueInput::Step(VenueStep::Listing(collars)));
+    marks_at(&mut r, 1, dec!(100));
+    let start = r.cash(L) + r.cash(C1);
+    let open = |a, side, tif| order(a, 1, FUT, side, 10_000, 1_000, tif);
+    r.step(sec(1), open(L, Side::Sell, Tif::Gtc));
+    r.step(sec(1), open(C1, Side::Buy, Tif::Ioc));
+    assert_eq!(r.q(L, FUT), -1_000);
+    let ticks = |px: Decimal| -> u128 { (px / dec!(0.01)).floor().to_string().parse().unwrap() };
+    let mut closed = None;
+    let mut quotes = None;
+    for t in 2..115 {
+        marks_at(&mut r, t, index);
+        let at = ticks(r.mark(FUT) * dec!(1.045));
+        quotes = Some(match quotes {
+            None => {
+                let quote = |cl, side, px| order(C2, cl, FUT, side, px, 10, Tif::Gtc);
+                let ask = accepted(&r.step(sec(t), quote(2, Side::Sell, at + 10)));
+                (ask, accepted(&r.step(sec(t), quote(3, Side::Buy, at))))
+            }
+            Some((ask, bid)) => {
+                r.step(sec(t), replace(C2, ask, at + 10, 10));
+                r.step(sec(t), replace(C2, bid, at, 10));
+                (ask, bid)
+            }
+        });
+        if offer == Some(t) {
+            // `C2` steps down first, so as not to buy it itself.
+            if let Some((_, bid)) = quotes.take() {
+                r.step(sec(t), replace(C2, bid, 10_000, 10));
+            }
+            let ask = ticks(r.mark(FUT) * dec!(1.01));
+            r.step(sec(t), order(C1, 4, FUT, Side::Sell, ask, 1_000, Tif::Gtc));
+        }
+        views_at(&mut r, t);
+        if closed.is_none() && r.q(L, FUT) == 0 {
+            closed = Some(t);
+        }
+        if offer == Some(t) {
+            break;
+        }
+    }
+    let (mark, limit) = (r.mark(FUT), index * dec!(1.01));
+    assert!(mark > limit, "the push moves the mark: {mark}");
+    assert_eq!(r.q(C2, FUT), 0);
+    // What is still open is worth its price with no push.
+    let held = |a| r.v.exchange().ledger().upnl(a, FUT, index).unwrap().get();
+    let pair = r.cash(L) + held(L) + r.cash(C1) + held(C1) - start;
+    (pair, 5_000 * USDC - r.fund(), closed)
+}
+
+/// QA P71, the rules of N32: two accounts of one user, one short and one long,
+/// with the mark of a thin book held high for longer than the wait. From its
+/// initial margin of 10 % the push alone does not take the short below zero (a
+/// basis is clamped to 5 % of the index). After a move that spent its margin the
+/// fund pays, and the close at the mark pays the pair no more than the same
+/// push already did through the book, by an offer within the slippage cap.
+#[test]
+fn a_held_mark_pays_a_pair_no_more_than_the_book_did() {
+    let old = liq(Target::Maintenance);
+    let (_, paid, closed) = pushed(waiting(), dec!(100), None);
+    assert_eq!((paid, closed), (0, None), "the push alone");
+    let (_, paid, closed) = pushed(old, dec!(111), None);
+    assert_eq!((paid, closed), (0, None), "no offer and no bound");
+    let (by_adl, paid_adl, at) = pushed(waiting(), dec!(111), None);
+    assert!(at.is_some());
+    let (by_book, paid_book, at_book) = pushed(old, dec!(111), at);
+    assert_eq!(at, at_book);
+    assert!(paid_adl > 0);
+    assert!(paid_adl <= paid_book, "{paid_adl} {paid_book}");
+    assert!(by_adl <= by_book, "{by_adl} {by_book}");
+}
+
+/// The venue of [`two_shorts`] before its first input.
+fn two_shorts_fresh(params: LiquidationParams) -> (Venue, BookClockSetter) {
+    let (v, setter) = venue_custom(&SHORTS, 5_000 * USDC);
+    let v = v.with_liquidation(params).with_adl_max_shift(dec!(0.5));
+    (v, setter)
+}
+
+/// QA P71: the clock is in the checkpoint (schema 4), so a run cut at any
+/// instant closes the same accounts at the same one. A venue without the
+/// bound refuses it, and one with the bound reads a checkpoint without a
+/// clock as no time below zero.
+#[test]
+fn a_checkpoint_keeps_the_time_below_zero() {
+    let mut r = two_shorts(waiting(), 5_000 * USDC);
+    assert_eq!(r.v.checkpoint(header()).unwrap().header.schema, 1);
+    r.liquidate(2);
+    view_at(&mut r, 20, dec!(150));
+    view_at(&mut r, 21, dec!(300));
+    let meta = SegmentMeta {
+        t_end: sec(21),
+        ..header()
+    };
+    let written = r.v.checkpoint(meta).unwrap();
+    assert_eq!(written.header.schema, 4);
+    let (read, _) = Checkpoint::from_file(&written.to_file().unwrap().0).unwrap();
+    let (v, mut setter) = two_shorts_fresh(liq(Target::Maintenance));
+    setter.set(sec(21)).unwrap();
+    let refused = v.restore(&read).err().map(|e| e.to_string());
+    assert!(
+        refused
+            .as_ref()
+            .is_some_and(|e| e.contains("liq.bankrupt_wait")),
+        "{refused:?}"
+    );
+    let out = view_at(&mut r, 33, dec!(300));
+    for a in [L, D] {
+        assert_eq!(outcome_of(&out, a), Some(Outcome::ClosedByAdl));
+    }
+    assert_eq!(r.v.checkpoint(header()).unwrap().header.schema, 1);
+    let cuts = split_at_every_instant(|| two_shorts_fresh(waiting()), &r.log, &r.v);
+    assert!(cuts >= 5, "{cuts}");
+
+    // Written by a venue that had no clock to keep.
+    let mut old = two_shorts(liq(Target::Maintenance), 5_000 * USDC);
+    old.liquidate(2);
+    let meta = SegmentMeta {
+        t_end: sec(2),
+        ..header()
+    };
+    let written = old.v.checkpoint(meta).unwrap();
+    assert_eq!(written.header.schema, 1);
+    let (v, mut setter) = two_shorts_fresh(waiting());
+    setter.set(sec(2)).unwrap();
+    let v = v.restore(&written).unwrap();
+    let mut r = Run {
+        v,
+        setter,
+        seq: old.seq,
+        log: Vec::new(),
+    };
+    for t in [3, 32] {
+        let out = view_at(&mut r, t, dec!(300));
+        assert_eq!(outcome_of(&out, L), Some(Outcome::Open), "{t}");
+    }
+    let out = view_at(&mut r, 33, dec!(300));
+    assert_eq!(outcome_of(&out, L), Some(Outcome::ClosedByAdl));
 }
 
 /// The orders of `out` the exchange refused.
