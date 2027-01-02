@@ -436,7 +436,7 @@ fn actors_stop_close_and_come_back() {
                 let doc = now(s, &off, |a| set(a, &off, false));
                 assert_eq!(doc["revision"], "1");
                 assert_eq!(doc["live"]["waiting"], json!([]));
-                assert_eq!(state(s, "mm-perp-4")["state"], "changing");
+                assert_eq!(state(s, "mm-perp-3")["state"], "changing");
                 assert!(s.keep_and_take(0, None, &[]).is_err(), "an older revision");
                 // One that runs is not closing anything.
                 assert!(invalid(s.close(1, "mm-perp-2")));
@@ -446,19 +446,19 @@ fn actors_stop_close_and_come_back() {
         (
             26,
             Box::new(move |s| {
-                let at_work = state(s, "mm-perp-4");
+                let at_work = state(s, "mm-perp-3");
                 assert_eq!(at_work["state"], "closing", "{at_work}");
                 assert_ne!(at_work["of"], "0");
-                assert_eq!(s.close(0, "mm-perp-4"), Err(RosterRefused::Stale));
-                s.close(1, "mm-perp-4").expect("closes the rest");
-                assert_eq!(state(s, "mm-perp-4")["atOnce"], true);
+                assert_eq!(s.close(0, "mm-perp-3"), Err(RosterRefused::Stale));
+                s.close(1, "mm-perp-3").expect("closes the rest");
+                assert_eq!(state(s, "mm-perp-3")["atOnce"], true);
             }),
         ),
         (
             40,
             Box::new(move |s| {
-                assert_eq!(state(s, "mm-perp-4")["state"], "off");
-                assert!(invalid(s.close(1, "mm-perp-4")));
+                assert_eq!(state(s, "mm-perp-3")["state"], "off");
+                assert!(invalid(s.close(1, "mm-perp-3")));
                 // One that is off, and one that may be closing still.
                 let back = ["mm-perp-4", "mm-perp-3", "limit-1"];
                 now(s, &back, |a| set(a, &back, true));
