@@ -1313,12 +1313,12 @@ redox_syscall 0.9.5
   repository: https://gitlab.redox-os.org/redox-os/kernel
   files: LICENSE [text efcfee7981ff]
 
-risk-core 0.8.0
+risk-core 0.8.1
   license: MIT
   repository: https://github.com/joaquinbejar/risk-rs
   files: LICENSE [text 49a263bf7915]
 
-risk-rs 0.8.0
+risk-rs 0.8.1
   license: MIT
   repository: https://github.com/joaquinbejar/risk-rs
   files: LICENSE [text 49a263bf7915]
