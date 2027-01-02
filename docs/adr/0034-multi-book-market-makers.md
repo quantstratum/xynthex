@@ -1,6 +1,8 @@
 # ADR 0034: market makers of several books
 
-Status: accepted (31 December 2026). Extends ADR 0033 section 3.
+Status: accepted (31 December 2026). Extends ADR 0033 section 3. The actors of the
+build in section 7 and the first point of "Not done" are as they were before ADR
+0035, which changes the linear makers, the large orders and the arbitrageurs.
 
 ## Context
 
@@ -143,7 +145,8 @@ N240). There were three causes:
   it after 0.09 XYZ, a fifth of those 5 bps. Also, a requote after 5 s ran at the
   first mark of a step, before the other marks of that step had arrived. Now a
   desk requotes a series when its own mark moved by half of its half spread since
-  its last quote, and a requote of all waits for the marks of the step.
+  its last quote, and a requote of all waits for the marks of the step. ADR 0035
+  (section 5) adds a second reason: its mark is outside its own resting quotes.
 - The quotes leaned past the mark. With a skew of five half spreads, two fills of
   a series took both its quotes to one side of it. The skew is now the half
   spread, so at the limit the mark is at the edge. Another desk can lean

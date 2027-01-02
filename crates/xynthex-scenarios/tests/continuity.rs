@@ -14,7 +14,7 @@ use xynthex_scenarios::rfull::{
 };
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::run_files::{
-    RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT, fingerprint_input, replay_any, resim, write_rfull_run,
+    RFULL_CONFIG_SCHEMA_MARKET_FAIR, fingerprint_input, replay_any, resim, write_rfull_run,
 };
 use xynthex_scenarios::serve::{
     AFTER_EXPIRY, CARRY_FILE, Carry, Continued, ServeConfig, continue_from_carry, parse_config,
@@ -124,6 +124,10 @@ fn a_run_after_an_expiry_skip_quotes_options() {
     cfg.scenario.allow_roll = false;
     // As the presets that do not roll: no taker profile nor market maker of
     // several books, and so no transient impact (recorded beside the population's desks).
+    // A maker with a weight of the fair price and the basis rule of the futures
+    // need the roll too (ADR 0035).
+    cfg.scenario.market = Some(xynthex_scenarios::rfull::MarketProfile::LAYERED);
+    cfg.scenario.futures_basis = None;
     cfg.scenario.takers = None;
     cfg.scenario.desks = Vec::new();
     cfg.scenario.feedback = xynthex_driver::fundamental::Feedback::Exogenous;
@@ -155,6 +159,10 @@ fn an_unlisted_expiry_does_not_move_the_start() {
     cfg.scenario.allow_roll = false;
     // As the presets that do not roll: no taker profile nor market maker of
     // several books, and so no transient impact (recorded beside the population's desks).
+    // A maker with a weight of the fair price and the basis rule of the futures
+    // need the roll too (ADR 0035).
+    cfg.scenario.market = Some(xynthex_scenarios::rfull::MarketProfile::LAYERED);
+    cfg.scenario.futures_basis = None;
     cfg.scenario.takers = None;
     cfg.scenario.desks = Vec::new();
     cfg.scenario.feedback = xynthex_driver::fundamental::Feedback::Exogenous;
@@ -271,15 +279,15 @@ fn run_funded(cfg: &RFullConfig) -> (RFullRun, Vec<SimTime>) {
     (live, hub.0)
 }
 
-/// The run's record replays and re-simulates to its hashes, at version 26
-/// (the bound on a shortfall, around the slippage cap of options and version 22: the preset has a roster of makers, one of them on the options with its
+/// The run's record replays and re-simulates to its hashes, at version 25
+/// (the preset has a roster of makers, with a weight of the fair price, around the bound on a shortfall and the slippage cap of options, one of them on the options with its
 /// hedge, and a taker population with its market activity, its arbitrage
 /// desks' terms and its value agents, and the bounded transient order flow
 /// impact).
 fn replays(runs: &Path, name: &str, cfg: &RFullConfig, live: &RFullRun) {
     let dir = runs.join(name);
     let m = write_rfull_run(&dir, cfg, live, fingerprint_input()).unwrap();
-    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT);
+    assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_FAIR);
     assert!(
         replay_any(&dir, &fingerprint_input(), false).is_ok(),
         "{name}"

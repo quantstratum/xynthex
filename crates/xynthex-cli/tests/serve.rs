@@ -255,7 +255,7 @@ fn the_configuration_file_reads_and_names_a_wrong_field() {
     assert_eq!(cfg.scenario.external_feeds.len(), 1);
     // XM8-26: `seconds` and `short` carry the market profile, the other
     // presets none.
-    let profile = Some(xynthex_scenarios::rfull::MarketProfile::LAYERED);
+    let profile = Some(xynthex_scenarios::rfull::MarketProfile::ACTIVE);
     assert_eq!(cfg.scenario.market, profile);
     let text = config_json(&dir, "1");
     assert!(text.contains(r#""preset": "seconds""#));
@@ -2224,7 +2224,7 @@ fn a_roster_kept_in_a_run_starts_the_next_one() {
         serde_json::from_str(&body).unwrap()
     });
     let actors = state["actors"].as_array().unwrap();
-    assert_eq!(actors.len(), 105, "one maker and one trader fewer, a desk");
+    assert_eq!(actors.len(), 109, "one maker and one trader fewer, a desk");
     let has = |id: &str| actors.iter().any(|a| a["entry"] == id);
     assert!(has("retail-2") && !has("retail-1") && !has("mm-perp-7"));
     assert!(has("mm-desk-1"));

@@ -637,6 +637,7 @@ fn the_operator_reads_the_delta_a_desk_goes_by() {
         requote_move: Decimal::new(1, 3),
         requote_interval: SimDuration(5_000_000_000),
         own_move: None,
+        mark_inside: false,
     };
     let desk = DeskLayout {
         books: DeskBooks {

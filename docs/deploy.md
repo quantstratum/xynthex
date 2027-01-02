@@ -55,36 +55,34 @@ over 20 minutes of simulated time at real time speed
 (`XYNTHEX_SPEED=1`). B4 is the full instrument set on a real calendar, so
 prices, funding and option quotes read as real trading, and a run whose
 span holds an expiry settles it (ADR 0025). The `seconds` and `short` presets run with a market profile
-(`MarketProfile::LAYERED`, XM8-26): several market makers on every linear
+(`MarketProfile::ACTIVE`, ADR 0035): several market makers on every linear
 book, each its own bot and account and no two alike. The base maker of a
 book rests ten levels a side from a 1 bp half spread, sized by notional
 (about 500 USDC a level on spot, 2,500 on a future, 10,000 on the
-perpetual); the others add thin tight quotes inside it (from 0.5 bp, 1 lot
-a level on the perpetual, an inventory limit of 1,000 lots) and deep
-ladders behind it (up to 100 levels of 25 lots from 20 bp out, a limit of
-1,000,000 lots). The perpetual rests about 4,050 lots a side, 430 of them
-within 10 bp of the mark and all of them within 2.2 %, inside the 5 % price
+perpetual). The others quote from 0.5 to 1.1 bp, close enough that each of them
+trades in every run, and differ in depth, size and limit: from 3 levels of 1 lot
+and a limit of 60 lots on the perpetual to 12 levels of 66 lots and more and a
+limit of 100,000, with 900,000 more past it at the same prices. The perpetual rests about 15,500 lots a side,
+all of them within 1.9 % of the mark, inside the 5 % price
 band (ADR 0027); a maker rests a filled level again 5 to 250 ms after the
 fill, without waiting for the next mark. Option marks are at the
 fundamental's volatility (80 % at 30 days) with a skew and a term
-structure. Their takers are a mixed population (`TakerProfile::live`,
+structure. Their takers are a mixed population (`TakerProfile::active`,
 `crates/xynthex-scenarios/src/takers.rs`) rather than B4's 50 identical
-noise traders: 46 noise traders, each with its own mean gap (0.1 s to
-120 s), order size (1 to 500 lots, most of them small; the large ones are
-slow and trade spot and the futures), buy bias (350 to 650 per mille) and
+noise traders: 52 noise traders, each with its own mean gap (0.1 s to
+300 s), order size (1 to 500 lots, most of them small; six send large orders
+on spot and on one future at a time, up to 20,000 and 8,000 lots, the larger
+the rarer), buy bias (350 to 650 per mille) and
 books (perpetual, spot, futures, options or mixed), about 49 orders a
 second in all; three momentum and three mean reverting takers on the
 perpetual and spot; four limit order takers quoting at or inside the
-spread, GTC orders cancelled after 5 s to 60 s; four more parity
-arbitrageurs on other chains and four relation arbitrageurs (cash and
-carry, the perpetual basis, calendars), each with its own threshold, size
-and market data, order and report latencies from about 0.1 ms to about
-0.5 s. The arbitrageurs take at a 1 bp taker tier of their own (every
-other account pays the published schedule) and size their legs from the
-depth a package sweeps: a 20 minute run starts some 15 to 20 relation
-packages, from about its fifth to twelfth minute, most by the fastest
-calendar and perpetual basis desk (`TakerProfile::arbitrage`,
-`docs/design/scenarios.md`). The noise and limit takers' order rates follow one market activity
+spread, GTC orders cancelled after 5 s to 60 s; seven relation
+arbitrageurs (four of cash and carry, three of the perpetual basis), each with its
+own threshold, size and market data, order and report latencies from about 0.2
+ms to about 60 ms. They close what a large order opens between one book and the
+others, at a 0.25 bp taker tier of their own (every other account pays the
+published schedule), and size their legs from the depth a package sweeps. ADR
+0035 has what each of them did in measured runs. The noise and limit takers' order rates follow one market activity
 factor (`ActivitySpec::live`, `crates/xynthex-scenarios/src/activity.rs`),
 so the volume per bar varies instead of being nearly flat: a regime with a
 10 minute half life (about 0.3 to 2.5 times the average rate), bursts after
@@ -177,13 +175,17 @@ or a predicted funding rate, use:
 
 | Parameter | Presets | Default in economics.md |
 |---|---|---|
-| Half life `h` of the basis average (futures and perpetual) | 60 s | 5 min |
+| Half life `h` of the basis average, futures of `seconds` and `short` | 5 s | 5 min |
+| Furthest of that average from the forward, the same futures | 0.5% of the index | 5% |
+| Most it moves at one mark, the same futures | 0.01% of the index | no limit |
+| Half life `h` of the basis average, perpetual, and futures elsewhere | 60 s | 5 min |
 | `impact_qty` of the mark's impact prices | 1 lot | 10 lots |
 | `impact_qty` of the premium sample | 1 lot | 10 lots |
 | `mark.max_spread_bps`, the widest valid book | 300 bps | 100 bps |
 
-The clamps are the defaults: 5% of the index on a future, 3% on the
-perpetual. The mark is computed every second, and the premium is sampled
+With saved actors in which no extra market maker of the futures has a weight of the
+fair price, the futures keep 60 s and the default clamp (ADR 0035 section 6). The other clamps are the defaults: 5% of the index on
+a future elsewhere, 3% on the perpetual. The mark is computed every second, and the premium is sampled
 every 60 s (every second in the `rm3` presets).
 
 Funding follows the simulated clock, not the run: the `seconds` and
@@ -285,13 +287,15 @@ goes back to the actors of the build; to go back to `XYNTHEX_SPEED`, remove
 The actors together have a limit: about 7,300 orders a second, by the estimate
 of ADR 0034. It protects this deployment: `serve` and its verifier share 4 GB,
 and the volume keeps 20 runs. A run of 20 minutes with the actors of the build
-(4,187 by that estimate) measured 671 and 774 MB of folder and a verifier of 443
-and 493 MB, with two seeds; at the limit, at most 1.5 GB and 1.0 GB. So 20 kept
-runs take about 15 GB, and up to 30 GB at the limit. At the limit a run can
-go at about six times the clock on a shared host, with ladders of 100 levels or of
-250 (ADR 0034, section 9). A stored roster over the limit is not used: the run has
-the actors of the build and the panel says why. The runs after it have them too,
-until an administrator deactivates enough actors in one change or goes back to
+(2,718 by that estimate) measured 690 and 820 MB of folder and a verifier of 654
+and 766 MB, with two seeds. So 20 kept runs take about 16 GB. The limit is not a
+bound on the folder: with many retail traders of an order every 50 ms, a run
+under it wrote 5.6 and 7.6 GB (ADR 0035), so watch the volume after adding them.
+At the limit a run can go at about six times the clock on a shared host, with
+ladders of 100 levels or of 250 (ADR 0034, section 9). A stored roster over the
+limit is not used: the run has the actors of the build and the panel says why.
+The runs after it have them too, until an administrator deactivates enough
+actors in one change or goes back to
 "Factory settings".
 
 A change can also be applied to the run under way ("Apply now", "Remove now").

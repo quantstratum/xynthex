@@ -216,7 +216,7 @@ fn xyz(held: &[Held]) -> Decimal {
 /// starts while one goes on.
 fn endowment(cfg: &RFullConfig, spec: &ActorSpec) -> (i128, i128) {
     let cash = match spec {
-        ActorSpec::Maker(book, l) => maker_endowment(cfg, *book, l.limit),
+        ActorSpec::Maker(book, l) => maker_endowment(cfg, *book, l.most_lots()),
         ActorSpec::Desk(d) => crate::desks::desk_endowment(cfg, d),
         _ => AGENT_CASH,
     };

@@ -37,8 +37,8 @@ import styles from './Admin.module.css';
 /** What a name may be (roster.rs `named`). */
 const NAME = /^[A-Za-z0-9._-]{1,40}$/;
 const MOST = 20;
-/** The inventory limits on a future: of a maker of one book, and of one of several. */
-const LIMITS = ['limit', 'linear.limit'];
+/** What a maker may hold of a future: one of one book, and one of several. */
+const LIMITS = ['limit', 'pastLimit', 'linear.limit'];
 
 function Select({
   label,
