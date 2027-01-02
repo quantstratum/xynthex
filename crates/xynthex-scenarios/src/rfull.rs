@@ -4500,7 +4500,11 @@ impl Hooks<Control, Arrival, Delivery, Out> for RFullHooks {
                 matches!(who, Some(Who::Linear(_) | Who::Options(_) | Who::Desk(_)))
             };
             let by_delta = self.flow.as_ref().and_then(|f| f.by_delta.as_ref());
-            let taken = crate::flow::taken(outputs, makes, by_delta);
+            let follows = |a: AccountId| {
+                let takers = self.takers.as_ref();
+                takers.is_some_and(|t| t.follows(AgentId(a.0)))
+            };
+            let taken = crate::flow::taken(outputs, makes, follows, by_delta);
             let traded = !taken.is_empty();
             self.fundamental
                 .observe(taken.into_iter().map(|trade| (t, trade)));
