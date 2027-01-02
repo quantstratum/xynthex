@@ -623,6 +623,47 @@ fn a_requote_threshold_keeps_the_quotes_until_the_mark_moves_past_it() {
     assert_eq!(r.mm.anchor(), Some("100.5".parse().unwrap()));
 }
 
+/// ADR 0035: it quotes around the mark, the fair price, or between them by its
+/// weight, and around the mark where there is no fair price.
+#[test]
+fn a_maker_quotes_between_the_mark_and_the_fair_price_by_its_weight() {
+    let of = |weight: &str| {
+        LinearMarketMaker::new(config(LinearBook::Perpetual))
+            .with_fair_weight(weight.parse().unwrap())
+    };
+    let (mark, fair) = (Decimal::from(102), Some(Decimal::from(100)));
+    for (weight, price) in [("0", "102"), ("0.25", "101.5"), ("1", "100")] {
+        let want: Decimal = price.parse().unwrap();
+        assert_eq!(of(weight).around(mark, fair), want, "{weight}");
+        assert_eq!(of(weight).around(mark, None), mark, "{weight}");
+    }
+}
+
+/// ADR 0035: past its limit a maker goes on buying for the lots it takes past
+/// it, at the prices of the limit; without them it stops there.
+#[test]
+fn a_maker_takes_lots_past_its_limit_at_the_skew_of_the_limit() {
+    let at = |past: u64, position: i64| {
+        let mut r = run(LinearBook::Spot);
+        r.mm = LinearMarketMaker::new(config(LinearBook::Spot)).with_past_limit(past);
+        r.list(&listing());
+        let side = if position < 0 { Side::Sell } else { Side::Buy };
+        filled(&mut r, 99, SPOT, side, position.unsigned_abs());
+        r.mark(SPOT, "100").iter().map(shape).collect::<Vec<_>>()
+    };
+    // Halfway to the limit of 4 both lean by 0.5 %.
+    for past in [0, 4] {
+        assert_eq!(at(past, 2), ["new 0 Buy 2x9850", "new 0 Sell 2x10050"]);
+    }
+    assert_eq!(at(0, 4), ["new 0 Sell 2x10000"]);
+    for position in [4, 6] {
+        let both = ["new 0 Buy 2x9800", "new 0 Sell 2x10000"];
+        assert_eq!(at(4, position), both, "{position}");
+    }
+    assert_eq!(at(4, 8), ["new 0 Sell 2x10000"]);
+    assert_eq!(at(4, -8), ["new 0 Buy 2x10000"]);
+}
+
 /// With refill on, a fill of its instrument asks the host for one refill,
 /// and the refill rests the filled level again around the anchor, at the
 /// skew of the new position, with no mark.

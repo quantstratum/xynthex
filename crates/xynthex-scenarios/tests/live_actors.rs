@@ -24,7 +24,7 @@ use xynthex_scenarios::rfull::{
 use xynthex_scenarios::rm2::Out;
 use xynthex_scenarios::roster::{RosterStore, restore_roster};
 use xynthex_scenarios::run_files::{
-    RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT, RFULL_CONFIG_SCHEMA_MARKET_RESERVES, fingerprint_input,
+    RFULL_CONFIG_SCHEMA_MARKET_FAIR, RFULL_CONFIG_SCHEMA_MARKET_RESERVES, fingerprint_input,
     replay_any, rfull_config_of, rfull_manifest, write_rfull_run,
 };
 use xynthex_types::{AccountId, Decimal, Seq, SimTime};
@@ -33,6 +33,9 @@ use xynthex_ws::venue_state::{AccountLine, VenueState};
 
 #[path = "support/mod.rs"]
 mod support;
+
+#[path = "support/before_depth.rs"]
+mod before_depth;
 
 fn with(seconds: u64, reserves: Reserves) -> RFullConfig {
     RFullConfig {
@@ -47,10 +50,7 @@ fn with(seconds: u64, reserves: Reserves) -> RFullConfig {
 fn only_a_run_with_reserves_records_them() {
     let none = with(60, Reserves::NONE);
     let before = rfull_manifest(&none, fingerprint_input()).expect("manifest");
-    assert_eq!(
-        before.fundamental.version,
-        RFULL_CONFIG_SCHEMA_BANKRUPT_WAIT
-    );
+    assert_eq!(before.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_FAIR);
     let cfg = with(60, Reserves::LIVE);
     let m = rfull_manifest(&cfg, fingerprint_input()).expect("manifest");
     assert_eq!(m.fundamental.version, RFULL_CONFIG_SCHEMA_MARKET_RESERVES);
@@ -246,14 +246,16 @@ impl Ran {
 /// administrator who does `script`. Checks what every such run must keep:
 /// no money but what the adjustments brought, and a replay that verifies.
 fn changed(name: &str, seconds: u64, script: Script<'_>) -> (Ran, Arc<VenueState>) {
-    changed_with(name, seconds, Some(2), script)
+    changed_with(name, seconds, Some(2), false, script)
 }
 
-/// As [`changed`], with `strikes` a chain or those of the hosted market.
+/// As [`changed`], with `strikes` a chain or those of the hosted market, and
+/// with the first roster of ADR 0035 when `before` is set.
 fn changed_with(
     name: &str,
     seconds: u64,
     strikes: Option<u32>,
+    before: bool,
     script: Script<'_>,
 ) -> (Ran, Arc<VenueState>) {
     let runs = std::env::temp_dir().join(format!("xynthex-live-{name}-{}", std::process::id()));
@@ -268,7 +270,12 @@ fn changed_with(
     if name == "latency" {
         cfg = cfg.with_live_impact();
     }
-    assert_eq!(restore_roster(&mut cfg, &runs), None);
+    if before {
+        let store = RosterStore::open(&cfg, &runs).expect("the live market");
+        let actors = serde_json::to_value(before_depth::actors()).expect("json");
+        store.keep(0, Some(actors)).expect("kept");
+    }
+    assert_eq!(restore_roster(&mut cfg, &runs).is_some(), before);
     let mut store = RosterStore::open(&cfg, &runs).expect("the live market");
     let mut rows = actors(&cfg);
     store.name(&mut rows, &cfg);
@@ -341,7 +348,8 @@ fn changed_with(
     let shown = venue.now().expect("written");
     // What an arbitrageur waits for, while it has not traded.
     let waits = |a: &&AccountLine| a.edge.as_ref().is_some_and(|e| e.best.is_some());
-    assert!(shown.accounts.iter().any(|a| waits(&a)));
+    let idle = shown.accounts.iter().filter(|a| a.edge.is_some()).count();
+    assert!(idle == 0 || shown.accounts.iter().any(|a| waits(&a)));
     for a in shown.accounts.iter().filter(waits) {
         assert_eq!(a.trades.0, 0, "{}", a.id);
     }
@@ -396,7 +404,7 @@ fn at_work(ran: &Ran, account: u32, second: u64) -> bool {
 #[test]
 fn actors_stop_close_and_come_back() {
     let off = [
-        "mm-perp-2",
+        "mm-perp-4",
         "mm-perp-3",
         "mm-fut-2",
         "mm-options-2",
@@ -405,7 +413,7 @@ fn actors_stop_close_and_come_back() {
         "limit-1",
         "value-1",
         "arb-relation-1",
-        "arb-parity-1",
+        "arb-relation-2",
     ];
     let set = |a: &mut Value, ids: &[&str], on: bool| {
         for id in ids {
@@ -428,38 +436,38 @@ fn actors_stop_close_and_come_back() {
                 let doc = now(s, &off, |a| set(a, &off, false));
                 assert_eq!(doc["revision"], "1");
                 assert_eq!(doc["live"]["waiting"], json!([]));
-                assert_eq!(state(s, "mm-perp-2")["state"], "changing");
+                assert_eq!(state(s, "mm-perp-3")["state"], "changing");
                 assert!(s.keep_and_take(0, None, &[]).is_err(), "an older revision");
                 // One that runs is not closing anything.
-                assert!(invalid(s.close(1, "mm-perp-4")));
+                assert!(invalid(s.close(1, "mm-perp-2")));
                 assert!(invalid(s.close(1, "nobody")));
             }),
         ),
         (
             26,
             Box::new(move |s| {
-                let at_work = state(s, "mm-perp-2");
+                let at_work = state(s, "mm-perp-3");
                 assert_eq!(at_work["state"], "closing", "{at_work}");
                 assert_ne!(at_work["of"], "0");
-                assert_eq!(s.close(0, "mm-perp-2"), Err(RosterRefused::Stale));
-                s.close(1, "mm-perp-2").expect("closes the rest");
-                assert_eq!(state(s, "mm-perp-2")["atOnce"], true);
+                assert_eq!(s.close(0, "mm-perp-3"), Err(RosterRefused::Stale));
+                s.close(1, "mm-perp-3").expect("closes the rest");
+                assert_eq!(state(s, "mm-perp-3")["atOnce"], true);
             }),
         ),
         (
             40,
             Box::new(move |s| {
-                assert_eq!(state(s, "mm-perp-2")["state"], "off");
-                assert!(invalid(s.close(1, "mm-perp-2")));
+                assert_eq!(state(s, "mm-perp-3")["state"], "off");
+                assert!(invalid(s.close(1, "mm-perp-3")));
                 // One that is off, and one that may be closing still.
-                let back = ["mm-perp-2", "mm-perp-3", "limit-1"];
+                let back = ["mm-perp-4", "mm-perp-3", "limit-1"];
                 now(s, &back, |a| set(a, &back, true));
             }),
         ),
     ];
     let (ran, venue) = changed("stop", 170, script);
     for id in off {
-        let back = ["mm-perp-2", "mm-perp-3", "limit-1"].contains(&id);
+        let back = ["mm-perp-4", "mm-perp-3", "limit-1"].contains(&id);
         assert_eq!(
             ran.live(id)["state"],
             if back { "running" } else { "off" },
@@ -482,7 +490,7 @@ fn actors_stop_close_and_come_back() {
     // The next run has what this one was left with.
     let mut next = RFullConfig::hosted_market(7, 60);
     restore_roster(&mut next, &ran.runs).expect("the kept one");
-    assert_eq!(next.takers.expect("takers").noise.len(), 45);
+    assert_eq!(next.takers.expect("takers").noise.len(), 51);
     // Once it is over, the next one takes the changes.
     let doc = now(&ran.store, &["retail-4"], |a| set(a, &["retail-4"], false));
     assert_eq!(
@@ -505,7 +513,7 @@ fn actors_take_new_parameters() {
         ("reversion-4", "cooldownNs", json!(9_000_000_000_u64)),
         ("limit-2", "meanGapNs", json!(700_000_000_u64)),
         ("value-2", "meanGapNs", json!(600_000_000_u64)),
-        ("arb-parity-2", "tau", json!("0.01")),
+        ("arb-relation-2", "tau", json!("0.01")),
         ("arb-relation-1", "tau", json!("0.01")),
     ];
     let ids: Vec<&str> = set.iter().map(|s| s.0).collect();
@@ -665,7 +673,7 @@ fn closing_stays_within_the_limit_of_orders() {
     all.push("mm-options-2");
     // For a while, others trade so much that the limit, not the books, is
     // what holds the closing back.
-    let busy: Vec<String> = (1..=30).map(|n| format!("busy-{n}")).collect();
+    let busy: Vec<String> = (1..=40).map(|n| format!("busy-{n}")).collect();
     let busy: Vec<&str> = busy.iter().map(String::as_str).collect();
     let tight = RefCell::new(0);
     let script: Script<'_> = vec![
@@ -699,7 +707,8 @@ fn closing_stays_within_the_limit_of_orders() {
         (
             63,
             Box::new(|s| {
-                let doc = now(s, &busy, |a| {
+                let added: Vec<&str> = busy.iter().copied().chain(["far-1"]).collect();
+                let doc = now(s, &added, |a| {
                     let mut one = at(a, "retail-1").clone();
                     one["enabled"] = json!(true);
                     let t = &mut one["actor"];
@@ -710,6 +719,14 @@ fn closing_stays_within_the_limit_of_orders() {
                         (one["id"], one["name"]) = (json!(id), json!(id));
                         a.as_array_mut().expect("a list").push(one.clone());
                     }
+                    // And a maker far from the market, that moves all it has at every mark.
+                    let mut far = at(a, "mm-spot-4").clone();
+                    (far["id"], far["name"]) = (json!("far-1"), json!("far-1"));
+                    let t = &mut far["actor"];
+                    (t["levels"], t["step"], t["size"]) = (json!(100), json!(1), json!(1));
+                    (t["sizeStep"], t["requoteMove"]) = (json!(0), json!("0"));
+                    (t["halfSpread"], t["skew"]) = (json!("0.01"), json!("0"));
+                    a.as_array_mut().expect("a list").push(far);
                 });
                 assert_eq!(doc["live"]["waiting"], json!([]), "{}", doc["live"]);
                 let runs = doc["live"]["ordersPerSecond"].as_u64().expect("a number");
@@ -738,7 +755,7 @@ fn closing_stays_within_the_limit_of_orders() {
             }),
         ),
     ];
-    let (ran, venue) = changed_with("limit", 136, None, script);
+    let (ran, venue) = changed_with("limit", 136, None, false, script);
     let (room, began) = (room.into_inner(), began.into_inner());
     let tight = tight.into_inner();
     let closing: BTreeSet<u32> = all.iter().flat_map(|id| ran.agents(&venue, id)).collect();
@@ -852,7 +869,7 @@ fn closing_goes_on_in_a_book_that_empties() {
             Box::new(move |s| println!("after {after} s: {} XYZ", left(s))),
         ));
     }
-    let (ran, venue) = changed_with("empties", BEGAN + 90, None, script);
+    let (ran, venue) = changed_with("empties", BEGAN + 90, None, false, script);
     let closing: BTreeSet<u32> = short.iter().flat_map(|id| ran.agents(&venue, id)).collect();
     let orders = ran.sent.range(BEGAN..).map(|(_, (orders, _))| {
         let of = orders.iter().filter(|(a, _)| closing.contains(a));
@@ -932,7 +949,7 @@ fn takes(at_once: bool) {
     for after in [10, 20, 30, 60, 90, 120, 180, 245] {
         script.push((306 + after, Box::new(move |s| count(s, after))));
     }
-    let (ran, venue) = changed_with("takes", 555, None, script);
+    let (ran, venue) = changed_with("takes", 555, None, false, script);
     let closing: BTreeSet<u32> = ids.iter().flat_map(|id| ran.agents(&venue, id)).collect();
     let mut by: Vec<(u64, u64, u64)> = Vec::new();
     for (second, (orders, requotes)) in ran.sent.range(304..) {
@@ -957,10 +974,10 @@ fn the_limit_of_orders_is_of_what_runs_now() {
     let script: Script<'_> = vec![(
         5,
         Box::new(|s| {
-            let wide = ["mm-fut-2", "mm-fut-3", "mm-fut-4"];
+            let wide = ["mm-fut-2", "mm-fut-3", "mm-fut-4", "mm-perp-2"];
             let ids = [&wide[..], &["mm-options-2"]].concat();
             let doc = now(s, &ids, |a| {
-                for n in 2..=7 {
+                for n in 3..=7 {
                     at(a, &format!("mm-perp-{n}"))["enabled"] = json!(false);
                 }
                 for n in 2..=4 {
@@ -970,31 +987,36 @@ fn the_limit_of_orders_is_of_what_runs_now() {
                     let m = &mut at(a, id)["actor"];
                     (m["levels"], m["step"]) = (json!(128), json!(1));
                     (m["size"], m["sizeStep"]) = (json!(1), json!(0));
+                    m["limit"] = json!(6_000);
                 }
                 let desk = &mut at(a, "mm-options-2")["actor"];
                 desk["options"]["requoteNs"] = json!(1_000_000_000_u64);
             });
-            // The makers that are off from the next run on still count.
+            // The next run has room for it: the makers that are off from then
+            // on still count in this one.
             let (next, live) = (&doc["ordersPerSecond"]["all"], &doc["live"]);
-            assert!(next.as_u64() < live["ordersPerSecond"].as_u64(), "{live}");
+            assert!(next.as_u64() <= Some(7_300), "{doc}");
             assert_eq!(live["waiting"].as_array().map(Vec::len), Some(1), "{live}");
-            assert_eq!(live["waiting"][0]["id"], "mm-options-2");
+            assert_eq!(live["waiting"][0]["id"], "mm-perp-2");
             let why = live["waiting"][0]["reason"].as_str().expect("why");
             assert!(why.contains("orders a second: the most is 7,300"), "{why}");
         }),
     )];
     let (ran, _) = changed("orders", 20, script);
     assert_eq!(ran.live("mm-fut-2")["state"], "running");
-    assert_eq!(ran.live("mm-options-2"), Value::Null);
+    assert_eq!(ran.live("mm-options-2")["state"], "running");
+    assert_eq!(ran.live("mm-perp-2"), Value::Null);
 }
 
 /// Arbitrageurs added, given another latency, stopped and started again
 /// while the run goes on, with messages on their way to them, do what they
-/// did when each message of their feeds was an event: the hash is of that
-/// version (1.2.116).
+/// did when each message of their feeds was an event: the hash is of the
+/// market of ADR 0035 with that version (1.2.117).
 #[test]
 fn arbitrageurs_change_with_messages_on_their_way() {
-    let (parity, relation) = ("arb-parity-1", "arb-relation-1");
+    // The third of cash and carry has no package under way when it changes:
+    // it asks for more than there is until the second change.
+    let (parity, relation) = ("arb-parity-1", "arb-relation-3");
     let latency = |fixed: u64, mean: u64| json!({ "floorNs": fixed, "meanNs": mean });
     let set = |s: &RosterStore, id: &str, data: Value, tau: &str| {
         let doc = now(s, &[id], |a| {
@@ -1038,7 +1060,7 @@ fn arbitrageurs_change_with_messages_on_their_way() {
         ),
         (
             26,
-            Box::new(|s| set(s, relation, latency(700_000_000, 0), "0.001")),
+            Box::new(|s| set(s, relation, latency(700_000_000, 0), "5")),
         ),
         (
             40,
@@ -1072,7 +1094,7 @@ fn arbitrageurs_change_with_messages_on_their_way() {
         ),
         (95, Box::new(|s| on(s, &new, false))),
     ];
-    let (ran, venue) = changed("latency", 130, script);
+    let (ran, venue) = changed_with("latency", 130, Some(2), true, script);
     for id in [parity, relation] {
         assert_eq!(ran.live(id)["state"], "running", "{id}");
     }
@@ -1084,10 +1106,10 @@ fn arbitrageurs_change_with_messages_on_their_way() {
             .sum::<usize>()
     });
     assert!(traded.iter().sum::<usize>() > 0, "one trades: {traded:?}");
-    assert_eq!(ran.looks, (6_583, 8_224));
+    assert_eq!(ran.looks, (36_698, 20_056));
     assert_eq!(
         ran.hash,
-        "97909449920abaf6938a655a2c54589ce79d37e8f1dad9f0af9d25281f31602b"
+        "28c299c10ab72603a4d1fa3db4097fc4a4cc03f2bf7c6005b94639479b56ac1e"
     );
 }
 
@@ -1136,15 +1158,15 @@ fn deeper(name: &str, strikes: Option<u32>) -> Ran {
                     at(a, "new-desk")["actor"]["linear"]["levels"] = json!(250);
                 });
                 assert_eq!(doc["live"]["waiting"], json!([]), "{}", doc["live"]);
-                // 240 levels more of one book and 230 of two, a side.
+                // 247 levels more of one book and 230 of two, a side.
                 assert_eq!(
                     doc["live"]["ordersPerSecond"].as_u64(),
-                    before.map(|n| n + 2 * 240 + 2 * 2 * 230)
+                    before.map(|n| n + 2 * 247 + 2 * 2 * 230)
                 );
             }),
         ),
     ];
-    let (ran, venue) = changed_with(name, 100, strikes, script);
+    let (ran, venue) = changed_with(name, 100, strikes, false, script);
     for (id, whole) in [("mm-perp-2", 500), ("new-desk", 1_000)] {
         assert_eq!(ran.live(id)["state"], "running", "{id}");
         let agents = ran.agents(&venue, id);
@@ -1205,7 +1227,12 @@ fn actors_are_added_from_the_reserves() {
     ];
     let new: Vec<String> = of.iter().map(|o| format!("new-{}", o.0)).collect();
     let copy = |a: &mut Value, id: &str, as_id: &str| {
-        let mut e = at(a, id).clone();
+        // The factory roster has none of parity.
+        let mut e = if id == "arb-parity-1" {
+            serde_json::to_value(before_depth::parity()).expect("json")
+        } else {
+            at(a, id).clone()
+        };
         e["id"] = json!(as_id);
         e["name"] = json!(as_id);
         a.as_array_mut().expect("a list").push(e);

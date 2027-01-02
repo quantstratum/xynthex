@@ -345,6 +345,12 @@ pub enum Kind {
         #[serde(with = "text")]
         requote_move: Decimal,
         refill_ns: u64,
+        /// Zero in a roster stored before ADR 0035: around the mark.
+        #[serde(with = "text", default)]
+        fair_weight: Decimal,
+        /// Zero in a roster stored before ADR 0035: it stops at its limit.
+        #[serde(default)]
+        past_limit: u64,
     },
     /// A maker of several books, which hedges them together
     /// ([`DeskLayout`]).
@@ -489,6 +495,7 @@ fn desk_layout(
             requote_move: o.requote_move,
             requote_interval: SimDuration(o.requote_ns),
             own_move: Some(crate::desks::OWN_MOVE),
+            mark_inside: true,
         }),
         hedge: DeskHedge {
             book: match hedge.book {
@@ -572,6 +579,8 @@ impl Population {
                 limit,
                 requote_move,
                 refill_ns,
+                fair_weight,
+                past_limit,
             } => self.makers.entry(*book).or_default().push(MakerLayout {
                 levels: *levels,
                 step: *step,
@@ -582,6 +591,8 @@ impl Population {
                 limit: *limit,
                 requote_move: *requote_move,
                 refill: SimDuration(*refill_ns),
+                fair_weight: *fair_weight,
+                past_limit: *past_limit,
             }),
             Kind::Desk {
                 books,
@@ -760,6 +771,13 @@ impl Population {
             ..takers
         });
         let mut new = new.with_desks(self.desks);
+        // A mark that follows its book in seconds needs a maker that knows the
+        // fair price: with none the makers quote around a mark that follows
+        // them, and the book drifts (ADR 0035 section 6).
+        let future = &market.linear_makers.future;
+        if future.as_slice().iter().all(|m| m.fair_weight.is_zero()) {
+            new.futures_basis = None;
+        }
         // The books are others, so what an order may move is too.
         if matches!(new.feedback, Feedback::LinearImpact(p) if p.instruments.by_makers()) {
             new = crate::depth::priced(new);
@@ -819,7 +837,11 @@ fn check(kind: &Kind) -> Result<(), String> {
         within("the largest position", position, MAX_POSITION)
     };
     match kind {
-        Kind::Maker { .. } => {}
+        Kind::Maker { fair_weight, .. } => {
+            if *fair_weight < Decimal::ZERO || *fair_weight > Decimal::ONE {
+                return Err("the weight of the fair price: from 0 to 1".to_owned());
+            }
+        }
         Kind::Desk {
             books,
             linear,
@@ -1311,6 +1333,8 @@ pub fn of(cfg: &RFullConfig) -> Vec<Entry> {
                     limit: l.limit,
                     requote_move: l.requote_move,
                     refill_ns: l.refill.0,
+                    fair_weight: l.fair_weight,
+                    past_limit: l.past_limit,
                 };
                 add(format!("mm-{short}-{n}"), actor);
             }
@@ -1756,8 +1780,8 @@ fn with_one(list: &[Entry], next: &[Entry], id: &str) -> Vec<Entry> {
 
 const NO_RESERVE: &str = "this run has no account left for another actor of its type";
 const OTHER_SEAT: &str = "another type or another book: only a new run can change it";
-const TOO_DEEP: &str = "with it the books would be too deep for the price impact this run \
-                        started with: the next run has one for them";
+const TOO_DEEP: &str = "With it the books would be too deep for this run's price impact, which is \
+                        fixed when the run starts. The next run sets its own.";
 const RUN_OVER: &str = "the run ended before it";
 const HOLDS: &str = "it has packages open or closing, and would lose track of them";
 

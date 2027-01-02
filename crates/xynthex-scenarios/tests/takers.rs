@@ -26,6 +26,9 @@ use xynthex_types::{Decimal, SimDuration};
 #[path = "support/mod.rs"]
 mod support;
 
+#[path = "support/before_depth.rs"]
+mod before_depth;
+
 const MS: u64 = 1_000_000;
 const SEC: u64 = 1_000_000_000;
 
@@ -260,11 +263,13 @@ fn a_live_run_with_the_takers_trades_replays_and_resimulates() {
 /// Arbitrageurs alike with one fixed latency, which share their books and
 /// what they work out, beside one with another threshold, one of another
 /// chain and two with another latency: the hashes and the counts are those
-/// of each on its own books (1.2.116).
+/// of each on its own books (with 1.2.118), in the first market of ADR 0035:
+/// so they are also those of its makers, which take nothing past a limit.
 #[test]
 fn arbitrageurs_alike_do_what_each_did_alone() {
     // With the impact of that version, as a run recorded with it.
-    let mut cfg = RFullConfig::hosted_market(7, 60).with_live_impact();
+    let market = RFullConfig::hosted_market(7, 60).with_live_impact();
+    let mut cfg = xynthex_scenarios::roster::apply(&before_depth::actors(), &market).unwrap();
     cfg.strikes.count = 2;
     let t = cfg.takers.as_mut().unwrap();
     let mut one = t.parity[0];
@@ -299,9 +304,9 @@ fn arbitrageurs_alike_do_what_each_did_alone() {
     assert_eq!(
         (c.parity_scans, c.relation_scans, hash.as_str()),
         (
-            191_635,
-            3_701,
-            "cbcabf4bc673cf5f921bbf7b664719cb941c6cedcf52c13eb836fe37b9be4cc1"
+            90_627,
+            6_461,
+            "955b1ffcc53cfc788764c3272a94b359e72749889737d36e8d1f9de837698014"
         )
     );
 }

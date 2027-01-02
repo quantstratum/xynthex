@@ -37,6 +37,7 @@ fn params() -> QuoteParams {
         half_spread: Decimal::new(1, 2),
         skew: Decimal::new(1, 2),
         limit: 4,
+        past_limit: 0,
     }
 }
 

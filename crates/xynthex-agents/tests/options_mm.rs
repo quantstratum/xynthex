@@ -410,6 +410,78 @@ fn a_follower_quotes_a_freed_side_from_the_new_mark() {
     assert_eq!(shapes(&sent), ["replace 6 2x508", "new 12 Buy 2x496"]);
 }
 
+/// A maker of one series with the quoting of the hosted desk and `skew`,
+/// holding `position`, its first quotes at 196.24 accepted.
+fn leaning(skew: &str, position: i64, inside: bool) -> Run {
+    let mut r = run_with(
+        OptionsMmConfig {
+            size: Lots(5),
+            half_spread: Decimal::new(4, 3),
+            skew: skew.parse().unwrap(),
+            limit: 25,
+            requote_move: Decimal::new(5, 4),
+            requote_interval: SimDuration::from_millis(5_000).unwrap(),
+            floor_ticks: 1,
+        },
+        Ladder::ONE,
+        false,
+    );
+    r.mm =
+        r.mm.with_own_move(Some(Decimal::new(5, 1)))
+            .with_mark_inside(inside);
+    r.fundamental("100");
+    r.send(&OmmEvent::Report(adl(12, position)));
+    let sent = r.mark(12, "196.24");
+    r.accept_all(&sent);
+    r
+}
+
+/// QA N251: short of its limit, a maker quotes with the mark near its bid, so
+/// a move short of half of the half spread leaves it there, for seconds. The
+/// quotes and marks are those seen in production: a mark outside the quotes
+/// requotes the series, one back inside does not.
+#[test]
+fn a_mark_outside_the_quotes_requotes_its_series() {
+    let marks = ["196.008", "195.895", "196.032", "195.86"];
+    let mut r = leaning("0.004", -20, true);
+    let quotes: Vec<String> = shapes(&r.sink.sent);
+    assert_eq!(quotes, ["new 12 Buy 5x19608", "new 12 Sell 5x19766"]);
+    let sent = marks.map(|m| {
+        let sent = r.mark(12, m);
+        r.accept_all(&sent);
+        shapes(&sent)
+    });
+    assert_eq!(sent[0], ["replace 1 5x19585", "replace 2 5x19742"]);
+    assert!(sent[1..].iter().all(Vec::is_empty), "{sent:?}");
+    // Before it, as in the runs of versions 21 and 22, none of them did.
+    let mut before = leaning("0.004", -20, false);
+    assert!(marks.iter().all(|m| before.mark(12, m).is_empty()));
+}
+
+/// What a maker holds can keep its quotes on one side of the mark on purpose:
+/// then a mark outside them does not requote, which would move them at every
+/// mark for nothing. Nor does the side the limit keeps away.
+#[test]
+fn a_mark_kept_outside_on_purpose_does_not_requote() {
+    let marks = ["196.20", "196.19", "196.22", "196.25", "196.15"];
+    // The skew is twice the half spread: both quotes are over the mark.
+    let mut r = leaning("0.008", -20, true);
+    assert_eq!(
+        shapes(&r.sink.sent),
+        ["new 12 Buy 5x19671", "new 12 Sell 5x19829"]
+    );
+    assert!(marks.iter().all(|m| r.mark(12, m).is_empty()));
+    // At the limit it sells no more: the bid alone rests, at the mark.
+    let mut r = leaning("0.004", -25, true);
+    assert_eq!(shapes(&r.sink.sent), ["new 12 Buy 5x19624"]);
+    assert!(
+        ["196.25", "196.30", "196.24"]
+            .iter()
+            .all(|m| r.mark(12, m).is_empty())
+    );
+    assert_eq!(shapes(&r.mark(12, "196.23")), ["replace 1 5x19623"]);
+}
+
 /// With no move at all, it requotes at least every `requote_interval`.
 #[test]
 fn it_requotes_at_least_every_interval() {

@@ -362,7 +362,17 @@ type ExpiryForm = 'long' | 'short';
  * has its fixed least width, so a tick moves nothing. A future's expiry
  * shows its date and time when that keeps as many stats as its day alone.
  */
-function FitTicker({ stats }: { stats: readonly HeaderStat[] }) {
+function FitTicker({
+  stats,
+  name = 'more instrument stats',
+  stacked = 0,
+}: {
+  stats: readonly HeaderStat[];
+  /** The popover's accessible name. */
+  name?: string;
+  /** How many stats show where the styles stack them in a column (the chain's header on a phone). */
+  stacked?: number;
+}) {
   const line = useRef<HTMLSpanElement>(null);
   const moreButton = useRef<HTMLButtonElement>(null);
   const gapProbe = useRef<HTMLSpanElement>(null);
@@ -384,6 +394,12 @@ function FitTicker({ stats }: { stats: readonly HeaderStat[] }) {
     if (el === null) return;
     const items = () => [...el.querySelectorAll<HTMLElement>(':scope > [data-stat]')];
     const measure = () => {
+      if (getComputedStyle(el).flexDirection === 'column') {
+        setFit((f) =>
+          f.shown === stacked && f.more ? f : { shown: stacked, more: true, form: 'long' },
+        );
+        return;
+      }
       const room = el.getBoundingClientRect().width;
       // The gap between stats, as laid out (a probe as wide as it).
       const gap = gapProbe.current?.getBoundingClientRect().width ?? 0;
@@ -420,7 +436,7 @@ function FitTicker({ stats }: { stats: readonly HeaderStat[] }) {
     return () => {
       ro.disconnect();
     };
-  }, [keys]);
+  }, [keys, stacked]);
   const shown = Math.min(fit.shown, stats.length);
   const hidden = stats.slice(shown);
   // Nothing hidden: the popover has nothing to show.
@@ -470,7 +486,7 @@ function FitTicker({ stats }: { stats: readonly HeaderStat[] }) {
           ref={panel}
           className={styles.morePanel}
           role="dialog"
-          aria-label="more instrument stats"
+          aria-label={name}
           style={{ left: `${String(openAt)}px` }}
         >
           {hidden.map((s) => stat(s, false))}
@@ -508,8 +524,45 @@ function ChainHeader({ market, expiry }: { market: MarketClient; expiry: bigint 
     expiry === null
       ? undefined
       : list.find((i) => i.kind === 'Option' && i.expiry === expiry)?.settlementWindow;
+  const indexText = index === null ? null : showPublished(index.value, 2);
+  const forwardText = forward === null ? null : showPublished(forward, 2);
+  const forwardLabel = `${settled ? 'Settled' : 'Forward'}${label}`;
+  // In the order they are dropped last, as the instrument header's. Titles
+  // as on screen (the accessible name).
+  const stats: HeaderStat[] = [
+    {
+      key: 'index',
+      label: 'Index',
+      title: indexText === null ? undefined : `Index ${indexText}`,
+      value: indexText ?? '—',
+    },
+    {
+      key: 'forward',
+      label: forwardLabel,
+      title: forwardText === null ? undefined : `${forwardLabel} ${forwardText}`,
+      value: forwardText ?? '—',
+    },
+    {
+      key: 'iv',
+      label: `ATM IV${label}`,
+      title: 'Derived: Black-76 on the ATM marks and the forward',
+      value: formatPercentGeometry(iv, 1),
+    },
+    {
+      key: 'left',
+      label: 'Time to expiry',
+      value: expiry === null || now === null ? '—' : formatTimeLeft(expiry, now),
+    },
+    {
+      key: 'settlement',
+      label: 'Settlement',
+      title:
+        'In cash at the index TWAP of the fixings in the settlement window before expiry (ECON 7)',
+      value: settleWindow === undefined ? '—' : settlementText(settleWindow),
+    },
+  ];
   return (
-    <span className={styles.chainTicker}>
+    <span className={`${styles.quote} ${styles.chainQuote}`}>
       <span className={styles.chainTitle}>
         <strong>{under} Options</strong>
         {list.length > 0 && (
@@ -518,35 +571,7 @@ function ChainHeader({ market, expiry }: { market: MarketClient; expiry: bigint 
           </span>
         )}
       </span>
-      {/* Titles as on screen (the accessible name), as the instrument header's. */}
-      <Stat
-        label="Index"
-        {...(index === null ? {} : { title: `Index ${showPublished(index.value, 2)}` })}
-      >
-        {index === null ? '—' : showPublished(index.value, 2)}
-      </Stat>
-      <Stat
-        label={`${settled ? 'Settled' : 'Forward'}${label}`}
-        {...(forward === null
-          ? {}
-          : {
-              title: `${settled ? 'Settled' : 'Forward'}${label} ${showPublished(forward, 2)}`,
-            })}
-      >
-        {forward === null ? '—' : showPublished(forward, 2)}
-      </Stat>
-      <Stat label={`ATM IV${label}`} title="Derived: Black-76 on the ATM marks and the forward">
-        {formatPercentGeometry(iv, 1)}
-      </Stat>
-      <Stat label="Time to expiry">
-        {expiry === null || now === null ? '—' : formatTimeLeft(expiry, now)}
-      </Stat>
-      <Stat
-        label="Settlement"
-        title="In cash at the index TWAP of the fixings in the settlement window before expiry (ECON 7)"
-      >
-        {settleWindow === undefined ? '—' : settlementText(settleWindow)}
-      </Stat>
+      <FitTicker stats={stats} name="more chain stats" stacked={2} />
     </span>
   );
 }
@@ -974,8 +999,10 @@ export function TopBar({
       )}
       {screen === 'chain' && <ChainHeader market={market} expiry={chainExpiry} />}
       {screen === 'portfolio' && <PortfolioHeader orders={orders} />}
-      {/* The instrument header takes the free width itself (QA 84). */}
-      {!(screen === 'trade' && selected !== null) && <span className={ui.spacer} />}
+      {/* The instrument and chain headers take the free width themselves (QA 84). */}
+      {!((screen === 'trade' && selected !== null) || screen === 'chain') && (
+        <span className={ui.spacer} />
+      )}
       <span className={styles.clock}>
         <Clock store={store} fallback={publicStatus} />
       </span>

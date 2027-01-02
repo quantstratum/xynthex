@@ -44,6 +44,8 @@ const maker = (book: string, halfSpread = '0.0005'): Config => ({
   limit: 5000,
   requoteMove: '0',
   refillNs: 5_000_000,
+  fairWeight: '0',
+  pastLimit: 0,
 });
 const retail: Config = {
   type: 'retail',
@@ -210,6 +212,18 @@ describe('the fields', () => {
     expect(of({ ...maker('spot', '0.0009'), limit: 999 })).toEqual({
       limit: 'At least one whole side: 1,000 lots. Or lower the levels or the size',
     });
+    // The lots past the limit hold a side too, up to the most of both.
+    expect(of({ ...maker('spot', '0.0009'), limit: 999, pastLimit: 1 })).toEqual({});
+    // Short of it, the message says that they count (N265).
+    expect(of({ ...maker('spot', '0.0009'), limit: 1, pastLimit: 998 })).toEqual({
+      limit:
+        'With the lots past it, at least one whole side: 1,000 lots. Or lower the levels or the size',
+    });
+    expect(of({ ...maker('spot', '0.0009'), pastLimit: 999_999 })).toEqual({
+      pastLimit: 'With the inventory limit, at most 1,000,000 lots',
+    });
+    const saved = Object.entries(maker('spot', '0.0009')).filter(([k]) => k !== 'pastLimit');
+    expect(of(Object.fromEntries(saved) as Config)).toEqual({});
     expect(Object.keys(of({ ...maker('spot', '0.0009'), refillNs: 5_500_000 }))).toEqual([
       'refillNs',
     ]);
@@ -427,6 +441,8 @@ describe('what the market makers of the futures may hold', () => {
     expect(inventoryOf([future(2000), future(50_000, false), entry('s', maker('spot'))])).toBe(
       12_000,
     );
+    const past = future(2000);
+    expect(inventoryOf([{ ...past, actor: { ...past.actor, pastLimit: 300_000 } }])).toBe(312_000);
     expect(inventoryOf([desk('1000'), future(500)])).toBe(110_500);
     expect(inventoryOf([desk('0.25')])).toBe(10_025);
     expect(inventoryOf([desk('1000', ['spot', 'option'])])).toBe(10_000);
@@ -434,7 +450,7 @@ describe('what the market makers of the futures may hold', () => {
   });
 
   it('is said when it is low, of this run, of the next one or of both', () => {
-    const start = 'The inventory limits on each future add up to';
+    const start = 'The inventory limits on each future, with the lots past them, add up to';
     expect(lowInventory(250_000, 250_000)).toBeNull();
     expect(lowInventory(null, 250_000)).toBeNull();
     expect(lowInventory(249_999, 249_999)).toBe(`${start} 249,999 lots. ${WHY}`);
@@ -481,11 +497,11 @@ describe('what the market makers of the futures may hold', () => {
     await userEvent.clear(limit);
     await userEvent.type(limit, '20000');
     screen.getByText(
-      `With these settings, the inventory limits on each future add up to 30,000 lots from the next run. ${WHY}`,
+      `With these settings, the inventory limits on each future, with the lots past them, add up to 30,000 lots from the next run. ${WHY}`,
     );
     await userEvent.click(screen.getByRole('button', { name: 'Save for next run' }));
     // The service's answer has the actors of the build in this run: 5,000 and the base.
-    const low = `The inventory limits on each future add up to 15,000 lots in this run and 30,000 lots from the next. ${WHY}`;
+    const low = `The inventory limits on each future, with the lots past them, add up to 15,000 lots in this run and 30,000 lots from the next. ${WHY}`;
     // Said where the page goes after the save too, and read out (N262).
     const said = await screen.findByText(`mm-fut-2 saved. ${low}`);
     expect(said.closest('[role="status"]')).not.toBeNull();
@@ -634,7 +650,7 @@ describe('the page', () => {
     expect(row('mm-fut-2.f2').getByRole<HTMLInputElement>('checkbox').checked).toBe(true);
     await userEvent.click(screen.getByRole('button', { name: 'Deactivate' }));
     const said = await screen.findByText(
-      /^mm-fut-2 off from the next run\. The inventory limits on each future add up to /,
+      /^mm-fut-2 off from the next run\. The inventory limits on each future, with the lots past them, add up to /,
     );
     // The button is gone: the focus is on what it did.
     expect(document.activeElement).toBe(said);

@@ -37,14 +37,14 @@ import { readBookPrefs, writeBookPrefs, type BarMode } from './bookPrefs';
 import { themeStorage, useThemeName } from './theme';
 import { onTabKeys, tabProps } from './tabs';
 import styles from './Book.module.css';
-import { browserReloadEnv, importOrReload, takeReloadView } from './staleBuild';
+import { browserReloadEnv, importPart, StalePart, takeReloadView } from './staleBuild';
 import ui from './ui.module.css';
 
 /** The Depth tab, kept across the reload its chunk may cause (QA 30a). */
 export const DEPTH_VIEW = 'book:depth';
 
 const DepthChart = lazy(() =>
-  importOrReload(() => import('./chart/DepthChart'), browserReloadEnv(), DEPTH_VIEW).then((m) => ({
+  importPart(() => import('./chart/DepthChart')).then((m) => ({
     default: m.DepthChart,
   })),
 );
@@ -226,19 +226,26 @@ function DepthFooter({
           ) : (
             <span className={`${ui.caption} ${ui.muted} ${styles.depthLabel}`}>{depthTitle}</span>
           )}
-          <Suspense fallback={null}>
-            <DepthChart
-              key={theme}
-              bids={shownBids}
-              asks={shownAsks}
-              tick={i.tick}
-              lot={underlyingStep(i)}
-              version={version}
-              detail={large}
-              contractSize={i.contractSize}
-              unit={i.underlying ?? ''}
-            />
-          </Suspense>
+          <StalePart
+            key={large ? 'tab' : 'strip'}
+            what="The depth chart"
+            view={DEPTH_VIEW}
+            {...(large ? {} : { brief: 'Not loaded: the Depth tab says why' })}
+          >
+            <Suspense fallback={null}>
+              <DepthChart
+                key={theme}
+                bids={shownBids}
+                asks={shownAsks}
+                tick={i.tick}
+                lot={underlyingStep(i)}
+                version={version}
+                detail={large}
+                contractSize={i.contractSize}
+                unit={i.underlying ?? ''}
+              />
+            </Suspense>
+          </StalePart>
           {/* The Depth tab's chart has its own price axis. */}
           {!large && (
             <span

@@ -132,6 +132,8 @@ impl DeskLinear {
             limit: lots(self.limit)?,
             requote_move: self.requote_move,
             refill: self.refill,
+            fair_weight: Decimal::ZERO,
+            past_limit: 0,
         })
     }
 }
@@ -155,6 +157,10 @@ pub struct DeskOptions {
     /// that requotes the series alone: [`OWN_MOVE`] in every new run. `None`
     /// only in a run recorded before it (version 21).
     pub own_move: Option<Decimal>,
+    /// Whether a series is requoted alone too when its mark is outside its
+    /// resting quotes: in every new run with an own move. `false` only in a
+    /// run recorded before it (versions 21 and 22).
+    pub mark_inside: bool,
 }
 
 impl DeskOptions {
@@ -219,6 +225,7 @@ impl DeskLayout {
             requote_move: Decimal::from_parts(5, 0, 0, false, 4),
             requote_interval: SimDuration(5_000_000_000),
             own_move: Some(OWN_MOVE),
+            mark_inside: true,
         }),
         hedge: DeskHedge {
             book: Some(HedgeBook::Future),
@@ -293,6 +300,9 @@ impl DeskLayout {
                 return no(
                     "the options: the move of a series, above 0 and at most its half spread",
                 );
+            }
+            if o.mark_inside && o.own_move.is_none() {
+                return no("the options: a mark kept inside the quotes needs the move of a series");
             }
             if !REQUOTE.contains(&o.requote_interval.0)
                 || !o.requote_interval.0.is_multiple_of(1_000_000)
@@ -409,6 +419,7 @@ impl DeskLayout {
             OptionsMarketMaker::new(o.config())
                 .with_passes(passes)
                 .with_own_move(o.own_move)
+                .with_mark_inside(o.mark_inside)
         });
         let h = &self.hedge;
         DeskMarketMaker::new(

@@ -1,4 +1,4 @@
-//! Market realism probe (XM8-26): runs the `serve` preset `seconds` as fast as
+//! Market realism probe (XM8-26): runs the preset `seconds` as fast as
 //! possible and prints, at sampled instants, the perpetual's book (levels
 //! and lots a side, the touch and its spread in bps), the realized
 //! volatility of the fundamental so far, and the at the money implied
@@ -7,7 +7,7 @@
 //! [--seed S] [--seconds L] [--every E] [--b4 1] [--liquid 1] [--takers 0]
 //! [--depth 1]`.
 //!
-//! By default the market is the `serve` presets' (`MarketProfile::LAYERED`
+//! By default the market is the `serve` presets' before ADR 0035 (`MarketProfile::LAYERED`
 //! on the funding grid, with the expiries in the run, and the taker
 //! population `TakerProfile::live`); `--liquid 1` runs
 //! `MarketProfile::LIQUID`, one maker a book, as before the roster,

@@ -930,7 +930,7 @@ describe('the account tabs', () => {
     fireEvent.click(screen.getByLabelText('This instrument'));
     fireEvent.click(screen.getByRole('tab', { name: /^Order history/ }));
     const row = screen.getByLabelText('order history').querySelector('tbody tr');
-    expect(row?.textContent).toMatch(/XYZ-PERP.*1,500\.0.*cancelled · requested/);
+    expect(row?.textContent).toMatch(/XYZ-PERP.*1,500\.0.*cancelled · on request/);
   });
 
   it('compact: Expand then Collapse: the focus moves to the other button each time, never to body', () => {
@@ -3520,15 +3520,12 @@ describe('the sent order is matched by session and ClOrdId', () => {
     expect(c[3]).toBe('—');
     expect(c[4]).toBe('—');
     expect(c[7]).toBe('—');
-    // The rejected row's S1 name carries its plain text as a title.
+    // The rejected row says it in words; its title has the S1 name with the
+    // book's own word (QA N128).
     const reason = [
       ...screen.getByLabelText('order history').querySelectorAll('tbody tr span'),
-    ].find((e) => e.textContent.includes('BookRefused'));
-    // With the book's own word beside it, and that word's text (QA N128).
-    expect(reason?.textContent).toContain('BookRefused (InsufficientLiquidity)');
-    expect(reason?.getAttribute('title')).toBe(
-      'Not enough resting liquidity to fill it now; try a smaller size or a limit order that can rest',
-    );
+    ].find((e) => e.textContent.includes('Not enough resting liquidity to fill it now'));
+    expect(reason?.getAttribute('title')).toBe('BookRefused (InsufficientLiquidity)');
   });
 
   it("a second session's ClOrdId 1 does not change the first session's row", () => {

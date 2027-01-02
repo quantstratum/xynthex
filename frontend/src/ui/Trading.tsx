@@ -146,7 +146,8 @@ import {
 import { kCash, SCENARIO_RULE } from '../store/preview';
 import { ledgerFillCash, ledgerRealisedByFill, ledgerRealisedNet } from '../store/ledgerFills';
 import ui from './ui.module.css';
-import { rejectText, rejectTitle } from './rejects';
+import { cancelReasonText, endReason } from './endText';
+import { rejectText } from './rejects';
 import styles from './Trading.module.css';
 import { OpenTriggers } from './OpenTriggers';
 import { accountTimeline, TimelineList } from './AccountTimeline';
@@ -2533,13 +2534,14 @@ export function fillNote(
 
 /**
  * How an accepted order ended with nothing filled, from its history row
- * ("cancelled", "cancelled: SelfTrade"), or `null` while it is open.
+ * ("cancelled", "cancelled: its order session closed"), or `null` while it is open.
  */
 function endedNote(orders: OrdersClient, orderId: bigint): string | null {
   if (!orders.orderEnded(orderId)) return null;
   const h = orders.account.orderHistory().find((e) => e.orderId === orderId);
   if (h === undefined) return 'ended';
-  return h.reason === null || h.reason === 'requested' ? h.status : `${h.status}: ${h.reason}`;
+  const why = h.reason === 'requested' ? null : endReason(h);
+  return why === null ? h.status : `${h.status}: ${why.text}`;
 }
 
 /**
@@ -2569,7 +2571,7 @@ function requestNote(r: RequestEntry, orders?: OrdersClient, i?: Instrument): st
     case 'unconfirmed':
       return `Not confirmed: no answer before the session ended or it was dismissed; check the open orders (${who})`;
     case 'ended':
-      return `Order ended: ${r.reason ?? ''}${r.detail === null ? '' : ` (then ${r.detail})`} (${who})`;
+      return `Order ended: ${r.reason === 'filled' ? 'filled' : `cancelled, ${cancelReasonText(r.reason ?? '')}`}${r.detail === null ? '' : ` (then ${rejectText(r.detail).text})`} (${who})`;
   }
 }
 
@@ -4312,6 +4314,7 @@ export function OrderHistory({
           <tbody>
             {list.map((h) => {
               const i = lookup(market, h.instrument);
+              const why = endReason(h);
               return (
                 <tr key={h.acctSeq.toString()}>
                   {/* The time only, as Fills (QA 51); the date is in the title. */}
@@ -4381,16 +4384,12 @@ export function OrderHistory({
                         ? showQuantity(h.orderQty, i.lot)
                         : h.orderQty.toString()}
                   </td>
-                  <td className={ui.text}>
+                  <td className={`${ui.text} ${styles.ended}`}>
                     {h.status}
-                    {h.reason !== null && (
-                      <span
-                        className={ui.muted}
-                        // A reject's S1 name in plain words (cancel reasons are not S1 names).
-                        title={h.status === 'rejected' ? rejectTitle(h.reason) : undefined}
-                      >
+                    {why !== null && (
+                      <span className={ui.muted} title={why.code ?? undefined}>
                         {' '}
-                        · {h.reason}
+                        · {why.text}
                       </span>
                     )}
                     {h.replayed && <span className={ui.muted}> · recovered</span>}

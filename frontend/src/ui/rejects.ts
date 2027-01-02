@@ -52,12 +52,6 @@ export const REASON_TEXT: Readonly<Record<Reason, string>> = {
     'An iceberg order shows at most its quantity and at least a hundredth of it, and only a GTC limit order can hide a part',
 };
 
-/** The plain text of a known reject reason, for a title; `undefined` for an unknown one. */
-export function rejectTitle(raw: string): string | undefined {
-  const r = rejectText(raw);
-  return r.code === null ? undefined : r.text;
-}
-
 /** A sub-reason with its own hint, by the full `Name (sub)` text. */
 const SUB_TEXT: Readonly<Record<string, string>> = {
   'BookRefused (RiskPriceBand)': 'The price is too far from the market; move it closer',

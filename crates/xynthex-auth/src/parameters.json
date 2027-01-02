@@ -61,6 +61,11 @@
       "unit": "lots",
       "shift": 0
     },
+    "pastLimit": {
+      "label": "Lots past the limit",
+      "unit": "lots",
+      "shift": 0
+    },
     "requoteMove": {
       "label": "Requote move",
       "unit": "bps",
@@ -70,6 +75,11 @@
       "label": "Refill",
       "unit": "ms",
       "shift": 6
+    },
+    "fairWeight": {
+      "label": "Weight of the fair price",
+      "unit": "%",
+      "shift": -2
     }
   },
   "desk": {

@@ -1208,6 +1208,7 @@ impl Rm2Hooks {
                     Decimal::new(2, 3)
                 },
                 limit: if future { 1_000 } else { 10_000 },
+                past_limit: 0,
             }
         };
         let mm = MarketMaker::new(specs.iter().map(quote));
